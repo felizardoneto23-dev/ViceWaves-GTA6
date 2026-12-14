@@ -1,0 +1,1439 @@
+//! AAA Automotive Minimal RGBA8 HUD renderer using embedded open-source fonts:
+//! - Barlow Condensed Bold (display brand mark)
+//! - Inter SemiBold & Inter Regular (clean console UI typography)
+//! - JetBrains Mono Medium (tabular timecodes, volume readout, and native HUD keycaps)
+//!
+//! Zero cliché neon gradients — clean matte charcoal surfaces, subtle hairline borders,
+//! crisp white focus hierarchy, and 100% DLSS-FG-safe streaming into `vise.ui.canvas_*`.
+
+use crate::stations::StationMode;
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use image::RgbaImage;
+use std::sync::OnceLock;
+
+pub const TILE_DIM: u32 = 256;
+pub const TILE_BYTES: usize = (TILE_DIM as usize) * (TILE_DIM as usize) * 4;
+
+pub const HEADER_W: u32 = 1024;
+pub const HEADER_H: u32 = 114;
+pub const HEADER_BYTES: usize = (HEADER_W as usize) * (HEADER_H as usize) * 4;
+
+pub const FOOTER_W: u32 = 1024;
+pub const FOOTER_H: u32 = 116;
+pub const FOOTER_BYTES: usize = (FOOTER_W as usize) * (FOOTER_H as usize) * 4;
+
+pub const TOAST_W: u32 = 400;
+pub const TOAST_H: u32 = 72;
+pub const TOAST_BYTES: usize = (TOAST_W as usize) * (TOAST_H as usize) * 4;
+
+static BARLOW_BOLD_BYTES: &[u8] = include_bytes!("../assets/fonts/BarlowCondensed-Bold.ttf");
+static INTER_SEMIBOLD_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+static INTER_REGULAR_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+static JETBRAINS_MONO_BYTES: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
+
+struct UiFonts {
+    display: FontRef<'static>,
+    semibold: FontRef<'static>,
+    regular: FontRef<'static>,
+    mono: FontRef<'static>,
+}
+
+static FONTS: OnceLock<UiFonts> = OnceLock::new();
+
+fn fonts() -> &'static UiFonts {
+    FONTS.get_or_init(|| UiFonts {
+        display: FontRef::try_from_slice(BARLOW_BOLD_BYTES)
+            .expect("valid embedded BarlowCondensed-Bold.ttf"),
+        semibold: FontRef::try_from_slice(INTER_SEMIBOLD_BYTES)
+            .expect("valid embedded Inter-SemiBold.ttf"),
+        regular: FontRef::try_from_slice(INTER_REGULAR_BYTES)
+            .expect("valid embedded Inter-Regular.ttf"),
+        mono: FontRef::try_from_slice(JETBRAINS_MONO_BYTES)
+            .expect("valid embedded JetBrainsMono-Medium.ttf"),
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
+
+impl Rgba {
+    pub fn with_alpha(self, a: u8) -> Self {
+        Self(self.0, self.1, self.2, a)
+    }
+
+    pub fn scale_rgb(self, factor: f32) -> Self {
+        Self(
+            ((self.0 as f32) * factor).clamp(0.0, 255.0) as u8,
+            ((self.1 as f32) * factor).clamp(0.0, 255.0) as u8,
+            ((self.2 as f32) * factor).clamp(0.0, 255.0) as u8,
+            self.3,
+        )
+    }
+}
+
+pub fn parse_hex_rgba(hex: &str) -> Rgba {
+    let bytes = hex.as_bytes();
+    if bytes.len() == 7 && bytes[0] == b'#' {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&hex[1..3], 16),
+            u8::from_str_radix(&hex[3..5], 16),
+            u8::from_str_radix(&hex[5..7], 16),
+        ) {
+            return Rgba(r, g, b, 255);
+        }
+    }
+    Rgba(161, 161, 170, 255)
+}
+
+pub fn format_time(secs: f64) -> String {
+    let total = secs.max(0.0).round() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+struct Canvas {
+    w: u32,
+    h: u32,
+    data: Vec<u8>,
+}
+
+impl Canvas {
+    fn new(w: u32, h: u32) -> Self {
+        Self {
+            w,
+            h,
+            data: vec![0u8; (w as usize) * (h as usize) * 4],
+        }
+    }
+
+    #[inline]
+    fn blend_pixel(&mut self, x: i32, y: i32, color: Rgba, coverage: f32) {
+        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            return;
+        }
+        let sa = (color.3 as f32 / 255.0) * coverage.clamp(0.0, 1.0);
+        if sa <= 0.001 {
+            return;
+        }
+        let idx = ((y as usize) * (self.w as usize) + (x as usize)) * 4;
+        let da = self.data[idx + 3] as f32 / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 0.0001 {
+            return;
+        }
+        let inv_sa = 1.0 - sa;
+        self.data[idx] =
+            ((color.0 as f32 * sa + self.data[idx] as f32 * da * inv_sa) / out_a).clamp(0.0, 255.0)
+                as u8;
+        self.data[idx + 1] = ((color.1 as f32 * sa + self.data[idx + 1] as f32 * da * inv_sa)
+            / out_a)
+            .clamp(0.0, 255.0) as u8;
+        self.data[idx + 2] = ((color.2 as f32 * sa + self.data[idx + 2] as f32 * da * inv_sa)
+            / out_a)
+            .clamp(0.0, 255.0) as u8;
+        self.data[idx + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
+    }
+
+    fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Rgba) {
+        let x0 = (x.floor() as i32).max(0);
+        let y0 = (y.floor() as i32).max(0);
+        let x1 = ((x + w).ceil() as i32).min(self.w as i32);
+        let y1 = ((y + h).ceil() as i32).min(self.h as i32);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                self.blend_pixel(px, py, color, 1.0);
+            }
+        }
+    }
+
+    fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba) {
+        let x0 = ((cx - radius).floor() as i32 - 1).max(0);
+        let y0 = ((cy - radius).floor() as i32 - 1).max(0);
+        let x1 = ((cx + radius).ceil() as i32 + 1).min(self.w as i32);
+        let y1 = ((cy + radius).ceil() as i32 + 1).min(self.h as i32);
+        for py in y0..y1 {
+            let dy = py as f32 + 0.5 - cy;
+            for px in x0..x1 {
+                let dx = px as f32 + 0.5 - cx;
+                let cov = (0.5 - (dx.hypot(dy) - radius)).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_pixel(px, py, color, cov);
+                }
+            }
+        }
+    }
+
+    fn fill_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgba) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let hx = w * 0.5 - r;
+        let hy = h * 0.5 - r;
+
+        let x0 = (x.floor() as i32 - 1).max(0);
+        let y0 = (y.floor() as i32 - 1).max(0);
+        let x1 = ((x + w).ceil() as i32 + 1).min(self.w as i32);
+        let y1 = ((y + h).ceil() as i32 + 1).min(self.h as i32);
+
+        for py in y0..y1 {
+            let dy = (py as f32 + 0.5 - cy).abs() - hy;
+            let dy_pos = dy.max(0.0);
+            for px in x0..x1 {
+                let dx = (px as f32 + 0.5 - cx).abs() - hx;
+                let dist = dx.max(0.0).hypot(dy_pos) + dx.max(dy).min(0.0) - r;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_pixel(px, py, color, cov);
+                }
+            }
+        }
+    }
+
+    fn stroke_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        thickness: f32,
+        color: Rgba,
+    ) {
+        if w <= 0.0 || h <= 0.0 || thickness <= 0.0 {
+            return;
+        }
+        let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let hx = w * 0.5 - r;
+        let hy = h * 0.5 - r;
+
+        let x0 = (x.floor() as i32 - 1).max(0);
+        let y0 = (y.floor() as i32 - 1).max(0);
+        let x1 = ((x + w).ceil() as i32 + 1).min(self.w as i32);
+        let y1 = ((y + h).ceil() as i32 + 1).min(self.h as i32);
+
+        for py in y0..y1 {
+            let dy = (py as f32 + 0.5 - cy).abs() - hy;
+            let dy_pos = dy.max(0.0);
+            for px in x0..x1 {
+                let dx = (px as f32 + 0.5 - cx).abs() - hx;
+                let dist = dx.max(0.0).hypot(dy_pos) + dx.max(dy).min(0.0) - r;
+                let outer = (0.5 - dist).clamp(0.0, 1.0);
+                let inner = (dist + thickness + 0.5).clamp(0.0, 1.0);
+                let cov = outer * inner;
+                if cov > 0.0 {
+                    self.blend_pixel(px, py, color, cov);
+                }
+            }
+        }
+    }
+
+    fn fill_vertical_gradient(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        top: Rgba,
+        bottom: Rgba,
+        ease_power: f32,
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let x0 = (x.floor() as i32).max(0);
+        let y0 = (y.floor() as i32).max(0);
+        let x1 = ((x + w).ceil() as i32).min(self.w as i32);
+        let y1 = ((y + h).ceil() as i32).min(self.h as i32);
+        for py in y0..y1 {
+            let raw_t = ((py as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
+            let t = raw_t.powf(ease_power);
+            let col = Rgba(
+                lerp_u8(top.0, bottom.0, t),
+                lerp_u8(top.1, bottom.1, t),
+                lerp_u8(top.2, bottom.2, t),
+                lerp_u8(top.3, bottom.3, t),
+            );
+            for px in x0..x1 {
+                self.blend_pixel(px, py, col, 1.0);
+            }
+        }
+    }
+
+    fn blit_image_rounded(&mut self, img: &RgbaImage, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+        let iw = img.width();
+        let ih = img.height();
+        if iw == 0 || ih == 0 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let hx = w * 0.5 - r;
+        let hy = h * 0.5 - r;
+
+        let x0 = (x.floor() as i32).max(0);
+        let y0 = (y.floor() as i32).max(0);
+        let x1 = ((x + w).ceil() as i32).min(self.w as i32);
+        let y1 = ((y + h).ceil() as i32).min(self.h as i32);
+
+        let raw = img.as_raw();
+        for py in y0..y1 {
+            let fy = ((py as f32 + 0.5 - y) / h) * (ih as f32) - 0.5;
+            let sy0 = (fy.floor() as i32).clamp(0, ih as i32 - 1) as usize;
+            let sy1 = (sy0 + 1).min(ih as usize - 1);
+            let ty = (fy - fy.floor()).clamp(0.0, 1.0);
+
+            let dy = (py as f32 + 0.5 - cy).abs() - hy;
+            let dy_pos = dy.max(0.0);
+
+            for px in x0..x1 {
+                let dx = (px as f32 + 0.5 - cx).abs() - hx;
+                let dist = dx.max(0.0).hypot(dy_pos) + dx.max(dy).min(0.0) - r;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+
+                let fx = ((px as f32 + 0.5 - x) / w) * (iw as f32) - 0.5;
+                let sx0 = (fx.floor() as i32).clamp(0, iw as i32 - 1) as usize;
+                let sx1 = (sx0 + 1).min(iw as usize - 1);
+                let tx = (fx - fx.floor()).clamp(0.0, 1.0);
+
+                let c00 = sample_rgba(raw, iw as usize, sx0, sy0);
+                let c10 = sample_rgba(raw, iw as usize, sx1, sy0);
+                let c01 = sample_rgba(raw, iw as usize, sx0, sy1);
+                let c11 = sample_rgba(raw, iw as usize, sx1, sy1);
+
+                let col = bilerp_rgba(c00, c10, c01, c11, tx, ty);
+                self.blend_pixel(px, py, col, cov);
+            }
+        }
+    }
+
+    fn apply_rounded_mask(&mut self, radius: f32) {
+        let w = self.w as f32;
+        let h = self.h as f32;
+        let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+        if r <= 0.0 {
+            return;
+        }
+        let cx = w * 0.5;
+        let cy = h * 0.5;
+        let hx = w * 0.5 - r;
+        let hy = h * 0.5 - r;
+
+        for py in 0..self.h {
+            let dy = (py as f32 + 0.5 - cy).abs() - hy;
+            if dy <= 0.0 {
+                continue;
+            }
+            for px in 0..self.w {
+                let dx = (px as f32 + 0.5 - cx).abs() - hx;
+                if dx <= 0.0 {
+                    continue;
+                }
+                let dist = dx.hypot(dy) - r;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                let idx = ((py as usize) * (self.w as usize) + (px as usize)) * 4;
+                self.data[idx + 3] = ((self.data[idx + 3] as f32) * cov) as u8;
+            }
+        }
+    }
+
+    /// Minimalist matte studio emblem when a custom folder has no `cover.png`.
+    fn draw_minimal_emblem(&mut self, x: f32, y: f32, size: f32, accent: Rgba, radius: f32) {
+        self.fill_rounded_rect(x, y, size, size, radius, Rgba(22, 24, 30, 255));
+        self.stroke_rounded_rect(x, y, size, size, radius, 1.2, Rgba(255, 255, 255, 34));
+
+        let bars = [0.34f32, 0.72, 0.92, 0.54, 0.66];
+        let area_w = size * 0.52;
+        let gap = size * 0.05;
+        let bw = (area_w - gap * (bars.len() as f32 - 1.0)) / bars.len() as f32;
+        let sx = x + (size - area_w) * 0.5;
+        let base_y = y + size * 0.76;
+        let max_h = size * 0.48;
+
+        for (i, frac) in bars.iter().enumerate() {
+            let bh = max_h * frac;
+            let bx = sx + (i as f32) * (bw + gap);
+            let col = if i == 2 {
+                accent.with_alpha(235)
+            } else {
+                Rgba(228, 228, 231, 210)
+            };
+            self.fill_rounded_rect(bx, base_y - bh, bw, bh, bw * 0.45, col);
+        }
+    }
+
+    /// Crisp minimalist car icon (14x11) for `[SÓ NO CARRO]` badge.
+    fn draw_car_icon(&mut self, x: f32, y: f32, col: Rgba) {
+        // Roof
+        self.fill_rounded_rect(x + 2.5, y + 1.0, 9.0, 4.5, 2.0, col);
+        // Body
+        self.fill_rounded_rect(x + 0.5, y + 4.5, 13.0, 4.5, 1.5, col);
+        // Windshield cutout
+        self.fill_rounded_rect(x + 4.0, y + 2.2, 6.0, 2.2, 0.8, Rgba(36, 19, 22, 255));
+        // Wheels
+        self.fill_circle(x + 3.5, y + 9.5, 1.7, col);
+        self.fill_circle(x + 10.5, y + 9.5, 1.7, col);
+    }
+
+    /// Crisp minimalist headphones icon (14x12) for `[FONE PORTÁTIL]` badge.
+    fn draw_headphones_icon(&mut self, x: f32, y: f32, col: Rgba) {
+        // Arch
+        let cx = x + 7.0;
+        let cy = y + 6.5;
+        for py in (y.floor() as i32)..=((y + 8.0).ceil() as i32) {
+            let dy = py as f32 + 0.5 - cy;
+            if dy > 0.5 {
+                continue;
+            }
+            for px in (x.floor() as i32)..=((x + 14.0).ceil() as i32) {
+                let dx = px as f32 + 0.5 - cx;
+                let d = dx.hypot(dy);
+                let cov = (0.5 - (d - 6.0)).clamp(0.0, 1.0) * (0.5 - (4.4 - d)).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_pixel(px, py, col, cov);
+                }
+            }
+        }
+        // Earcups
+        self.fill_rounded_rect(x + 0.5, y + 5.8, 3.0, 5.4, 1.2, col);
+        self.fill_rounded_rect(x + 10.5, y + 5.8, 3.0, 5.4, 1.2, col);
+    }
+
+    /// Crisp minimalist speaker icon (14x12) for the volume control.
+    fn draw_speaker_icon(&mut self, x: f32, y: f32, muted: bool, col: Rgba) {
+        // Speaker body + cone
+        self.fill_rounded_rect(x + 0.5, y + 3.8, 3.2, 4.6, 0.8, col);
+        for dx in 0..5 {
+            let px = x + 3.5 + dx as f32;
+            let half = 2.3 + dx as f32 * 0.72;
+            self.fill_rect(px, y + 6.1 - half, 1.2, half * 2.0, col);
+        }
+        if muted {
+            // Subtle mute bars
+            self.fill_rect(x + 10.0, y + 5.4, 4.0, 1.4, Rgba(161, 161, 170, 220));
+        } else {
+            // Sound wave arc
+            let cx = x + 8.5;
+            let cy = y + 6.1;
+            for py in (y.floor() as i32)..=((y + 12.0).ceil() as i32) {
+                let dy = py as f32 + 0.5 - cy;
+                for px in ((x + 9.5).floor() as i32)..=((x + 14.0).ceil() as i32) {
+                    let dx = px as f32 + 0.5 - cx;
+                    if dx < dy.abs() * 0.6 {
+                        continue;
+                    }
+                    let d = dx.hypot(dy);
+                    let cov = (0.5 - (d - 4.4)).clamp(0.0, 1.0) * (0.5 - (3.1 - d)).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend_pixel(px, py, col, cov);
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_text_tracked(
+        &mut self,
+        font: &FontRef<'static>,
+        px: f32,
+        x: f32,
+        baseline_y: f32,
+        text: &str,
+        color: Rgba,
+        tracking: f32,
+    ) -> f32 {
+        let scaled = font.as_scaled(PxScale::from(px));
+        let mut cursor_x = x;
+        let mut prev_id = None;
+
+        for ch in text.chars() {
+            let gid = scaled.glyph_id(ch);
+            if let Some(prev) = prev_id {
+                cursor_x += scaled.kern(prev, gid) + tracking;
+            }
+            let glyph = gid.with_scale_and_position(
+                PxScale::from(px),
+                ab_glyph::point(cursor_x, baseline_y),
+            );
+            if let Some(outlined) = font.outline_glyph(glyph) {
+                let bounds = outlined.px_bounds();
+                let ox = bounds.min.x.floor() as i32;
+                let oy = bounds.min.y.floor() as i32;
+                outlined.draw(|gx, gy, cov| {
+                    if cov > 0.01 {
+                        self.blend_pixel(ox + gx as i32, oy + gy as i32, color, cov);
+                    }
+                });
+            }
+            cursor_x += scaled.h_advance(gid);
+            prev_id = Some(gid);
+        }
+        cursor_x - x
+    }
+
+    fn draw_text(
+        &mut self,
+        font: &FontRef<'static>,
+        px: f32,
+        x: f32,
+        baseline_y: f32,
+        text: &str,
+        color: Rgba,
+    ) -> f32 {
+        self.draw_text_tracked(font, px, x, baseline_y, text, color, 0.0)
+    }
+
+    fn draw_text_shadow(
+        &mut self,
+        font: &FontRef<'static>,
+        px: f32,
+        x: f32,
+        baseline_y: f32,
+        text: &str,
+        color: Rgba,
+    ) -> f32 {
+        self.draw_text(
+            font,
+            px,
+            x + 0.6,
+            baseline_y + 1.1,
+            text,
+            Rgba(4, 5, 8, 175),
+        );
+        self.draw_text(font, px, x, baseline_y, text, color)
+    }
+
+    /// Draws a subtle frosted native HUD keycap (`hud-key` style from mockup) and returns its total width.
+    fn draw_keycap(&mut self, x: f32, box_y: f32, box_h: f32, label: &str, px: f32) -> f32 {
+        let f = fonts();
+        let tw = measure_text_width(&f.mono, px, label, 0.2);
+        let w = (tw + 11.0).ceil();
+        self.fill_rounded_rect(x, box_y, w, box_h, 4.0, Rgba(255, 255, 255, 26));
+        self.draw_text_tracked(
+            &f.mono,
+            px,
+            x + (w - tw) * 0.5,
+            centered_baseline_y(box_y, box_h, px),
+            label,
+            Rgba(232, 232, 236, 255),
+            0.2,
+        );
+        w
+    }
+}
+
+fn measure_text_width(font: &FontRef<'static>, px: f32, text: &str, tracking: f32) -> f32 {
+    let scaled = font.as_scaled(PxScale::from(px));
+    let mut w = 0.0f32;
+    let mut prev_id = None;
+    for ch in text.chars() {
+        let gid = scaled.glyph_id(ch);
+        if let Some(prev) = prev_id {
+            w += scaled.kern(prev, gid) + tracking;
+        }
+        w += scaled.h_advance(gid);
+        prev_id = Some(gid);
+    }
+    w
+}
+
+fn ellipsize(font: &FontRef<'static>, px: f32, text: &str, max_w: f32) -> String {
+    if measure_text_width(font, px, text, 0.0) <= max_w {
+        return text.to_string();
+    }
+    let ellipsis = "...";
+    let ellipsis_w = measure_text_width(font, px, ellipsis, 0.0);
+    let budget = (max_w - ellipsis_w).max(0.0);
+
+    let mut out = String::new();
+    let mut w = 0.0f32;
+    let scaled = font.as_scaled(PxScale::from(px));
+    let mut prev_id = None;
+
+    for ch in text.chars() {
+        let gid = scaled.glyph_id(ch);
+        let kern = prev_id.map(|p| scaled.kern(p, gid)).unwrap_or(0.0);
+        let adv = scaled.h_advance(gid);
+        if w + kern + adv > budget {
+            break;
+        }
+        w += kern + adv;
+        out.push(ch);
+        prev_id = Some(gid);
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push_str(ellipsis);
+    out
+}
+
+fn centered_baseline_y(box_y: f32, box_h: f32, px: f32) -> f32 {
+    let cap_h = px * 0.70;
+    box_y + (box_h + cap_h) * 0.5 - 0.4
+}
+
+#[inline]
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t).clamp(0.0, 255.0) as u8
+}
+
+#[inline]
+fn sample_rgba(raw: &[u8], stride_px: usize, x: usize, y: usize) -> [f32; 4] {
+    let idx = (y * stride_px + x) * 4;
+    [
+        raw[idx] as f32,
+        raw[idx + 1] as f32,
+        raw[idx + 2] as f32,
+        raw[idx + 3] as f32,
+    ]
+}
+
+#[inline]
+fn bilerp_rgba(
+    c00: [f32; 4],
+    c10: [f32; 4],
+    c01: [f32; 4],
+    c11: [f32; 4],
+    tx: f32,
+    ty: f32,
+) -> Rgba {
+    let mut out = [0u8; 4];
+    for i in 0..4 {
+        let top = c00[i] + (c10[i] - c00[i]) * tx;
+        let bot = c01[i] + (c11[i] - c01[i]) * tx;
+        out[i] = (top + (bot - top) * ty).clamp(0.0, 255.0) as u8;
+    }
+    Rgba(out[0], out[1], out[2], out[3])
+}
+
+// ---------------------------------------------------------------------------
+// Public High-Level UI Surface Renderers (AAA Automotive Minimal)
+// ---------------------------------------------------------------------------
+
+pub struct TileRenderArgs<'a> {
+    pub cover: Option<&'a RgbaImage>,
+    pub name: &'a str,
+    pub subtitle: &'a str,
+    pub badge: &'a str,
+    pub mode: StationMode,
+    pub accent_hex: &'a str,
+    pub track_count: usize,
+    pub vinheta_count: usize,
+    pub saved_pos: f64,
+    pub is_active: bool,
+    pub is_paused: bool,
+}
+
+/// Renders one `256 x 256` RGBA8 station card: crisp poster art, smooth dark bottom scrim,
+/// discreet top-right charcoal tag (`PODCAST` / `RÁDIO` / `FM 104.5`), minimalist white EQ
+/// `NO AR` pill when playing, and clean Inter title + subtitle.
+pub fn render_tile_card(args: &TileRenderArgs<'_>) -> Vec<u8> {
+    let f = fonts();
+    let accent = parse_hex_rgba(args.accent_hex);
+    let mut c = Canvas::new(TILE_DIM, TILE_DIM);
+
+    c.fill_rect(0.0, 0.0, TILE_DIM as f32, TILE_DIM as f32, Rgba(20, 20, 24, 255));
+    if let Some(img) = args.cover {
+        c.blit_image_rounded(img, 0.0, 0.0, TILE_DIM as f32, TILE_DIM as f32, 0.0);
+    } else {
+        c.fill_vertical_gradient(
+            0.0,
+            0.0,
+            TILE_DIM as f32,
+            TILE_DIM as f32,
+            accent.scale_rgb(0.24).with_alpha(255),
+            Rgba(14, 15, 19, 255),
+            1.1,
+        );
+        c.draw_minimal_emblem(76.0, 44.0, 104.0, accent, 14.0);
+    }
+
+    // Smooth dark bottom scrim (42% -> 100%, matching `.card-scrim`) + solid base for bright covers
+    c.fill_vertical_gradient(
+        0.0,
+        108.0,
+        TILE_DIM as f32,
+        148.0,
+        Rgba(8, 9, 12, 0),
+        Rgba(8, 9, 12, 248),
+        1.30,
+    );
+    c.fill_vertical_gradient(
+        0.0,
+        196.0,
+        TILE_DIM as f32,
+        60.0,
+        Rgba(8, 9, 12, 0),
+        Rgba(8, 9, 12, 250),
+        0.75,
+    );
+
+    // Top-right discreet frosted dark tag (e.g. PODCAST / RÁDIO / FM 104.5)
+    let badge_text = args.badge.to_uppercase();
+    let badge_px = 11.0f32;
+    let badge_tw = measure_text_width(&f.semibold, badge_px, &badge_text, 0.7);
+    let bw = (badge_tw + 16.0).ceil();
+    let bh = 22.0f32;
+    let bx = (TILE_DIM as f32) - bw - 10.0;
+    let by = 10.0f32;
+    c.fill_rounded_rect(bx, by, bw, bh, 5.0, Rgba(8, 9, 12, 196));
+    c.stroke_rounded_rect(bx, by, bw, bh, 5.0, 1.0, Rgba(255, 255, 255, 32));
+    c.draw_text_tracked(
+        &f.semibold,
+        badge_px,
+        bx + (bw - badge_tw) * 0.5,
+        centered_baseline_y(by, bh, badge_px),
+        &badge_text,
+        Rgba(236, 236, 240, 255),
+        0.7,
+    );
+
+    // Top-left minimalist live pill (3 crisp white EQ bars + `NO AR`, or `PAUSADO`)
+    if args.is_active {
+        let live_px = 10.5f32;
+        if args.is_paused {
+            let txt = "PAUSADO";
+            let tw = measure_text_width(&f.semibold, live_px, txt, 0.7);
+            let lw = (tw + 14.0).ceil();
+            c.fill_rounded_rect(10.0, 10.0, lw, bh, 5.0, Rgba(8, 9, 12, 204));
+            c.stroke_rounded_rect(10.0, 10.0, lw, bh, 5.0, 1.0, Rgba(255, 255, 255, 34));
+            c.draw_text_tracked(
+                &f.semibold,
+                live_px,
+                10.0 + (lw - tw) * 0.5,
+                centered_baseline_y(10.0, bh, live_px),
+                txt,
+                Rgba(161, 161, 170, 255),
+                0.7,
+            );
+        } else {
+            let txt = "NO AR";
+            let tw = measure_text_width(&f.semibold, live_px, txt, 0.7);
+            let eq_w = 12.0f32;
+            let lw = (eq_w + 6.0 + tw + 14.0).ceil();
+            c.fill_rounded_rect(10.0, 10.0, lw, bh, 5.0, Rgba(8, 9, 12, 212));
+            c.stroke_rounded_rect(10.0, 10.0, lw, bh, 5.0, 1.0, Rgba(255, 255, 255, 42));
+            // 3 minimalist white EQ bars
+            let eq_x = 17.0f32;
+            let eq_base = 26.0f32;
+            c.fill_rounded_rect(eq_x, eq_base - 6.0, 2.2, 6.0, 1.0, Rgba(255, 255, 255, 255));
+            c.fill_rounded_rect(eq_x + 4.0, eq_base - 11.0, 2.2, 11.0, 1.0, Rgba(255, 255, 255, 255));
+            c.fill_rounded_rect(eq_x + 8.0, eq_base - 8.0, 2.2, 8.0, 1.0, Rgba(255, 255, 255, 255));
+            c.draw_text_tracked(
+                &f.semibold,
+                live_px,
+                eq_x + eq_w + 5.0,
+                centered_baseline_y(10.0, bh, live_px),
+                txt,
+                Rgba(255, 255, 255, 255),
+                0.7,
+            );
+        }
+    }
+
+    // Bottom card text: Inter SemiBold title + Inter Regular muted zinc subtitle
+    let title_px = 16.5f32;
+    let title = ellipsize(&f.semibold, title_px, args.name, (TILE_DIM as f32) - 28.0);
+    c.draw_text_shadow(
+        &f.semibold,
+        title_px,
+        14.0,
+        220.0,
+        &title,
+        Rgba(250, 250, 252, 255),
+    );
+
+    let sub_raw = if args.mode == StationMode::Podcast && args.saved_pos > 2.0 {
+        format!("Retomar {}", format_time(args.saved_pos))
+    } else if args.vinheta_count > 0 {
+        format!("{} + DJ", args.subtitle)
+    } else {
+        args.subtitle.to_string()
+    };
+    let sub_px = 12.5f32;
+    let sub = ellipsize(&f.regular, sub_px, &sub_raw, (TILE_DIM as f32) - 28.0);
+    c.draw_text(
+        &f.regular,
+        sub_px,
+        14.0,
+        240.0,
+        &sub,
+        Rgba(161, 161, 170, 255),
+    );
+
+    c.apply_rounded_mask(10.0);
+    c.data
+}
+
+pub struct HeaderRenderArgs<'a> {
+    pub station_count: usize,
+    pub mod_enabled: bool,
+    pub car_only: bool,
+    pub volume: f32,
+    pub categories: &'a [String],
+    pub active_category: usize,
+}
+
+/// Renders the `1024 x 114` AAA Automotive Minimal header bar + category filter pills:
+/// Row 1: `VICEWAVES` (`Barlow Condensed`) + `RÁDIO & PODCASTS / 8 ESTAÇÕES` + mode toggle + volume slider.
+/// Row 2: Clean category filter pills (`Todas`, `Décadas`, `Eletrônica & Bass`, `Brasil`, `Treino & Podcasts`) + `[Q/E]`.
+pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
+    let f = fonts();
+    let mut c = Canvas::new(HEADER_W, HEADER_H);
+
+    // Subtle 1px divider between top bar and category pills row
+    c.fill_rect(22.0, 64.0, (HEADER_W - 44) as f32, 1.0, Rgba(255, 255, 255, 22));
+
+    // Brand mark: `VICEWAVES` (Barlow Condensed Bold, pure white, tracked)
+    let brand_y = 41.0f32;
+    let brand_w = c.draw_text_tracked(
+        &f.display,
+        29.0,
+        22.0,
+        brand_y,
+        "VICEWAVES",
+        Rgba(255, 255, 255, 255),
+        3.4,
+    );
+
+    // Metadata inline right beside the brand mark
+    let meta_x = 22.0 + brand_w + 18.0;
+    let meta_px = 11.5f32;
+    let meta_y = 40.0f32;
+    let mut mx = meta_x;
+    mx += c.draw_text_tracked(
+        &f.semibold,
+        meta_px,
+        mx,
+        meta_y,
+        "RÁDIO & PODCASTS",
+        Rgba(161, 161, 170, 255),
+        1.1,
+    );
+    mx += c.draw_text_tracked(&f.regular, meta_px, mx, meta_y, "  /  ", Rgba(82, 82, 91, 255), 0.4);
+    let count_txt = if args.station_count == 1 {
+        "1 ESTAÇÃO".to_string()
+    } else {
+        format!("{} ESTAÇÕES", args.station_count)
+    };
+    c.draw_text_tracked(
+        &f.semibold,
+        meta_px,
+        mx,
+        meta_y,
+        &count_txt,
+        Rgba(161, 161, 170, 255),
+        1.1,
+    );
+
+    // Right controls: Mode button + Minimalist Volume Slider
+    let ctrl_h = 32.0f32;
+    let ctrl_y = 16.0f32;
+    let right_edge = (HEADER_W as f32) - 22.0;
+
+    // 1. Minimalist Volume Box (`[speaker] ───●── 75%`)
+    let vol_w = 186.0f32;
+    let vol_x = right_edge - vol_w;
+    c.fill_rounded_rect(vol_x, ctrl_y, vol_w, ctrl_h, 6.0, Rgba(255, 255, 255, 11));
+    c.stroke_rounded_rect(vol_x, ctrl_y, vol_w, ctrl_h, 6.0, 1.0, Rgba(255, 255, 255, 22));
+
+    let vol_clamped = args.volume.clamp(0.0, 1.0);
+    let vol_pct = (vol_clamped * 100.0).round() as u32;
+    c.draw_speaker_icon(vol_x + 12.0, ctrl_y + 10.0, vol_pct == 0, Rgba(212, 212, 216, 255));
+
+    let rail_x = vol_x + 36.0;
+    let rail_w = 96.0f32;
+    let rail_y = ctrl_y + (ctrl_h - 3.0) * 0.5;
+    c.fill_rounded_rect(rail_x, rail_y, rail_w, 3.0, 1.5, Rgba(255, 255, 255, 42));
+    if vol_clamped > 0.01 {
+        c.fill_rounded_rect(rail_x, rail_y, (rail_w * vol_clamped).max(3.0), 3.0, 1.5, Rgba(244, 244, 245, 235));
+    }
+    let thumb_cx = rail_x + rail_w * vol_clamped;
+    c.fill_circle(thumb_cx, rail_y + 1.5, 5.2, Rgba(255, 255, 255, 255));
+
+    let pct_str = format!("{vol_pct}%");
+    let pct_px = 12.0f32;
+    let pct_tw = measure_text_width(&f.mono, pct_px, &pct_str, 0.0);
+    c.draw_text(
+        &f.mono,
+        pct_px,
+        vol_x + vol_w - 12.0 - pct_tw,
+        centered_baseline_y(ctrl_y, ctrl_h, pct_px),
+        &pct_str,
+        Rgba(212, 212, 216, 255),
+    );
+
+    // 2. Mode Toggle Pill (`[car] SÓ NO CARRO [F12]` or `[headphones] FONE PORTÁTIL [F12]`)
+    let mode_text = if args.car_only {
+        "SÓ NO CARRO"
+    } else {
+        "FONE PORTÁTIL"
+    };
+    let mode_px = 12.0f32;
+    let mode_tw = measure_text_width(&f.semibold, mode_px, mode_text, 0.45);
+    let key_tw = measure_text_width(&f.mono, 10.5, "F12", 0.2) + 11.0;
+    let mode_w = (12.0 + 14.0 + 8.0 + mode_tw + 10.0 + key_tw + 10.0).ceil();
+    let mode_x = vol_x - 10.0 - mode_w;
+
+    let (bg_col, border_col, fg_col) = if args.car_only {
+        (
+            Rgba(239, 68, 68, 28),
+            Rgba(239, 68, 68, 92),
+            Rgba(254, 202, 202, 255),
+        )
+    } else {
+        (
+            Rgba(255, 255, 255, 16),
+            Rgba(255, 255, 255, 54),
+            Rgba(244, 244, 245, 255),
+        )
+    };
+    c.fill_rounded_rect(mode_x, ctrl_y, mode_w, ctrl_h, 6.0, bg_col);
+    c.stroke_rounded_rect(mode_x, ctrl_y, mode_w, ctrl_h, 6.0, 1.0, border_col);
+
+    if args.car_only {
+        c.draw_car_icon(mode_x + 12.0, ctrl_y + 10.5, fg_col);
+    } else {
+        c.draw_headphones_icon(mode_x + 12.0, ctrl_y + 10.0, fg_col);
+    }
+    let tx = mode_x + 12.0 + 14.0 + 8.0;
+    c.draw_text_tracked(
+        &f.semibold,
+        mode_px,
+        tx,
+        centered_baseline_y(ctrl_y, ctrl_h, mode_px),
+        mode_text,
+        fg_col,
+        0.45,
+    );
+    c.draw_keycap(tx + mode_tw + 10.0, ctrl_y + 6.0, 20.0, "F12", 10.5);
+
+    // 3. Master Mod Power Toggle Pill (`MOD ATIVO [F8]` / `DESATIVADO [F8]`)
+    let pwr_text = if args.mod_enabled {
+        "MOD ATIVO"
+    } else {
+        "DESATIVADO"
+    };
+    let pwr_px = 11.5f32;
+    let pwr_tw = measure_text_width(&f.semibold, pwr_px, pwr_text, 0.45);
+    let pwr_key_tw = measure_text_width(&f.mono, 10.5, "F7", 0.2) + 11.0;
+    let pwr_w = (12.0 + 8.0 + 7.0 + pwr_tw + 9.0 + pwr_key_tw + 10.0).ceil();
+    let pwr_x = mode_x - 8.0 - pwr_w;
+    let (p_bg, p_border, p_fg, dot_col) = if args.mod_enabled {
+        (
+            Rgba(34, 197, 94, 22),
+            Rgba(34, 197, 94, 78),
+            Rgba(220, 252, 231, 255),
+            Rgba(74, 222, 128, 255),
+        )
+    } else {
+        (
+            Rgba(245, 158, 11, 28),
+            Rgba(245, 158, 11, 96),
+            Rgba(254, 243, 199, 255),
+            Rgba(251, 191, 36, 255),
+        )
+    };
+    c.fill_rounded_rect(pwr_x, ctrl_y, pwr_w, ctrl_h, 6.0, p_bg);
+    c.stroke_rounded_rect(pwr_x, ctrl_y, pwr_w, ctrl_h, 6.0, 1.0, p_border);
+    c.fill_circle(pwr_x + 15.0, ctrl_y + ctrl_h * 0.5, 3.6, dot_col);
+    let ptx = pwr_x + 26.0;
+    c.draw_text_tracked(
+        &f.semibold,
+        pwr_px,
+        ptx,
+        centered_baseline_y(ctrl_y, ctrl_h, pwr_px),
+        pwr_text,
+        p_fg,
+        0.45,
+    );
+    c.draw_keycap(ptx + pwr_tw + 9.0, ctrl_y + 6.0, 20.0, "F7", 10.5);
+
+    // Row 2: Category filter pills (`Todas`, `Décadas`, `Eletrônica & Bass`, `Brasil`, `Treino & Podcasts`)
+    let pill_y = 77.0f32;
+    let pill_h = 28.0f32;
+    let pill_px = 12.5f32;
+    let pill_r = pill_h * 0.5;
+    let hint_label = "Aba";
+    let hint_key = "Q/E";
+    let hint_key_w = (measure_text_width(&f.mono, 10.5, hint_key, 0.2) + 11.0).ceil();
+    let hint_lbl_w = measure_text_width(&f.regular, 11.5, hint_label, 0.0);
+    let hint_total_w = hint_key_w + 6.0 + hint_lbl_w;
+    let pills_max_x = right_edge - hint_total_w - 18.0;
+
+    let mut px = 22.0f32;
+    for (idx, cat) in args.categories.iter().enumerate() {
+        let active = idx == args.active_category;
+        let tw = measure_text_width(&f.semibold, pill_px, cat, 0.2);
+        let pw = (tw + 26.0).ceil();
+        if px + pw > pills_max_x && idx > 0 {
+            break;
+        }
+        if active {
+            c.fill_rounded_rect(px, pill_y, pw, pill_h, pill_r, Rgba(244, 244, 245, 255));
+            c.draw_text_tracked(
+                &f.semibold,
+                pill_px,
+                px + (pw - tw) * 0.5,
+                centered_baseline_y(pill_y, pill_h, pill_px),
+                cat,
+                Rgba(9, 9, 11, 255),
+                0.2,
+            );
+        } else {
+            c.fill_rounded_rect(px, pill_y, pw, pill_h, pill_r, Rgba(255, 255, 255, 11));
+            c.stroke_rounded_rect(px, pill_y, pw, pill_h, pill_r, 1.0, Rgba(255, 255, 255, 28));
+            c.draw_text_tracked(
+                &f.regular,
+                pill_px,
+                px + (pw - tw) * 0.5,
+                centered_baseline_y(pill_y, pill_h, pill_px),
+                cat,
+                Rgba(161, 161, 170, 255),
+                0.2,
+            );
+        }
+        px += pw + 8.0;
+    }
+
+    if args.categories.len() > 1 {
+        let hx = right_edge - hint_total_w;
+        let kw = c.draw_keycap(hx, pill_y + 4.0, 20.0, hint_key, 10.5);
+        c.draw_text(
+            &f.regular,
+            11.5,
+            hx + kw + 6.0,
+            centered_baseline_y(pill_y, pill_h, 11.5),
+            hint_label,
+            Rgba(130, 130, 140, 255),
+        );
+    }
+
+    c.data
+}
+
+pub struct FooterRenderArgs<'a> {
+    pub active_cover: Option<&'a RgbaImage>,
+    pub active_name: Option<&'a str>,
+    pub active_accent_hex: &'a str,
+    pub track_title: &'a str,
+    pub track_index: usize,
+    pub track_count: usize,
+    pub elapsed: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub auto_paused: bool,
+    pub is_vinheta: bool,
+    pub mod_enabled: bool,
+    pub error: Option<&'a str>,
+}
+
+/// Renders the `1024 x 116` AAA Automotive Minimal footer:
+/// - Clean 46x46 rounded thumbnail + single metadata row (`Title • Station 1/3` | `TOCANDO 00:01 / 00:12`)
+/// - Crisp 3px pure-white progress rail
+/// - Split native keycap footer (`[← →] Mover ...` | `[F11] Atualizar [F3] Fechar`)
+pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
+    let f = fonts();
+    let accent = parse_hex_rgba(args.active_accent_hex);
+    let mut c = Canvas::new(FOOTER_W, FOOTER_H);
+
+    // Subtle 1px top hairline
+    c.fill_rect(22.0, 0.0, (FOOTER_W - 44) as f32, 1.0, Rgba(255, 255, 255, 24));
+
+    // Left 46x46 rounded thumbnail
+    let thx = 22.0f32;
+    let thy = 16.0f32;
+    let thumb = 46.0f32;
+    if let Some(img) = args.active_cover {
+        c.blit_image_rounded(img, thx, thy, thumb, thumb, 6.0);
+        c.stroke_rounded_rect(thx, thy, thumb, thumb, 6.0, 1.0, Rgba(255, 255, 255, 42));
+    } else {
+        c.draw_minimal_emblem(thx, thy, thumb, accent, 6.0);
+    }
+
+    let info_x = thx + thumb + 15.0;
+    let info_right = (FOOTER_W as f32) - 22.0;
+    let info_w = info_right - info_x;
+
+    if let Some(station_name) = args.active_name {
+        let status_str = if args.auto_paused {
+            "FORA DO CARRO"
+        } else if args.paused {
+            "PAUSADO"
+        } else if args.is_vinheta {
+            "LOCUÇÃO DJ"
+        } else {
+            "TOCANDO"
+        };
+        let status_col = if args.paused || args.auto_paused {
+            Rgba(113, 113, 122, 255)
+        } else {
+            Rgba(228, 228, 231, 255)
+        };
+        let time_str = format!("{} / {}", format_time(args.elapsed), format_time(args.duration));
+        let status_px = 10.5f32;
+        let time_px = 12.0f32;
+        let time_w = measure_text_width(&f.mono, time_px, &time_str, 0.0);
+        let status_w = measure_text_width(&f.semibold, status_px, status_str, 1.0);
+        let right_block_w = status_w + 14.0 + time_w;
+
+        let baseline = thy + 18.0;
+        c.draw_text_tracked(
+            &f.semibold,
+            status_px,
+            info_right - right_block_w,
+            baseline,
+            status_str,
+            status_col,
+            1.0,
+        );
+        c.draw_text(
+            &f.mono,
+            time_px,
+            info_right - time_w,
+            baseline,
+            &time_str,
+            Rgba(161, 161, 170, 255),
+        );
+
+        // Left metadata: `Track Title  •  Station Name  1/3`
+        let track_num = if args.track_count > 0 {
+            args.track_index + 1
+        } else {
+            0
+        };
+        let idx_str = format!("{track_num}/{}", args.track_count);
+        let idx_w = measure_text_width(&f.mono, 11.5, &idx_str, 0.0);
+        let st_w = measure_text_width(&f.regular, 13.0, station_name, 0.0);
+        let dot_w = measure_text_width(&f.regular, 13.0, "  •  ", 0.0);
+        let max_title_w = (info_w - right_block_w - dot_w - st_w - idx_w - 28.0).max(160.0);
+
+        let title = ellipsize(&f.semibold, 15.0, args.track_title, max_title_w);
+        let mut lx = info_x;
+        lx += c.draw_text(&f.semibold, 15.0, lx, baseline, &title, Rgba(244, 244, 245, 255));
+        lx += c.draw_text(&f.regular, 13.0, lx, baseline, "  •  ", Rgba(82, 82, 91, 255));
+        lx += c.draw_text(&f.regular, 13.0, lx, baseline, station_name, Rgba(161, 161, 170, 255));
+        c.draw_text(&f.mono, 11.5, lx + 8.0, baseline, &idx_str, Rgba(113, 113, 122, 255));
+
+        // Clean 3px pure-white progress bar
+        let rail_y = thy + 34.0;
+        let rail_h = 3.5f32;
+        c.fill_rounded_rect(info_x, rail_y, info_w, rail_h, 1.75, Rgba(255, 255, 255, 36));
+        let frac = if args.duration > 0.0 {
+            (args.elapsed / args.duration).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        if frac > 0.0 {
+            let fill_w = (info_w * frac).max(4.0);
+            c.fill_rounded_rect(info_x, rail_y, fill_w, rail_h, 1.75, Rgba(255, 255, 255, 255));
+        }
+    } else {
+        let prompt = ellipsize(
+            &f.semibold,
+            14.5,
+            "Escolha uma estação e aperte Enter (ou X/A) para tocar",
+            info_w,
+        );
+        c.draw_text(&f.semibold, 14.5, info_x, thy + 18.0, &prompt, Rgba(244, 244, 245, 255));
+
+        let sub_raw = args.error.unwrap_or(
+            "Coloque MP3, WAV, OGG, FLAC ou M4A + cover.png em scripts/vicewaves_stations/<pasta>",
+        );
+        let sub_col = if args.error.is_some() {
+            Rgba(248, 113, 113, 255)
+        } else {
+            Rgba(161, 161, 170, 255)
+        };
+        let sub = ellipsize(&f.regular, 12.5, sub_raw, info_w);
+        c.draw_text(&f.regular, 12.5, info_x, thy + 39.0, &sub, sub_col);
+    }
+
+    // Bottom native keycap row (split left & right)
+    let key_y = 82.0f32;
+    let key_h = 20.0f32;
+    let key_px = 10.5f32;
+    let lbl_px = 11.5f32;
+    let lbl_y = centered_baseline_y(key_y, key_h, lbl_px);
+
+    let left_hints: &[(&str, &str)] = &[
+        ("<- ->", "Mover"),
+        ("Enter", "Tocar"),
+        ("F2", "Pausar"),
+        ("Del", "Parar"),
+        ("PgUp/Dn", "Faixa"),
+        ("-/+", "Vol"),
+        ("F9", "Balada 3D"),
+        ("F10", "Caixinha 3D"),
+    ];
+    let mut hx = 22.0f32;
+    for (key, desc) in left_hints {
+        let kw = c.draw_keycap(hx, key_y, key_h, key, key_px);
+        hx += kw + 5.0;
+        let dw = c.draw_text(&f.regular, lbl_px, hx, lbl_y, desc, Rgba(130, 130, 140, 255));
+        hx += dw + 13.0;
+    }
+
+    let pwr_lbl = if args.mod_enabled { "Desativar" } else { "Ativar" };
+    let right_hints: &[(&str, &str)] = &[("F4", pwr_lbl), ("F11", "Atualizar"), ("F3", "Fechar")];
+    let mut right_w = 0.0f32;
+    for (i, (key, desc)) in right_hints.iter().enumerate() {
+        if i > 0 {
+            right_w += 16.0;
+        }
+        right_w += (measure_text_width(&f.mono, key_px, key, 0.2) + 11.0).ceil()
+            + 6.0
+            + measure_text_width(&f.regular, lbl_px, desc, 0.0);
+    }
+    let mut rx = info_right - right_w;
+    for (key, desc) in right_hints {
+        let kw = c.draw_keycap(rx, key_y, key_h, key, key_px);
+        rx += kw + 6.0;
+        let dw = c.draw_text(&f.regular, lbl_px, rx, lbl_y, desc, Rgba(130, 130, 140, 255));
+        rx += dw + 16.0;
+    }
+
+    c.data
+}
+
+pub struct ToastRenderArgs<'a> {
+    pub cover: Option<&'a RgbaImage>,
+    pub title: &'a str,
+    pub subtitle: &'a str,
+    pub accent_hex: &'a str,
+    pub progress: Option<f32>,
+}
+
+/// Renders the `400 x 72` discreet matte charcoal corner toast matching the AAA Minimal HUD.
+pub fn render_toast(args: &ToastRenderArgs<'_>) -> Vec<u8> {
+    let f = fonts();
+    let accent = parse_hex_rgba(args.accent_hex);
+    let mut c = Canvas::new(TOAST_W, TOAST_H);
+
+    c.fill_rounded_rect(0.0, 0.0, TOAST_W as f32, TOAST_H as f32, 9.0, Rgba(15, 16, 20, 242));
+    c.stroke_rounded_rect(0.0, 0.0, TOAST_W as f32, TOAST_H as f32, 9.0, 1.2, Rgba(255, 255, 255, 38));
+
+    let pad = 11.0f32;
+    let thumb = (TOAST_H as f32) - pad * 2.0;
+    if let Some(img) = args.cover {
+        c.blit_image_rounded(img, pad, pad, thumb, thumb, 6.0);
+        c.stroke_rounded_rect(pad, pad, thumb, thumb, 6.0, 1.0, Rgba(255, 255, 255, 36));
+    } else {
+        c.draw_minimal_emblem(pad, pad, thumb, accent, 6.0);
+    }
+
+    let tx = pad + thumb + 13.0;
+    let tw = (TOAST_W as f32) - tx - pad;
+    let sub_top = ellipsize(&f.semibold, 11.0, &args.title.to_uppercase(), tw);
+    let main_line = ellipsize(&f.semibold, 14.5, args.subtitle, tw);
+
+    c.draw_text_tracked(
+        &f.semibold,
+        11.0,
+        tx,
+        26.0,
+        &sub_top,
+        Rgba(161, 161, 170, 255),
+        0.9,
+    );
+    c.draw_text(
+        &f.semibold,
+        14.5,
+        tx,
+        47.0,
+        &main_line,
+        Rgba(244, 244, 245, 255),
+    );
+
+    if let Some(frac) = args.progress {
+        let bar_y = (TOAST_H as f32) - 11.0;
+        c.fill_rounded_rect(tx, bar_y, tw, 2.5, 1.25, Rgba(255, 255, 255, 34));
+        c.fill_rounded_rect(
+            tx,
+            bar_y,
+            (tw * frac.clamp(0.0, 1.0)).max(5.0),
+            2.5,
+            1.25,
+            Rgba(255, 255, 255, 240),
+        );
+    }
+
+    c.apply_rounded_mask(9.0);
+    c.data
+}
+
+/// Renders a clean `256 x 256` square logo for GTA VI's native car radio wheel (`vise.gameui.picture_load`).
+pub fn render_wheel_tile(cover: Option<&RgbaImage>, name: &str, accent_hex: &str) -> RgbaImage {
+    if let Some(img) = cover {
+        if img.width() == TILE_DIM && img.height() == TILE_DIM {
+            return img.clone();
+        }
+        return image::imageops::resize(
+            img,
+            TILE_DIM,
+            TILE_DIM,
+            image::imageops::FilterType::Lanczos3,
+        );
+    }
+    let f = fonts();
+    let accent = parse_hex_rgba(accent_hex);
+    let mut c = Canvas::new(TILE_DIM, TILE_DIM);
+    c.fill_vertical_gradient(
+        0.0,
+        0.0,
+        TILE_DIM as f32,
+        TILE_DIM as f32,
+        Rgba(30, 34, 42, 255),
+        Rgba(13, 15, 20, 255),
+        1.1,
+    );
+    c.draw_minimal_emblem(72.0, 38.0, 112.0, accent, 16.0);
+    let title_px = 26.0f32;
+    let label = ellipsize(&f.display, title_px, &name.to_uppercase(), (TILE_DIM as f32) - 24.0);
+    let tw = measure_text_width(&f.display, title_px, &label, 1.8);
+    c.draw_text_tracked(
+        &f.display,
+        title_px,
+        ((TILE_DIM as f32) - tw) * 0.5,
+        214.0,
+        &label,
+        Rgba(244, 244, 245, 255),
+        1.8,
+    );
+    RgbaImage::from_raw(TILE_DIM, TILE_DIM, c.data).expect("valid 256x256 wheel tile")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_all_ui_surfaces_with_accents() {
+        let tile = render_tile_card(&TileRenderArgs {
+            cover: None,
+            name: "Minha Rádio FM",
+            subtitle: "Energia & Foco",
+            badge: "FM 104.5",
+            mode: StationMode::Radio,
+            accent_hex: "#eab308",
+            track_count: 3,
+            vinheta_count: 1,
+            saved_pos: 0.0,
+            is_active: true,
+            is_paused: false,
+        });
+        assert_eq!(tile.len(), TILE_BYTES);
+        assert!(tile.iter().any(|&b| b > 0));
+
+        let cats = vec![
+            "Todas".to_string(),
+            "Décadas".to_string(),
+            "Eletrônica & Bass".to_string(),
+            "Brasil".to_string(),
+            "Treino & Podcasts".to_string(),
+        ];
+        let header = render_header(&HeaderRenderArgs {
+            station_count: 8,
+            mod_enabled: true,
+            car_only: true,
+            volume: 0.75,
+            categories: &cats,
+            active_category: 0,
+        });
+        assert_eq!(header.len(), HEADER_BYTES);
+        assert!(header.iter().any(|&b| b > 0));
+
+        let footer = render_footer(&FooterRenderArgs {
+            active_cover: None,
+            active_name: Some("Podcasts"),
+            active_accent_hex: "#c69668",
+            track_title: "Vinheta Studio Podcast",
+            track_index: 0,
+            track_count: 3,
+            elapsed: 3.0,
+            duration: 12.0,
+            paused: false,
+            auto_paused: false,
+            is_vinheta: false,
+            mod_enabled: true,
+            error: None,
+        });
+        assert_eq!(footer.len(), FOOTER_BYTES);
+        assert!(footer.iter().any(|&b| b > 0));
+
+        let toast = render_toast(&ToastRenderArgs {
+            cover: None,
+            title: "Treino Academia",
+            subtitle: "DJ Max — Pump It Up Mix",
+            accent_hex: "#eab308",
+            progress: Some(0.35),
+        });
+        assert_eq!(toast.len(), TOAST_BYTES);
+        assert!(toast.iter().any(|&b| b > 0));
+
+        if let Ok(dir) = std::env::var("VICEWAVES_PREVIEW_DIR") {
+            let p = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&p);
+            if let Some(img) = RgbaImage::from_raw(HEADER_W, HEADER_H, header) {
+                let _ = img.save(p.join("preview_header.png"));
+            }
+            if let Some(img) = RgbaImage::from_raw(TILE_DIM, TILE_DIM, tile) {
+                let _ = img.save(p.join("preview_tile.png"));
+            }
+            if let Some(img) = RgbaImage::from_raw(FOOTER_W, FOOTER_H, footer) {
+                let _ = img.save(p.join("preview_footer.png"));
+            }
+            if let Some(img) = RgbaImage::from_raw(TOAST_W, TOAST_H, toast) {
+                let _ = img.save(p.join("preview_toast.png"));
+            }
+            let stations_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .join("stations");
+            let scanned = crate::stations::scan_stations(&stations_root);
+            for (idx, st) in scanned.iter().enumerate() {
+                let cov = st.cover_path.as_ref().and_then(|cp| {
+                    image::open(cp).ok().map(|im| {
+                        image::imageops::resize(
+                            &im.to_rgba8(),
+                            TILE_DIM,
+                            TILE_DIM,
+                            image::imageops::FilterType::Lanczos3,
+                        )
+                    })
+                });
+                let card = render_tile_card(&TileRenderArgs {
+                    cover: cov.as_ref(),
+                    name: &st.name,
+                    subtitle: &st.subtitle,
+                    badge: &st.badge,
+                    mode: st.mode,
+                    accent_hex: &st.accent,
+                    track_count: st.tracks.len(),
+                    vinheta_count: st.vinhetas.len(),
+                    saved_pos: 0.0,
+                    is_active: idx == 0,
+                    is_paused: false,
+                });
+                if let Some(img) = RgbaImage::from_raw(TILE_DIM, TILE_DIM, card) {
+                    let _ = img.save(p.join(format!("preview_card_{idx}.png")));
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,2700 @@
+--!strict
+-- ViceWaves — Multi-Station Custom Radio & Podcast Grid for GTA VI (VISE v0.4.0+)
+--
+-- Features:
+--   * Unlimited custom stations & podcasts: 1 folder inside `scripts/vicewaves_stations/` = 1 tile.
+--   * Studio-grade anti-aliased Poppins TrueType typography & square cover art rendered on a
+--     background thread in `plugins/vicewaves_audio.asi` and streamed via VISE's lock-free
+--     `vise.ui.canvas_*` API (100% safe with DLSS Frame Generation & HDR — zero DX12 stalls).
+--   * Radio mode (continuous / shuffle + optional DJ voice clips in `vinhetas/` subfolder)
+--     and Podcast mode (remembers exact playback position per station across sessions).
+--   * Native GTA VI integration: detects vehicle entry/exit, mutes native car radio while playing,
+--     supports Car-Only mode vs Headphones (Always) mode, and ducks volume on pause.
+--
+-- Controls (zero conflict with VODKA driving/menu keys or VISE Insert overlay):
+--   F3  or  LB + D-Pad Up   Toggle ViceWaves tile grid
+--   F2                      Quick Play / Pause (when a station is active)
+--   PageUp / PageDown       Quick Next / Previous track (when a station is active)
+--   Inside grid:
+--     Arrow Keys / D-Pad    Navigate tiles
+--     Enter / A (Cross)     Play selected station (or pause/resume if already active)
+--     F2 / Y (Triangle)     Play / Pause
+--     Delete / X (Square)   Stop playback (returns to GTA VI native radio)
+--     PgDn / PgUp or LB/RB  Previous / Next track
+--     Home / End            Seek -15s / +15s (great for podcasts)
+--     - / +  or  LT / RT    Volume down / up
+--     F12                   Toggle Car-Only vs Always (Headphones)
+--     F11                   Rescan station folders live
+--     Backspace / F3 / B    Close grid
+
+local VehicleHelpers = require("vehicle_helpers")
+
+type StationSummary = {
+    id: string,
+    name: string,
+    subtitle: string,
+    category: string,
+    club: boolean,
+    wheel: boolean?,
+    mode: string,
+    accent: string,
+    cover_slot: number?,
+    tile_gen: number,
+    track_count: number,
+    vinheta_count: number,
+    saved_track: number,
+    saved_pos: number,
+}
+
+type ClubScheduleSlot = {
+    start_hour: number?,
+    end_hour: number?,
+    station_id: string,
+}
+
+type SavedClubZone = {
+    name: string?,
+    interior_id: number,
+    room_key: number?,
+    x: number,
+    y: number,
+    z: number,
+    station_id: string,
+    station_name: string,
+    range: number?,
+    door_range: number?,
+    reverb: number?,
+    entry_track: string?,
+    entry_start_secs: number?,
+    mission_script: string?,
+    schedule: { ClubScheduleSlot }?,
+}
+
+type PortableEmitter = {
+    x: number,
+    y: number,
+    z: number,
+    interior_id: number,
+    station_id: string,
+    from_native_selector: boolean,
+}
+
+type PlaybackState = {
+    connected: boolean,
+    active_station: string?,
+    active_name: string?,
+    active_mode: string?,
+    active_accent: string?,
+    active_cover_slot: number?,
+    header_gen: number,
+    footer_gen: number,
+    toast_gen: number,
+    playing: boolean,
+    paused: boolean,
+    auto_paused: boolean,
+    is_vinheta: boolean,
+    track_title: string,
+    track_artist: string,
+    obs_hex: string,
+    obs_station_hash: number,
+    obs_seq: number,
+    track_index: number,
+    track_count: number,
+    elapsed: number,
+    duration: number,
+    volume: number,
+    duck: number,
+    stations_dir: string,
+    error: string?,
+    stations: { StationSummary },
+}
+
+type CanvasSlot = {
+    id: number,
+    gen: number,
+    w: number,
+    h: number,
+}
+
+type WheelSlotBinding = {
+    slot: number,
+    station_id: string,
+    station_name: string,
+    stock_hash: number,
+    stock_name: string?,
+    vise_id: number,
+    pic_key: string?,
+}
+
+local GRID_COLS = 4
+local MAX_VISIBLE_ROWS = 2
+local MAX_WHEEL_STATIONS = 4
+local TOAST_SECONDS = 4.5
+
+local state: PlaybackState = {
+    connected = false,
+    active_station = nil,
+    active_name = nil,
+    active_mode = nil,
+    active_accent = nil,
+    active_cover_slot = nil,
+    header_gen = 0,
+    footer_gen = 0,
+    toast_gen = 0,
+    playing = false,
+    paused = false,
+    auto_paused = false,
+    is_vinheta = false,
+    track_title = "",
+    track_artist = "",
+    obs_hex = "",
+    obs_station_hash = 0,
+    obs_seq = 0,
+    track_index = 0,
+    track_count = 0,
+    elapsed = 0,
+    duration = 0,
+    volume = 0.75,
+    duck = 1.0,
+    stations_dir = "scripts/vicewaves_stations",
+    error = nil,
+    stations = {},
+}
+
+local grid_open = false
+local selected_idx = 1
+local scroll_row = 0
+local categories: { string } = { "Todas" }
+local active_category_idx = 1
+local mod_enabled = vise.storage.get("mod_enabled") ~= false -- default: true
+local car_only = vise.storage.get("car_only") ~= false -- default: true (car radio)
+local in_vehicle = false
+local game_paused = false
+local loading_screen_active = true
+local post_load_grace = 1.25
+local last_duck_factor = -1.0
+local last_sent_pan = 0.0
+local last_sent_muffle = 0.0
+local last_auto_pause: boolean? = nil
+local last_sent_game_paused: boolean? = nil
+local last_sent_car_only: boolean? = nil
+local last_sent_acoustic_mode = -1
+local last_sent_reverb = -1.0
+local dialogue_duck_mult = 1.0
+local dialogue_duck_hold = 0.0
+local last_sent_mod_enabled: boolean? = nil
+local sync_retry_timer = 0.0
+local ui_pulse_time = 0.0
+
+-- 3D World Audio Environments: Vehicle Exterior (32m), Portable Speakers (28m), Nightclubs (52m)
+local PORTABLE_SPEAKER_RANGE = 28.0
+local CLUB_STAGE_RANGE = 52.0
+
+local last_radio_veh: string? = nil
+local portable_emitter: PortableEmitter? = nil
+local world_radio_entity: string? = nil
+local world_radio_owned = false
+local f3_manual_owned = false
+local last_select_req_station: string? = nil
+local last_select_req_timer = 0.0
+local last_consumed_obs_seq = 0
+local personal_headphones_owned = false
+
+local saved_clubs: { SavedClubZone } = {}
+local function reload_saved_clubs()
+    local next_list: { SavedClubZone } = {}
+    local raw_clubs = vise.storage.get("saved_clubs")
+    if type(raw_clubs) == "table" then
+        for _, item in ipairs(raw_clubs) do
+            if type(item) == "table"
+                and type(item.x) == "number"
+                and type(item.y) == "number"
+                and type(item.z) == "number"
+                and type(item.station_id) == "string"
+            then
+                local sched: { ClubScheduleSlot }? = nil
+                if type(item.schedule) == "table" then
+                    sched = {}
+                    for _, sl in ipairs(item.schedule) do
+                        if type(sl) == "table" and type(sl.station_id) == "string" then
+                            table.insert(sched :: { ClubScheduleSlot }, {
+                                start_hour = tonumber(sl.start_hour) or 0,
+                                end_hour = tonumber(sl.end_hour) or 0,
+                                station_id = sl.station_id,
+                            })
+                        end
+                    end
+                end
+                table.insert(next_list, {
+                    name = if type(item.name) == "string" then item.name else nil,
+                    interior_id = tonumber(item.interior_id) or 0,
+                    room_key = tonumber(item.room_key) or 0,
+                    x = item.x,
+                    y = item.y,
+                    z = item.z,
+                    station_id = item.station_id,
+                    station_name = tostring(item.station_name or item.station_id),
+                    range = tonumber(item.range),
+                    door_range = tonumber(item.door_range),
+                    reverb = tonumber(item.reverb),
+                    entry_track = if type(item.entry_track) == "string" then item.entry_track else nil,
+                    entry_start_secs = tonumber(item.entry_start_secs),
+                    mission_script = if type(item.mission_script) == "string" then item.mission_script else nil,
+                    schedule = sched,
+                })
+            end
+        end
+    end
+    saved_clubs = next_list
+end
+reload_saved_clubs()
+local active_club_station: string? = nil
+local pre_club_station: string? = nil
+
+local toast_timer = 0.0
+local last_seen_toast_gen = 0
+
+-- Native GTA VI car radio wheel integration (VISE v0.4.0 `vise.gameui.radio.*` + `picture_bind`)
+local STOCK_RADIO_CANDIDATES: { string } = {
+    "radio_wktt",
+    "radio_worldwide",
+    "radio_worldwide_fm",
+    "radio_worldwidefm",
+    "radio_afrobank",
+    "radio_afrobank_fm",
+    "radio_afro_bank",
+    "radio_backcountry",
+    "radio_back_country",
+    "radio_backcountry_radio",
+    "radio_circoloco",
+    "radio_circo_loco",
+    "radio_circoloco_records",
+    "radio_cocoteo",
+    "radio_cocoteo_fm",
+    "radio_dirtysouth",
+    "radio_dirty_south",
+    "radio_dirty_south_classics",
+    "radio_emotion",
+    "radio_emotion_983",
+    "radio_emotion983",
+    "radio_emotion_98_3",
+    "radio_flash",
+    "radio_flash_fm",
+    "radio_flashfm",
+    "radio_gloriana",
+    "radio_gloriana_blues",
+    "radio_glorianablues",
+    "radio_honey",
+    "radio_honey_fm",
+    "radio_honeyfm",
+    "radio_kaleidoscope",
+    "radio_kaleidoscope_fm",
+    "radio_leonida_jazz",
+    "radio_leonidajazz",
+    "radio_jazz",
+    "radio_la_ola",
+    "radio_laola",
+    "radio_ola",
+    "radio_on_u",
+    "radio_onu",
+    "radio_on_u_sound",
+    "radio_onusound",
+    "radio_stockyard",
+    "radio_stockyard_fm",
+    "radio_symphony",
+    "radio_symphony_fm",
+    "radio_the_chamber",
+    "radio_chamber",
+    "radio_thechamber",
+    "radio_chamber_1066",
+    "radio_the_wipe",
+    "radio_wipe",
+    "radio_thewipe",
+    "radio_vrock",
+    "radio_v_rock",
+    "radio_vrock_fm",
+    "radio_vice_city_fm",
+    "radio_vicecity_fm",
+    "radio_vicecityfm",
+    "radio_vice_city",
+    "radio_vicecity",
+    "radio_vcrr",
+    "radio_vice_city_rap",
+    "radio_vicecityrap",
+    "radio_rap",
+    "radio_vault",
+    "radio_the_vault",
+    "radio_thevault",
+    "radio_sniper",
+    "radio_la_perle",
+    "radio_laperle",
+    "radio_mudclub",
+    "radio_mud_club",
+    "radio_thrillbilly",
+    "radio_talk_01",
+    "radio_talk_02",
+    "radio_talk_wktt",
+    "radio_talk_wipe",
+}
+local stock_radio_by_hash: { [number]: string }? = nil
+local wheel_by_slot: { [number]: WheelSlotBinding } = {}
+local wheel_by_hash: { [number]: WheelSlotBinding } = {}
+local loaded_wheel_pics: { [number]: string } = {}
+local wheel_setup_done = false
+local wheel_setup_attempts = 0
+local wheel_retry_timer = 1.0
+local wheel_owned = false
+local last_wheel_station: string? = nil
+local pending_wheel_key = ""
+local pending_wheel_timer = 0.0
+local car_radio_muted = false
+local frontend_radio_disabled = false
+local last_sent_mute_stock: boolean? = nil
+local last_sent_mute_world: boolean? = nil
+
+-- Per-entity stock radio mute (cars, house stereos, portable speakers / caixinhas).
+-- World radio objects (CObject) do NOT pass through the global radio voice path that the
+-- Rust plugin silences, so we must zero `_SET_ENTITY_RADIO_VOLUME` on the exact entity while
+-- ViceWaves owns it, and restore 1.0 as soon as we release it.
+local muted_radio_entities: { [string]: boolean } = {}
+local touched_radio_entities: { [string]: boolean } = {}
+
+local function mute_entity_radio(h: string?)
+    if h == nil or not vise.native.handle_valid(h) then
+        return
+    end
+    touched_radio_entities[h] = true
+    muted_radio_entities[h] = true
+    -- Re-applied every tick: the game resets it when the player toggles the stereo/speaker.
+    pcall(vise.native.call, "AUDIO::_SET_ENTITY_RADIO_VOLUME", "h,f32,b->b", h, 0.0, true)
+end
+
+local function release_entity_radios(release_all: boolean)
+    for h, _ in pairs(muted_radio_entities) do
+        if release_all or not touched_radio_entities[h] then
+            if vise.native.handle_valid(h) then
+                local ok_ex, ex = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", h)
+                if ok_ex and ex == true then
+                    pcall(vise.native.call, "AUDIO::_SET_ENTITY_RADIO_VOLUME", "h,f32,b->b", h, 1.0, true)
+                end
+            end
+            muted_radio_entities[h] = nil
+        end
+    end
+    touched_radio_entities = {}
+end
+-- Binary-verified GTA VI 1.0.2.1 `AUDIO::SET_AUDIO_FLAG` (`0x04C03EA0`) takes an integer index 0..84;
+-- table @ 0x6681880 confirms index 3 == 0x3C9E76BA (`FrontendRadioDisabled`).
+local FRONTEND_RADIO_DISABLED_FLAG = 3
+local active_song_key_hash = 0
+local active_artist_key_hash = 0
+local logged_text_key_once = false
+local last_native_song_label = ""
+local last_native_artist_label = ""
+
+-- ABI 1.1 shared-memory bridge + DLSS-FG-safe Live Canvas caches
+local bridge_info: any = nil
+do
+    local ok, mod = pcall(require, "vicewaves_bridge")
+    if ok and type(mod) == "table" and type(mod.header) == "string" then
+        bridge_info = mod
+    end
+end
+local last_bridge_seq = ""
+local cmd_seq = 0
+do
+    local prev = vise.storage.get("cmd")
+    if type(prev) == "table" and type(prev.seq) == "number" then
+        cmd_seq = math.floor(prev.seq)
+    end
+end
+
+local tile_canvases: { [number]: CanvasSlot } = {}
+local header_canvas: CanvasSlot? = nil
+local footer_canvas: CanvasSlot? = nil
+local toast_canvas: CanvasSlot? = nil
+local scratch_buf: buffer? = nil
+
+-- ---------------------------------------------------------------------------
+-- Pure helper functions (safe on both tick & render threads)
+-- ---------------------------------------------------------------------------
+
+local function clamp(v: number, lo: number, hi: number): number
+    if v < lo then
+        return lo
+    end
+    if v > hi then
+        return hi
+    end
+    return v
+end
+
+local function parse_hex_color(hex: string?): (number, number, number)
+    if type(hex) == "string" and #hex == 7 and string.sub(hex, 1, 1) == "#" then
+        local r = tonumber(string.sub(hex, 2, 3), 16)
+        local g = tonumber(string.sub(hex, 4, 5), 16)
+        local b = tonumber(string.sub(hex, 6, 7), 16)
+        if r and g and b then
+            return r / 255.0, g / 255.0, b / 255.0
+        end
+    end
+    return 1.0, 0.30, 0.58
+end
+
+local function split_pipe(line: string): { string }
+    local out: { string } = {}
+    local start = 1
+    while true do
+        local pos = string.find(line, "|", start, true)
+        if pos == nil then
+            table.insert(out, string.sub(line, start))
+            break
+        end
+        table.insert(out, string.sub(line, start, pos - 1))
+        start = pos + 1
+    end
+    return out
+end
+
+local function rebuild_categories()
+    local prev_name = categories[active_category_idx] or "Todas"
+    local next_cats: { string } = { "Todas" }
+    local seen: { [string]: boolean } = { Todas = true }
+    for _, st in ipairs(state.stations) do
+        if st.category ~= "" and not seen[st.category] then
+            seen[st.category] = true
+            table.insert(next_cats, st.category)
+        end
+    end
+    categories = next_cats
+    local matched = 1
+    for i, c in ipairs(categories) do
+        if c == prev_name then
+            matched = i
+            break
+        end
+    end
+    active_category_idx = matched
+end
+
+local function visible_stations(): { StationSummary }
+    if active_category_idx <= 1 or active_category_idx > #categories then
+        return state.stations
+    end
+    local cat = categories[active_category_idx]
+    local out: { StationSummary } = {}
+    for _, st in ipairs(state.stations) do
+        if st.category == cat then
+            table.insert(out, st)
+        end
+    end
+    return out
+end
+
+local function current_visible_rows(vis_count: number): number
+    if vis_count <= GRID_COLS then
+        return 1
+    end
+    return MAX_VISIBLE_ROWS
+end
+
+local function emit_cmd(payload: { [string]: any })
+    if payload.action == "stop" or payload.action == "next" or payload.action == "prev"
+        or (payload.action == "set_enabled" and payload.enabled == false)
+    then
+        last_select_req_station = nil
+        last_select_req_timer = 0.0
+    elseif payload.action == "select" and type(payload.station) == "string" then
+        last_select_req_station = payload.station
+        last_select_req_timer = 0.35
+    end
+    cmd_seq += 1
+    payload.seq = cmd_seq
+    pcall(vise.storage.set, "cmd", payload)
+    pcall(vise.events.emit, "vicewaves:cmd", payload)
+end
+
+local function request_select_station(station_id: string)
+    if last_select_req_station == station_id and last_select_req_timer > 0 and not state.paused then
+        return
+    end
+    emit_cmd({ action = "select", station = station_id, toggle = false })
+end
+
+local function ensure_selection_bounds()
+    local vis = visible_stations()
+    local count = #vis
+    if count <= 0 then
+        selected_idx = 1
+        scroll_row = 0
+        return
+    end
+    local vis_rows = current_visible_rows(count)
+    selected_idx = clamp(selected_idx, 1, count)
+    local cur_row = math.floor((selected_idx - 1) / GRID_COLS)
+    if cur_row < scroll_row then
+        scroll_row = cur_row
+    elseif cur_row >= scroll_row + vis_rows then
+        scroll_row = cur_row - vis_rows + 1
+    end
+    local max_scroll = math.max(0, math.ceil(count / GRID_COLS) - vis_rows)
+    scroll_row = clamp(scroll_row, 0, max_scroll)
+end
+
+local function switch_category(delta: number)
+    if #categories <= 1 then
+        return
+    end
+    active_category_idx = ((active_category_idx - 1 + delta) % #categories) + 1
+    selected_idx = 1
+    scroll_row = 0
+    ensure_selection_bounds()
+    emit_cmd({ action = "set_category", index = active_category_idx - 1 })
+end
+
+-- ---------------------------------------------------------------------------
+-- DLSS-FG-safe RGBA8 surface streaming via `vise.ui.canvas_*` (tick thread ONLY)
+-- Uploads at most 1 surface per tick (0 stalls, 0 synchronous DX12 waits).
+-- ---------------------------------------------------------------------------
+
+local function upload_rgba_surface(
+    existing: CanvasSlot?,
+    addr_hex: any,
+    w: number,
+    h: number,
+    target_gen: number
+): CanvasSlot?
+    if type(addr_hex) ~= "string" or w < 16 or h < 16 or w > 1024 or h > 1024 then
+        return existing
+    end
+    local base = tonumber(addr_hex)
+    if base == nil then
+        return existing
+    end
+
+    local total_bytes = w * h * 4
+    if scratch_buf == nil or buffer.len(scratch_buf) ~= total_bytes then
+        scratch_buf = buffer.create(total_bytes)
+    end
+    local pixels = scratch_buf :: buffer
+
+    local off = 0
+    while off < total_bytes do
+        local n = math.min(4096, total_bytes - off)
+        local chunk = vise.memory.read(base + off, n)
+        if chunk == nil or buffer.len(chunk) < n then
+            return existing
+        end
+        buffer.copy(pixels, off, chunk, 0, n)
+        off += n
+    end
+
+    local cid: number? = if existing ~= nil and existing.w == w and existing.h == h
+        then existing.id
+        else vise.ui.canvas_create(w, h)
+    if cid == nil then
+        return existing
+    end
+
+    if vise.ui.canvas_update(cid, pixels, w * 4) then
+        return { id = cid, gen = target_gen, w = w, h = h }
+    end
+    return existing
+end
+
+local function sync_one_ui_surface()
+    if bridge_info == nil or not vise.ui.available() or type(vise.memory) ~= "table" then
+        return
+    end
+
+    -- 1. Header surface + category filter tabs (1024 x 114)
+    local hdr_info = bridge_info.header_ui
+    if state.header_gen > 0 and type(hdr_info) == "table" then
+        if header_canvas == nil or header_canvas.gen ~= state.header_gen then
+            header_canvas = upload_rgba_surface(
+                header_canvas,
+                hdr_info.addr,
+                math.floor(hdr_info.w or 1024),
+                math.floor(hdr_info.h or 114),
+                state.header_gen
+            )
+            return
+        end
+    end
+
+    -- 2. Footer surface (1024 x 116) — skip re-uploading while grid is closed unless never loaded
+    local ftr_info = bridge_info.footer_ui
+    if state.footer_gen > 0 and type(ftr_info) == "table" and (grid_open or footer_canvas == nil) then
+        if footer_canvas == nil or footer_canvas.gen ~= state.footer_gen then
+            footer_canvas = upload_rgba_surface(
+                footer_canvas,
+                ftr_info.addr,
+                math.floor(ftr_info.w or 1024),
+                math.floor(ftr_info.h or 116),
+                state.footer_gen
+            )
+            return
+        end
+    end
+
+    -- 3. Floating Toast surface (400 x 72)
+    local tst_info = bridge_info.toast_ui
+    if state.toast_gen > 0 and type(tst_info) == "table" then
+        if toast_canvas == nil or toast_canvas.gen ~= state.toast_gen then
+            toast_canvas = upload_rgba_surface(
+                toast_canvas,
+                tst_info.addr,
+                math.floor(tst_info.w or 400),
+                math.floor(tst_info.h or 72),
+                state.toast_gen
+            )
+            return
+        end
+    end
+
+    -- 4. Station Tile cards (up to 12 slots, 256 x 256 each)
+    local tiles_tbl = bridge_info.tiles
+    local dim = if type(bridge_info.tile_dim) == "number" then math.floor(bridge_info.tile_dim) else 256
+    if type(tiles_tbl) ~= "table" then
+        return
+    end
+
+    for _, st in ipairs(state.stations) do
+        local slot = st.cover_slot
+        if slot ~= nil and st.tile_gen > 0 then
+            local existing = tile_canvases[slot]
+            if existing == nil or existing.gen ~= st.tile_gen then
+                local updated = upload_rgba_surface(existing, tiles_tbl[slot + 1], dim, dim, st.tile_gen)
+                if updated ~= nil then
+                    tile_canvases[slot] = updated
+                end
+                return
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- State decoders (ABI 1.1 shared-memory wire format + ABI 1.3+ JSON events)
+-- ---------------------------------------------------------------------------
+
+local function apply_wire_state(raw: string)
+    local stations: { StationSummary } = {}
+    local kv: { [string]: string } = {}
+
+    for line in string.gmatch(raw, "[^\n]+") do
+        if string.sub(line, 1, 3) == "ST|" then
+            local parts = split_pipe(line)
+            if #parts >= 12 then
+                local slot_num = tonumber(parts[7])
+                local wheel_opt: boolean? = nil
+                if parts[15] == "1" then
+                    wheel_opt = true
+                elseif parts[15] == "0" then
+                    wheel_opt = false
+                end
+                table.insert(stations, {
+                    id = parts[2],
+                    name = if parts[3] ~= "" then parts[3] else parts[2],
+                    subtitle = parts[4],
+                    category = parts[13] or "",
+                    club = parts[14] == "1",
+                    wheel = wheel_opt,
+                    mode = if parts[5] ~= "" then parts[5] else "radio",
+                    accent = if parts[6] ~= "" then parts[6] else "#ff4d94",
+                    cover_slot = slot_num,
+                    track_count = tonumber(parts[8]) or 0,
+                    vinheta_count = tonumber(parts[9]) or 0,
+                    saved_track = tonumber(parts[10]) or 0,
+                    saved_pos = tonumber(parts[11]) or 0,
+                    tile_gen = tonumber(parts[12]) or 0,
+                })
+            end
+        else
+            local eq = string.find(line, "=", 1, true)
+            if eq ~= nil then
+                kv[string.sub(line, 1, eq - 1)] = string.sub(line, eq + 1)
+            end
+        end
+    end
+
+    local function opt_str(k: string): string?
+        local v = kv[k]
+        if v == nil or v == "" then
+            return nil
+        end
+        return v
+    end
+
+    state.connected = true
+    state.active_station = opt_str("A")
+    state.active_name = opt_str("N")
+    state.active_mode = opt_str("M")
+    state.active_accent = opt_str("C")
+    state.active_cover_slot = tonumber(kv["KS"] or "")
+    state.header_gen = tonumber(kv["HG"] or "") or state.header_gen
+    state.footer_gen = tonumber(kv["FG"] or "") or state.footer_gen
+    local new_toast_gen = tonumber(kv["NG"] or "") or state.toast_gen
+    state.toast_gen = new_toast_gen
+    state.playing = kv["P"] == "1"
+    state.paused = kv["U"] == "1"
+    state.auto_paused = kv["Z"] == "1"
+    state.is_vinheta = kv["V"] == "1"
+    state.track_title = kv["T"] or ""
+    state.track_artist = kv["A2"] or ""
+    local oe_raw = kv["OE"]
+    if type(oe_raw) == "string" and oe_raw ~= "" then
+        local oe_parts = split_pipe(oe_raw)
+        if #oe_parts >= 3 then
+            state.obs_hex = oe_parts[1]
+            state.obs_station_hash = tonumber(oe_parts[2]) or 0
+            state.obs_seq = tonumber(oe_parts[3]) or 0
+        end
+    end
+    state.track_index = tonumber(kv["I"]) or 0
+    state.track_count = tonumber(kv["L"]) or 0
+    state.elapsed = tonumber(kv["E"]) or 0
+    state.duration = tonumber(kv["D"]) or 0
+    state.volume = tonumber(kv["O"]) or state.volume
+    state.duck = tonumber(kv["K2"]) or 1.0
+    if kv["R"] ~= nil and kv["R"] ~= "" then
+        state.stations_dir = kv["R"]
+    end
+    state.error = opt_str("X")
+    state.stations = stations
+    rebuild_categories()
+    ensure_selection_bounds()
+
+    if new_toast_gen > last_seen_toast_gen then
+        last_seen_toast_gen = new_toast_gen
+        if not grid_open then
+            toast_timer = TOAST_SECONDS
+        end
+    end
+end
+
+local function poll_memory_bridge()
+    if bridge_info == nil or type(vise.memory) ~= "table" then
+        return
+    end
+    local header = vise.memory.read_string(bridge_info.header)
+    if type(header) ~= "string" or header == "" or header == last_bridge_seq then
+        return
+    end
+    local parts = split_pipe(header)
+    if #parts < 3 then
+        return
+    end
+    local active_buf = tonumber(parts[2])
+    local chunks = tonumber(parts[3])
+    if active_buf == nil or chunks == nil or chunks < 1 or chunks > 4 then
+        return
+    end
+    local addrs = if active_buf == 0 then bridge_info.buf0 else bridge_info.buf1
+    if type(addrs) ~= "table" then
+        return
+    end
+
+    local pieces: { string } = {}
+    for i = 1, chunks do
+        local addr = addrs[i]
+        if type(addr) ~= "string" then
+            return
+        end
+        local s = vise.memory.read_string(addr)
+        if type(s) ~= "string" then
+            return
+        end
+        table.insert(pieces, s)
+    end
+
+    local header_after = vise.memory.read_string(bridge_info.header)
+    if header_after ~= header then
+        return
+    end
+
+    last_bridge_seq = header
+    apply_wire_state(table.concat(pieces))
+end
+
+-- Note: `poll_memory_bridge()` is the single authoritative state + canvas-gen reader across
+-- both VISE ABI 1.1 (v0.4.0) and ABI 1.3–1.5 (v0.5.0+).
+
+-- ---------------------------------------------------------------------------
+-- Native GTA VI car radio wheel integration (tick thread ONLY)
+-- Registers ViceWaves stations on the native LB/RB (L1/R1) car radio bar using
+-- VISE v0.4.0 `vise.gameui.radio.station_add` + `picture_load` + `picture_bind`
+-- + `VISE::_SET_TEXT_LABEL`. Zero game files modified; 100% DLSS-FG safe.
+-- ---------------------------------------------------------------------------
+
+local function make_nul_buf(words: string): buffer
+    local b = buffer.create(#words + 1)
+    buffer.writestring(b, 0, words)
+    return b
+end
+
+local function ensure_stock_hash_table(): { [number]: string }
+    if stock_radio_by_hash ~= nil then
+        return stock_radio_by_hash
+    end
+    local map: { [number]: string } = {}
+    for _, name in ipairs(STOCK_RADIO_CANDIDATES) do
+        map[vise.joaat(name)] = name
+    end
+    stock_radio_by_hash = map
+    return map
+end
+
+local function load_wheel_pic(g: any, tile_idx: number): string?
+    if loaded_wheel_pics[tile_idx] ~= nil then
+        return loaded_wheel_pics[tile_idx]
+    end
+    if type(g) ~= "table" or type(g.picture_load) ~= "function" then
+        return nil
+    end
+    local rel = string.format("vicewaves_tiles/tile_%d.png", tile_idx)
+    local tex = string.format("vw_wheel_%d", tile_idx)
+    local ok_p, key_or_false, pic_err = pcall(g.picture_load, rel, tex)
+    if ok_p and type(key_or_false) == "string" then
+        loaded_wheel_pics[tile_idx] = key_or_false
+        return key_or_false
+    elseif pic_err ~= nil then
+        vise.log(string.format("ViceWaves wheel: aviso picture_load(%s): %s", rel, tostring(pic_err)))
+    end
+    return nil
+end
+
+local function find_station_by_id(id: string): StationSummary?
+    for _, st in ipairs(state.stations) do
+        if st.id == id then
+            return st
+        end
+    end
+    return nil
+end
+
+local function try_setup_native_wheel(dt: number)
+    if wheel_setup_done or wheel_setup_attempts >= 12 then
+        return
+    end
+    if not state.connected or #state.stations == 0 or not vise.native.available() then
+        return
+    end
+    local g: any = (vise :: any).gameui
+    if type(g) ~= "table" or type(g.available) ~= "function" or not g.available() then
+        return
+    end
+    if type(g.radio) ~= "table" or type(g.radio.station_add) ~= "function" then
+        wheel_setup_done = true
+        return
+    end
+
+    wheel_retry_timer -= dt
+    if wheel_retry_timer > 0 then
+        return
+    end
+    wheel_retry_timer = 1.5
+    wheel_setup_attempts += 1
+
+    local ok_u, unlocked = pcall(vise.native.call, "AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS", "->i32")
+    if not ok_u or type(unlocked) ~= "number" or unlocked < 22 then
+        return
+    end
+
+    -- Choose up to 4 stations for the native L1/R1 wheel:
+    -- 1. User's saved custom layout from in-game [1/2/3/4] swaps (`vise.storage.get("wheel_slots")`)
+    -- 2. Stations explicitly marked `wheel = true` in `station.ini`
+    -- 3. Otherwise the first non-club stations (unless `wheel = false`)
+    local wheel_picks: { { st: StationSummary, tile_idx: number } } = {}
+    local picked_ids: { [string]: boolean } = {}
+    local saved_slots = vise.storage.get("wheel_slots")
+    if type(saved_slots) == "table" then
+        for _, sid in ipairs(saved_slots) do
+            if #wheel_picks < MAX_WHEEL_STATIONS and type(sid) == "string" and not picked_ids[sid] then
+                for idx, st in ipairs(state.stations) do
+                    if st.id == sid then
+                        table.insert(wheel_picks, { st = st, tile_idx = st.cover_slot or (idx - 1) })
+                        picked_ids[st.id] = true
+                        break
+                    end
+                end
+            end
+        end
+    end
+    for idx, st in ipairs(state.stations) do
+        if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and st.wheel == true then
+            table.insert(wheel_picks, { st = st, tile_idx = st.cover_slot or (idx - 1) })
+            picked_ids[st.id] = true
+        end
+    end
+    for idx, st in ipairs(state.stations) do
+        if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and st.wheel ~= false and not st.club then
+            table.insert(wheel_picks, { st = st, tile_idx = st.cover_slot or (idx - 1) })
+            picked_ids[st.id] = true
+        end
+    end
+
+    local lookup = ensure_stock_hash_table()
+    local registered_any = false
+    for i, pick in ipairs(wheel_picks) do
+        local st = pick.st
+        local tile_idx = pick.tile_idx
+        local slot = 20 - (i - 1) -- VISE radio_publish_thunk walks down from slot 20 (WKTT..VCRR)
+        if wheel_by_slot[slot] == nil then
+            local ok_h, stock_hash = pcall(vise.native.call, "AUDIO::GET_RADIO_STATION_NAME", "i32->u32", slot)
+            local hash_num = if ok_h and type(stock_hash) == "number" then stock_hash else 0
+            local stock_name = if hash_num ~= 0 then lookup[hash_num] else nil
+
+            -- Load 256x256 PNG exported by plugins/vicewaves_audio.asi (always <= 512px)
+            local pic_key = load_wheel_pic(g, tile_idx)
+
+            local ok_add, id_or_false, add_err = pcall(g.radio.station_add, st.name, pic_key)
+            if ok_add and type(id_or_false) == "number" then
+                registered_any = true
+                local bound_pic = false
+                if pic_key ~= nil and stock_name ~= nil and type(g.picture_bind) == "function" then
+                    local asset_key = vise.mm3_64(stock_name)
+                    local ok_b, bound_ok = pcall(g.picture_bind, asset_key, pic_key)
+                    bound_pic = ok_b and bound_ok == true
+                end
+
+                local relabeled = false
+                if hash_num ~= 0 then
+                    local ok_lbl, lbl_res = pcall(
+                        vise.native.call,
+                        "VISE::_SET_TEXT_LABEL",
+                        "u32,buf->b",
+                        hash_num,
+                        make_nul_buf(st.name)
+                    )
+                    relabeled = ok_lbl and lbl_res == true
+                end
+
+                local binding: WheelSlotBinding = {
+                    slot = slot,
+                    station_id = st.id,
+                    station_name = st.name,
+                    stock_hash = hash_num,
+                    stock_name = stock_name,
+                    vise_id = id_or_false,
+                    pic_key = pic_key,
+                }
+                wheel_by_slot[slot] = binding
+                if hash_num ~= 0 then
+                    wheel_by_hash[hash_num] = binding
+                end
+                vise.log(string.format(
+                    "ViceWaves wheel: [slot %d] '%s' -> id=%d hash=0x%08X stock=%s tile=%s label=%s",
+                    slot,
+                    st.name,
+                    id_or_false,
+                    hash_num,
+                    stock_name or "?",
+                    tostring(bound_pic),
+                    tostring(relabeled)
+                ))
+            else
+                vise.log(string.format(
+                    "ViceWaves wheel: [slot %d] '%s' recusado: %s",
+                    slot,
+                    st.name,
+                    tostring(if ok_add then add_err else id_or_false)
+                ))
+            end
+        end
+    end
+
+    if registered_any then
+        wheel_setup_done = true
+        local wheel_hashes: { number } = {}
+        for _, b in pairs(wheel_by_slot) do
+            if b.stock_hash ~= 0 then
+                table.insert(wheel_hashes, b.stock_hash)
+            end
+        end
+        if #wheel_hashes > 0 then
+            emit_cmd({ action = "set_wheel_meta", hashes = wheel_hashes })
+        end
+    end
+end
+
+local function save_wheel_slots()
+    local list: { string } = {}
+    for i = 1, MAX_WHEEL_STATIONS do
+        local b = wheel_by_slot[20 - (i - 1)]
+        if b ~= nil then
+            table.insert(list, b.station_id)
+        end
+    end
+    vise.storage.set("wheel_slots", list)
+end
+
+local function apply_binding_visuals(g: any, binding: WheelSlotBinding, st: StationSummary)
+    binding.station_id = st.id
+    binding.station_name = st.name
+
+    local pic_key = load_wheel_pic(g, st.cover_slot or 0)
+    if pic_key ~= nil then
+        binding.pic_key = pic_key
+        if binding.stock_name ~= nil and type(g.picture_bind) == "function" then
+            pcall(g.picture_bind, vise.mm3_64(binding.stock_name), pic_key)
+        end
+        if type(g.radio) == "table" and type(g.radio.tile_set) == "function" then
+            pcall(g.radio.tile_set, binding.vise_id, pic_key)
+        end
+    end
+    if binding.stock_hash ~= 0 then
+        pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,buf->b", binding.stock_hash, make_nul_buf(st.name))
+    end
+end
+
+local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary)
+    local slot = 20 - (slot_num - 1)
+    local binding = wheel_by_slot[slot]
+    local g: any = (vise :: any).gameui
+    if not wheel_setup_done or binding == nil or type(g) ~= "table" or not g.available() then
+        emit_cmd({
+            action = "show_toast",
+            title = "Roda Nativa Indisponível",
+            subtitle = "Entre no jogo / carro primeiro para carregar os 4 slots",
+            accent = "#f59e0b",
+        })
+        return
+    end
+
+    local old_id = binding.station_id
+    if old_id == st.id then
+        emit_cmd({
+            action = "show_toast",
+            title = string.format("Slot %d já está com %s", slot_num, st.name),
+            subtitle = "Carro e caixinha prontos!",
+            accent = st.accent,
+        })
+        return
+    end
+
+    local old_st = find_station_by_id(old_id)
+    for other_slot, other_b in pairs(wheel_by_slot) do
+        if other_slot ~= slot and other_b.station_id == st.id and old_st ~= nil then
+            apply_binding_visuals(g, other_b, old_st)
+            break
+        end
+    end
+
+    apply_binding_visuals(g, binding, st)
+    save_wheel_slots()
+    pending_wheel_key = ""
+
+    if state.active_station == old_id and (wheel_owned or world_radio_owned or personal_headphones_owned) then
+        last_wheel_station = st.id
+        request_select_station(st.id)
+    end
+
+    vise.log(string.format(
+        "ViceWaves wheel swap: [slot %d -> #%d] '%s' -> '%s'",
+        slot,
+        slot_num,
+        old_id,
+        st.id
+    ))
+    emit_cmd({
+        action = "show_toast",
+        title = string.format("Slot %d da Rádio [%d]", slot_num, slot_num),
+        subtitle = st.name .. " • Atualizado no carro e caixinha!",
+        accent = st.accent,
+    })
+end
+
+-- ---------------------------------------------------------------------------
+-- 3D World Spatial Audio Helpers (tick thread ONLY — binary-verified 1.0.2.1)
+-- ---------------------------------------------------------------------------
+
+local function get_player_ped_coords(): (string?, boolean, number, number, number, number)
+    local ok_ped, ped = pcall(vise.native.call, "PLAYER::GET_PLAYER_PED", "i32->h", 0)
+    if not ok_ped or not vise.native.handle_valid(ped) then
+        return nil, false, 0.0, 0.0, 0.0, 0
+    end
+    local ok_pos, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+    if not ok_pos or type(px) ~= "number" then
+        return ped, false, 0.0, 0.0, 0.0, 0
+    end
+    local interior_id = 0
+    local ok_int, int_val = pcall(vise.native.call, "INTERIOR::GET_INTERIOR_FROM_ENTITY", "h->i32", ped)
+    if ok_int and type(int_val) == "number" and int_val > 0 then
+        interior_id = int_val
+    end
+    return ped, true, px, py, pz, interior_id
+end
+
+local function get_entity_interior(h: string): number
+    local ok_i, iv = pcall(vise.native.call, "INTERIOR::GET_INTERIOR_FROM_ENTITY", "h->i32", h)
+    if ok_i and type(iv) == "number" and iv > 0 then
+        return iv
+    end
+    return 0
+end
+
+local function get_entity_room_key(h: string?): number
+    if h == nil or not vise.native.handle_valid(h) then
+        return 0
+    end
+    local ok_r, rv = pcall(vise.native.call, "INTERIOR::GET_ROOM_KEY_FROM_ENTITY", "h->u32", h)
+    if ok_r and type(rv) == "number" and rv ~= 0 then
+        return rv
+    end
+    return 0
+end
+
+-- Computes 3D distance attenuation, stereo camera pan (-1..+1), and acoustic low-pass muffle (0..0.94).
+-- Note: GTA VI 1.0.2.1 `CAMERA::GET_GAMEPLAY_CAM_ROT(2)` returns Euler angles in RADIANS.
+local function compute_spatial_3d(
+    sx: number,
+    sy: number,
+    sz: number,
+    px: number,
+    py: number,
+    pz: number,
+    full_radius: number,
+    max_range: number,
+    max_muffle: number
+): (number, number, number, number)
+    local lx, ly, lz = px, py, pz + 0.65
+    local ok_c, cx, cy, cz = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_COORD", "->v3")
+    if ok_c and type(cx) == "number" then
+        -- Use player distance for realistic walk-away volume, camera angle for stereo ear panning
+        lx, ly, lz = cx, cy, cz
+    end
+
+    local dx_ped = sx - px
+    local dy_ped = sy - py
+    local dz_ped = sz - pz
+    local dist = math.sqrt(dx_ped * dx_ped + dy_ped * dy_ped + dz_ped * dz_ped)
+    if dist >= max_range then
+        return dist, 0.0, 0.0, max_muffle
+    end
+
+    local norm = clamp((dist - full_radius) / math.max(1.0, max_range - full_radius), 0.0, 1.0)
+    local gain = (1.0 - norm) ^ 1.55
+    local muffle = clamp(norm * max_muffle, 0.0, 0.90)
+
+    local pan = 0.0
+    local ok_r, _rx, _ry, yaw_rad = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+    if ok_r and type(yaw_rad) == "number" then
+        local cam_dx = sx - lx
+        local cam_dy = sy - ly
+        local horiz = math.sqrt(cam_dx * cam_dx + cam_dy * cam_dy)
+        if horiz > 0.35 then
+            local right_x = math.cos(yaw_rad)
+            local right_y = math.sin(yaw_rad)
+            local fwd_x = -math.sin(yaw_rad)
+            local fwd_y = math.cos(yaw_rad)
+            local raw_pan = (cam_dx * right_x + cam_dy * right_y) / horiz
+            local front_dot = clamp((cam_dx * fwd_x + cam_dy * fwd_y) / horiz, -1.0, 1.0)
+            -- Sharper stereo separation close to speakers (< 1.4m) + rear-hemisphere attenuation
+            local near_blend = clamp(dist / 1.4, 0.45, 1.0)
+            pan = clamp(raw_pan * 0.88 * near_blend, -0.92, 0.92)
+            if front_dot < 0.0 then
+                local behind = -front_dot
+                muffle = clamp(muffle + behind * 0.16 * near_blend, 0.0, 0.94)
+                gain = gain * (1.0 - behind * 0.12 * near_blend)
+            end
+        end
+    end
+
+    return dist, gain, pan, muffle
+end
+
+local function find_default_club_station(): StationSummary?
+    for _, st in ipairs(state.stations) do
+        if st.club then
+            return st
+        end
+    end
+    return state.stations[1]
+end
+
+local function is_mission_script_active(target_name: string?): boolean
+    if type(target_name) ~= "string" or target_name == "" then
+        return true
+    end
+    local want = string.lower(target_name)
+    local ok_r = pcall(vise.native.call, "SCRIPT::SCRIPT_THREAD_ITERATOR_RESET", "->")
+    if not ok_r then
+        return false
+    end
+    for _ = 1, 256 do
+        local ok_n, tid = pcall(vise.native.call, "SCRIPT::SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID", "->u32")
+        if not ok_n or type(tid) ~= "number" or tid == 0 then
+            break
+        end
+        local sname: string? = nil
+        local ok_s, res_s = pcall(vise.native.call, "SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID", "u32->s", tid)
+        if ok_s and type(res_s) == "string" then
+            sname = res_s
+        elseif type(vise.memory) == "table" then
+            local ok_p, ptr = pcall(vise.native.call, "SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID", "u32->u64", tid)
+            if ok_p and type(ptr) == "string" and ptr ~= "" and ptr ~= "0" and ptr ~= "0x0000000000000000" then
+                local ok_m, ms = pcall(vise.memory.read_string, ptr)
+                if ok_m and type(ms) == "string" then
+                    sname = ms
+                end
+            end
+        end
+        if type(sname) == "string" and string.find(string.lower(sname), want, 1, true) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function resolve_club_station_id(c: SavedClubZone): string
+    if type(c.schedule) == "table" and #c.schedule > 0 then
+        local ok_h, h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+        if ok_h and type(h) == "number" then
+            for _, slot in ipairs(c.schedule) do
+                if type(slot) == "table" and type(slot.station_id) == "string" and slot.station_id ~= "" then
+                    local sh = tonumber(slot.start_hour) or 0
+                    local eh = tonumber(slot.end_hour) or 0
+                    local in_window = if sh <= eh then (h >= sh and h < eh) else (h >= sh or h < eh)
+                    if in_window then
+                        return slot.station_id
+                    end
+                end
+            end
+        end
+    end
+    return c.station_id
+end
+
+-- Rockstar-style automatic Voice / NPC Interaction / Cutscene Ducking.
+-- Keeps spoken dialogue crystal clear without abrupt volume pumping between lines.
+local function compute_dialogue_duck(dt: number, ped: string?): number
+    local target = 1.0
+    local hold_req = 0.0
+
+    local ok_cs, cs_on = pcall(vise.native.call, "ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
+    if ok_cs and cs_on == true then
+        target = math.min(target, 0.10)
+        hold_req = math.max(hold_req, 1.0)
+    end
+
+    if ped ~= nil and vise.native.handle_valid(ped) then
+        local ok_pc, ped_in_conv = pcall(vise.native.call, "AUDIO::_IS_PED_IN_ANY_CONVERSATION", "h,b->b", ped, false)
+        if ok_pc and ped_in_conv == true then
+            local ok_cv, conv_on = pcall(vise.native.call, "AUDIO::_IS_ANY_SCRIPTED_CONVERSATION_PLAYING", "b->b", false)
+            if ok_cv and conv_on == true then
+                target = math.min(target, 0.34)
+                hold_req = math.max(hold_req, 1.0)
+            end
+        end
+
+        local ok_ps, ped_sp = pcall(vise.native.call, "AUDIO::IS_ANY_SPEECH_PLAYING", "h->b", ped)
+        if ok_ps and ped_sp == true then
+            target = math.min(target, 0.42)
+            hold_req = math.max(hold_req, 0.95)
+        end
+
+        local ok_ie, inter_ent = pcall(vise.native.call, "PED::_GET_ENTITY_PED_IS_INTERACTING_WITH", "h->h", ped)
+        if ok_ie and vise.native.handle_valid(inter_ent) then
+            target = math.min(target, 0.48)
+            hold_req = math.max(hold_req, 0.90)
+            local ok_is, inter_sp = pcall(vise.native.call, "AUDIO::IS_ANY_SPEECH_PLAYING", "h->b", inter_ent)
+            if ok_is and inter_sp == true then
+                target = math.min(target, 0.36)
+                hold_req = math.max(hold_req, 1.0)
+            end
+        end
+    end
+
+    local ok_fc, focusing = pcall(vise.native.call, "PLAYER::_IS_PLAYER_INTERACTIVE_FOCUSING", "b->b", false)
+    if ok_fc and focusing == true then
+        target = math.min(target, 0.55)
+        hold_req = math.max(hold_req, 0.70)
+    end
+
+    if target < 0.99 then
+        if target < dialogue_duck_mult then
+            dialogue_duck_mult = target
+            dialogue_duck_hold = hold_req
+        else
+            dialogue_duck_hold = math.max(dialogue_duck_hold, hold_req)
+            if dialogue_duck_hold <= 0.15 then
+                dialogue_duck_mult = target
+            end
+        end
+    else
+        if dialogue_duck_hold > 0.0 then
+            dialogue_duck_hold = math.max(0.0, dialogue_duck_hold - dt)
+        end
+        if dialogue_duck_hold <= 0.0 then
+            dialogue_duck_mult = 1.0
+        end
+    end
+
+    return dialogue_duck_mult
+end
+
+local function toggle_club_zone_here()
+    local ped, has_pos, px, py, pz, interior_id = get_player_ped_coords()
+    if not has_pos then
+        return
+    end
+    local room_key = get_entity_room_key(ped)
+
+    -- Check if already inside/near a saved club zone -> remove it
+    for i, c in ipairs(saved_clubs) do
+        local dx, dy, dz = px - c.x, py - c.y, pz - c.z
+        local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+        local live_int = c.interior_id
+        if interior_id > 0 and live_int ~= interior_id then
+            local ok_ci, ci = pcall(vise.native.call, "INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", c.x, c.y, c.z)
+            if ok_ci and type(ci) == "number" and ci > 0 then
+                live_int = ci
+            end
+        end
+        local same_int = (interior_id > 0 and live_int == interior_id and d <= CLUB_STAGE_RANGE)
+        if same_int or d <= 24.0 then
+            local removed_name = c.station_name
+            table.remove(saved_clubs, i)
+            vise.storage.set("saved_clubs", saved_clubs)
+            vise.log(string.format(
+                "ViceWaves club removido: pos=(%.1f,%.1f,%.1f) int=%d station=%s",
+                px, py, pz, interior_id, removed_name
+            ))
+            if active_club_station ~= nil then
+                active_club_station = nil
+                emit_cmd({ action = "stop" })
+            end
+            emit_cmd({
+                action = "show_toast",
+                title = "Balada 3D Removida",
+                subtitle = "Local desmarcado (" .. removed_name .. ")",
+                accent = "#a1a1aa",
+            })
+            return
+        end
+    end
+
+    -- Pick target station: selected card if F3 is open, otherwise default `club = true` station (`09_Balada_VIP`)
+    local target: StationSummary? = nil
+    if grid_open then
+        local vis = visible_stations()
+        target = vis[selected_idx]
+    end
+    if target == nil then
+        target = find_default_club_station()
+    end
+    if target == nil then
+        return
+    end
+
+    table.insert(saved_clubs, {
+        interior_id = interior_id,
+        room_key = room_key,
+        x = px,
+        y = py,
+        z = pz,
+        station_id = target.id,
+        station_name = target.name,
+    })
+    vise.storage.set("saved_clubs", saved_clubs)
+    local ok_mp, music_playing = pcall(vise.native.call, "AUDIO::AUDIO_IS_MUSIC_PLAYING", "->b")
+    local ok_fg, fg_active = pcall(vise.native.call, "AUDIO::_IS_FOREGROUND_MUSIC_EVENT_ACTIVE", "->b")
+    vise.log(string.format(
+        "ViceWaves club marcado: pos=(%.1f,%.1f,%.1f) int=%d room=0x%X station=%s music=%s fg=%s",
+        px,
+        py,
+        pz,
+        interior_id,
+        room_key,
+        target.id,
+        tostring(ok_mp and music_playing == true),
+        tostring(ok_fg and fg_active == true)
+    ))
+    emit_cmd({
+        action = "show_toast",
+        title = "Balada 3D Marcada [B]",
+        subtitle = target.name .. " • Toca automático aqui!",
+        accent = target.accent,
+    })
+end
+
+local function toggle_portable_speaker_here()
+    local _ped, has_pos, px, py, pz, interior_id = get_player_ped_coords()
+    if not has_pos then
+        return
+    end
+    if portable_emitter ~= nil then
+        portable_emitter = nil
+        emit_cmd({
+            action = "show_toast",
+            title = "Caixinha 3D [C]",
+            subtitle = "Caixinha de som portátil desligada",
+            accent = "#a1a1aa",
+        })
+        return
+    end
+
+    local target_id = state.active_station
+    local target_name = state.active_name or "ViceWaves"
+    if grid_open then
+        local vis = visible_stations()
+        local sel = vis[selected_idx]
+        if sel ~= nil then
+            target_id = sel.id
+            target_name = sel.name
+        end
+    end
+    if target_id == nil and #state.stations > 0 then
+        target_id = state.stations[1].id
+        target_name = state.stations[1].name
+    end
+    if target_id == nil then
+        return
+    end
+
+    portable_emitter = {
+        x = px,
+        y = py,
+        z = pz,
+        interior_id = interior_id,
+        station_id = target_id,
+        from_native_selector = false,
+    }
+    if state.active_station ~= target_id or state.paused then
+        emit_cmd({ action = "select", station = target_id, toggle = false })
+    end
+    emit_cmd({
+        action = "show_toast",
+        title = "Caixinha 3D Ligada [C]",
+        subtitle = target_name .. " • Som espacial 28m",
+        accent = "#f4f4f5",
+    })
+end
+
+local function hex32_to_handle(hex: string): string?
+    if #hex ~= 32 then
+        return nil
+    end
+    local chars: { string } = {}
+    for i = 1, 31, 2 do
+        local byte_val = tonumber(string.sub(hex, i, i + 1), 16)
+        if byte_val == nil then
+            return nil
+        end
+        table.insert(chars, string.char(byte_val))
+    end
+    local h = table.concat(chars)
+    if vise.native.handle_valid(h) then
+        return h
+    end
+    return nil
+end
+
+local function sync_native_wheel_track_labels()
+    local raw_song = if mod_enabled and state.active_station ~= nil and state.track_title ~= ""
+        then state.track_title
+        else ""
+    local raw_artist = if mod_enabled and state.active_station ~= nil and state.track_artist ~= ""
+        then state.track_artist
+        else ""
+
+    -- Strip spam download website tags in Artist (e.g. `DANCEELEKTRO.NET`, `WWW.SOMESITE.COM`)
+    if raw_artist ~= "" then
+        local low_art = string.lower(raw_artist)
+        if string.find(low_art, "www%.") ~= nil
+            or string.find(low_art, "http") ~= nil
+            or string.find(low_art, "%.com") ~= nil
+            or string.find(low_art, "%.net") ~= nil
+            or string.find(low_art, "%.org") ~= nil
+            or string.find(low_art, "%.lt") ~= nil
+            or string.find(low_art, "%.br") ~= nil
+        then
+            raw_artist = ""
+        end
+    end
+
+    -- Extra safety dedup in Luau too (handles live hot-reload immediately!)
+    if raw_song ~= "" and (raw_artist == "" or string.lower(raw_artist) == string.lower(raw_song)) then
+        local l, r = string.match(raw_song, "^(.-)%s%-%s(.+)$")
+        if l ~= nil and r ~= nil and #l > 0 and #r > 0 then
+            raw_artist = l
+            raw_song = r
+        end
+    end
+    if raw_song ~= "" and (raw_artist == "" or string.lower(raw_artist) == string.lower(raw_song)) then
+        raw_artist = state.active_name or ""
+    end
+
+    local song_txt = string.upper(raw_song)
+    local artist_txt = string.upper(raw_artist)
+
+    if song_txt == last_native_song_label and artist_txt == last_native_artist_label then
+        return
+    end
+    last_native_song_label = song_txt
+    last_native_artist_label = artist_txt
+
+    local g: any = (vise :: any).gameui
+    local has_tk = type(g) == "table" and type(g.text_key) == "function"
+    local has_rel = type(g) == "table" and type(g.text_key_release) == "function"
+
+    if has_rel then
+        if active_song_key_hash ~= 0 then
+            pcall(g.text_key_release, active_song_key_hash)
+        end
+        if active_artist_key_hash ~= 0 then
+            pcall(g.text_key_release, active_artist_key_hash)
+        end
+    end
+    active_song_key_hash = 0
+    active_artist_key_hash = 0
+
+    if has_tk and song_txt ~= "" then
+        local ok_s, h_s = pcall(g.text_key, song_txt)
+        if ok_s and type(h_s) == "number" and h_s ~= 0 then
+            active_song_key_hash = h_s
+        end
+    end
+    if has_tk and artist_txt ~= "" then
+        local ok_a, h_a = pcall(g.text_key, artist_txt)
+        if ok_a and type(h_a) == "number" and h_a ~= 0 then
+            active_artist_key_hash = h_a
+        end
+    end
+
+    if not logged_text_key_once and active_song_key_hash ~= 0 then
+        logged_text_key_once = true
+        vise.log(string.format(
+            "ViceWaves roda: text_key dinamico ativo (song=0x%08X artist=0x%08X)",
+            active_song_key_hash,
+            active_artist_key_hash
+        ))
+    end
+
+    emit_cmd({
+        action = "set_wheel_meta",
+        song_hash = active_song_key_hash,
+        artist_hash = active_artist_key_hash,
+    })
+end
+
+local function set_frontend_radio_mute(mute: boolean)
+    if mute ~= frontend_radio_disabled then
+        frontend_radio_disabled = mute
+        pcall(vise.native.call, "AUDIO::SET_AUDIO_FLAG", "i32,b->", FRONTEND_RADIO_DISABLED_FLAG, mute)
+    end
+    if state.connected and last_sent_mute_stock ~= mute then
+        last_sent_mute_stock = mute
+        vise.log(string.format(
+            "ViceWaves mute_stock=%s (in_vehicle=%s station=%s paused=%s)",
+            tostring(mute),
+            tostring(in_vehicle),
+            tostring(state.active_station),
+            tostring(state.paused)
+        ))
+        emit_cmd({ action = "set_wheel_meta", mute_stock = mute })
+    end
+end
+
+local function set_world_emitter_mute(mute: boolean)
+    if state.connected and last_sent_mute_world ~= mute then
+        last_sent_mute_world = mute
+        vise.log(string.format("ViceWaves mute_world_emitters=%s", tostring(mute)))
+        emit_cmd({ action = "set_wheel_meta", mute_world_emitters = mute })
+    end
+end
+
+local function set_mod_enabled(enabled: boolean, notify: boolean)
+    mod_enabled = enabled
+    vise.storage.set("mod_enabled", mod_enabled)
+    last_sent_mod_enabled = mod_enabled
+    emit_cmd({ action = "set_enabled", enabled = mod_enabled, notify = notify })
+
+    if not mod_enabled then
+        wheel_owned = false
+        last_wheel_station = nil
+        last_radio_veh = nil
+        portable_emitter = nil
+        active_club_station = nil
+        pre_club_station = nil
+        personal_headphones_owned = false
+        f3_manual_owned = false
+        pending_wheel_key = ""
+        pending_wheel_timer = 0.0
+        set_frontend_radio_mute(false)
+        set_world_emitter_mute(false)
+        release_entity_radios(true)
+        if world_radio_owned then
+            world_radio_owned = false
+        end
+        if car_radio_muted then
+            local cur_v = VehicleHelpers.current_vehicle()
+            if cur_v ~= nil then
+                pcall(vise.native.call, "AUDIO::_SET_ENTITY_RADIO_VOLUME", "h,f32,b->b", cur_v, 1.0, true)
+            end
+            car_radio_muted = false
+        end
+        sync_native_wheel_track_labels()
+    end
+end
+
+local function update_loading_screen_state(dt: number): boolean
+    local ok_l1, load_act = pcall(vise.native.call, "DLC::GET_IS_LOADING_SCREEN_ACTIVE", "->b")
+    local ok_l2, init_load = pcall(vise.native.call, "DLC::GET_IS_INITIAL_LOADING_SCREEN_ACTIVE", "->b")
+    local ok_sw, switching = pcall(vise.native.call, "STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS", "->b")
+    local ok_fo, faded_out = pcall(vise.native.call, "CAMERA::IS_SCREEN_FADED_OUT", "->b")
+    local ok_fg, fading_out = pcall(vise.native.call, "CAMERA::IS_SCREEN_FADING_OUT", "->b")
+
+    local raw_loading = (ok_l1 and load_act == true)
+        or (ok_l2 and init_load == true)
+        or (ok_sw and switching == true)
+    local raw_faded = (ok_fo and faded_out == true)
+        or (ok_fg and fading_out == true)
+
+    if raw_loading then
+        post_load_grace = math.max(post_load_grace, 1.0)
+        loading_screen_active = true
+    elseif raw_faded then
+        post_load_grace = math.max(post_load_grace, 0.35)
+        loading_screen_active = true
+    else
+        if post_load_grace > 0.0 then
+            post_load_grace = math.max(0.0, post_load_grace - dt)
+        end
+        loading_screen_active = (post_load_grace > 0.0)
+    end
+
+    return loading_screen_active
+end
+
+local function poll_game_state(dt: number)
+    if last_select_req_timer > 0 then
+        last_select_req_timer = math.max(0.0, last_select_req_timer - dt)
+    end
+    if state.connected and last_sent_mod_enabled ~= mod_enabled then
+        last_sent_mod_enabled = mod_enabled
+        emit_cmd({ action = "set_enabled", enabled = mod_enabled, notify = false })
+    end
+
+    if not vise.native.available() then
+        in_vehicle = false
+        game_paused = false
+        return
+    end
+
+    if not mod_enabled then
+        in_vehicle = VehicleHelpers.current_vehicle() ~= nil
+        set_frontend_radio_mute(false)
+        set_world_emitter_mute(false)
+        sync_native_wheel_track_labels()
+        return
+    end
+
+    try_setup_native_wheel(dt)
+    sync_native_wheel_track_labels()
+
+    local veh = VehicleHelpers.current_vehicle()
+    in_vehicle = veh ~= nil
+
+    -- Capture ONLY genuine CObject world radio receivers (safehouse stereos / table boomboxes)
+    -- observed by native_meta hook — NEVER ambient NPC traffic vehicles!
+    if state.obs_seq > last_consumed_obs_seq and state.obs_hex ~= "" then
+        last_consumed_obs_seq = state.obs_seq
+        local obs_h = hex32_to_handle(state.obs_hex)
+        if obs_h ~= nil and obs_h ~= veh and obs_h ~= last_radio_veh then
+            local ok_ex, exists = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", obs_h)
+            if ok_ex and exists == true then
+                local ok_obj, is_obj = pcall(vise.native.call, "ENTITY::IS_ENTITY_AN_OBJECT", "h->b", obs_h)
+                if ok_obj and is_obj == true then
+                    world_radio_entity = obs_h
+                end
+            end
+        end
+    end
+
+    local ok_pf, pause_flags = pcall(vise.native.call, "MISC::_GET_PAUSE_STATE_FLAGS", "->i32")
+    local ok_cp, clock_paused = pcall(vise.native.call, "CLOCK::_IS_CLOCK_PAUSED", "->b")
+    game_paused = (ok_pf and type(pause_flags) == "number" and pause_flags ~= 0)
+        or (ok_cp and clock_paused == true)
+
+    local screen_blocked = update_loading_screen_state(dt)
+    if screen_blocked and not grid_open then
+        release_entity_radios(false)
+        set_frontend_radio_mute(false)
+        set_world_emitter_mute(false)
+        if state.connected and (last_auto_pause ~= true or last_duck_factor ~= 0.0 or last_sent_game_paused ~= true) then
+            last_duck_factor = 0.0
+            last_auto_pause = true
+            last_sent_game_paused = true
+            last_sent_car_only = car_only
+            emit_cmd({
+                action = "set_duck",
+                factor = 0.0,
+                pan = 0.0,
+                muffle = 0.0,
+                acoustic_mode = 0,
+                reverb = 0.0,
+                auto_pause = true,
+                game_paused = true,
+                car_only = car_only,
+            })
+        end
+        return
+    end
+
+    local ped, has_ped_pos, px, py, pz, cur_interior = get_player_ped_coords()
+
+    local tuned_to_our_slot = false
+    local veh_audio_active = false
+    local want_frontend_mute = false
+    local want_world_mute = false
+    local spatial_active = false
+    local spatial_gain = 1.0
+    local spatial_pan = 0.0
+    local spatial_muffle = 0.0
+    local spatial_acoustic_mode = 0 -- 0=CarCabin, 1=ClubPA, 2=SmallSpeaker
+    local spatial_reverb = 0.0
+
+    if in_vehicle and veh ~= nil then
+        local veh_eng_on = VehicleHelpers.is_engine_running(veh)
+        local ok_ent, ent_on = pcall(vise.native.call, "AUDIO::_GET_ENTITY_RADIO_IS_ON", "h,b->b", veh, false)
+        local veh_radio_powered = (ok_ent and ent_on == true) or (not ok_ent and veh_eng_on)
+        local had_on_foot_owner = world_radio_owned or personal_headphones_owned or (active_club_station ~= nil)
+
+        -- Reset on-foot trackers while driving
+        personal_headphones_owned = false
+        world_radio_owned = false
+
+        -- Leaving a club by vehicle restores normal station control
+        if active_club_station ~= nil then
+            active_club_station = nil
+            pre_club_station = nil
+        end
+
+        if wheel_setup_done then
+            local ok_idx, cur_idx = pcall(vise.native.call, "AUDIO::GET_PLAYER_RADIO_STATION_INDEX", "->i32")
+            local idx_num = if ok_idx and type(cur_idx) == "number" then cur_idx else 255
+            local mapped: WheelSlotBinding? = nil
+            local radio_on = false
+            if veh_radio_powered then
+                if idx_num >= 0 and idx_num < 255 then
+                    radio_on = true
+                    mapped = wheel_by_slot[idx_num]
+                else
+                    local ok_vh, veh_hash = pcall(vise.native.call, "AUDIO::_GET_ENTITY_RADIO_STATION", "h->u32", veh)
+                    if ok_vh and type(veh_hash) == "number" and veh_hash ~= 0 then
+                        mapped = wheel_by_hash[veh_hash]
+                        if mapped ~= nil then
+                            radio_on = true
+                        end
+                    end
+                end
+            end
+            tuned_to_our_slot = mapped ~= nil
+
+            if had_on_foot_owner and mapped == nil and state.active_station ~= nil then
+                emit_cmd({ action = "stop" })
+                pending_wheel_key = ""
+                pending_wheel_timer = 0.0
+            end
+
+            if tuned_to_our_slot and mapped ~= nil then
+                want_frontend_mute = true
+            end
+            if car_radio_muted then
+                pcall(vise.native.call, "AUDIO::_SET_ENTITY_RADIO_VOLUME", "h,f32,b->b", veh, 1.0, true)
+                car_radio_muted = false
+            end
+
+            local key = if mapped ~= nil
+                then ("VW:" .. mapped.station_id)
+                elseif radio_on then ("STOCK:" .. tostring(idx_num))
+                else "OFF"
+
+            local apply_wheel_now = false
+            if key ~= pending_wheel_key then
+                local prev_key = pending_wheel_key
+                pending_wheel_key = key
+                -- If user was playing an F3-only station (e.g. Brasilidades FM) and actively turns
+                -- the native L1/R1 car wheel to a stock station (The Wipe / World Wide FM), yield to it!
+                if prev_key ~= "" and not wheel_owned and state.active_station ~= nil and mapped == nil then
+                    wheel_owned = true
+                    f3_manual_owned = false
+                end
+                if prev_key == "" or had_on_foot_owner then
+                    pending_wheel_timer = 0.0
+                    apply_wheel_now = true
+                else
+                    pending_wheel_timer = 0.045
+                end
+            elseif pending_wheel_timer > 0 then
+                pending_wheel_timer -= dt
+                if pending_wheel_timer <= 0 then
+                    pending_wheel_timer = 0.0
+                    apply_wheel_now = true
+                end
+            end
+
+            if apply_wheel_now then
+                if mapped ~= nil then
+                    wheel_owned = true
+                    f3_manual_owned = false
+                    last_wheel_station = mapped.station_id
+                    if state.active_station ~= mapped.station_id or state.paused then
+                        request_select_station(mapped.station_id)
+                    end
+                elseif wheel_owned then
+                    wheel_owned = false
+                    last_wheel_station = nil
+                    last_radio_veh = nil
+                    if state.active_station ~= nil then
+                        emit_cmd({ action = "stop" })
+                    end
+                end
+            end
+        end
+
+        veh_audio_active = (tuned_to_our_slot and veh_radio_powered)
+            or (f3_manual_owned and (veh_radio_powered or veh_eng_on) and state.active_station ~= nil and not state.paused)
+
+        -- Track last vehicle playing ViceWaves so exiting keeps 3D exterior audio up to 26m!
+        -- NOTE: Only hold `-100dB` stock mute when actually tuned to our wheel slot OR playing an
+        -- explicit F3 station with the engine running (never in an unstarted car!).
+        if veh_audio_active and state.active_station ~= nil and not state.paused then
+            if tuned_to_our_slot or f3_manual_owned then
+                want_frontend_mute = true
+            end
+            last_radio_veh = veh
+        else
+            last_radio_veh = nil
+        end
+    else
+        -- ============================ ON FOOT ============================
+        pending_wheel_key = ""
+        pending_wheel_timer = 0.0
+        car_radio_muted = false
+
+        local ok_hp, personal_on = pcall(vise.native.call, "AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON", "->b")
+        local headphones_native_on = ok_hp and personal_on == true
+        local ok_idx, cur_idx = pcall(vise.native.call, "AUDIO::GET_PLAYER_RADIO_STATION_INDEX", "->i32")
+        local idx_num = if ok_idx and type(cur_idx) == "number" then cur_idx else 255
+        local mapped_foot = if idx_num >= 0 and idx_num < 255 then wheel_by_slot[idx_num] else nil
+
+        -- 1. Check Nightclub / Bar 3D Zones (highest on-foot priority!)
+        local matched_club: SavedClubZone? = nil
+        local club_outside = false
+        local cur_room_key = if ped ~= nil then get_entity_room_key(ped) else 0
+        if has_ped_pos and #saved_clubs > 0 then
+            local best_d = 999999.0
+            for _, c in ipairs(saved_clubs) do
+                local dx, dy, dz = px - c.x, py - c.y, pz - c.z
+                local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                local c_range = c.range or CLUB_STAGE_RANGE
+                local c_door = c.door_range or 22.0
+                local live_int = c.interior_id
+                if cur_interior > 0 and live_int ~= cur_interior and d <= (c_range + 12.0) then
+                    local ok_ci, ci = pcall(vise.native.call, "INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", c.x, c.y, c.z)
+                    if ok_ci and type(ci) == "number" and ci > 0 then
+                        live_int = ci
+                    end
+                end
+                local same_int = (c.interior_id > 0 and cur_interior == live_int and d <= c_range)
+                local outdoor = (c.interior_id == 0 and d <= 38.0)
+                local near_door = (c.interior_id > 0 and cur_interior == 0 and d <= c_door)
+                if (same_int or outdoor or near_door) and d < best_d then
+                    best_d = d
+                    matched_club = c
+                    club_outside = near_door
+                end
+            end
+        end
+
+        if matched_club ~= nil and has_ped_pos then
+            want_frontend_mute = true
+            want_world_mute = true
+            spatial_active = true
+            spatial_acoustic_mode = 1 -- Nightclub PA DSP (sub-bass thump + hall acoustics)
+            local target_st = resolve_club_station_id(matched_club)
+            local was_outside_club = (active_club_station == nil)
+            if active_club_station ~= target_st then
+                if was_outside_club then
+                    pre_club_station = state.active_station
+                end
+                active_club_station = target_st
+                local entry_tr = matched_club.entry_track or ""
+                if was_outside_club and entry_tr ~= "" and is_mission_script_active(matched_club.mission_script) then
+                    emit_cmd({
+                        action = "play_track",
+                        station = target_st,
+                        track_query = entry_tr,
+                        start_secs = matched_club.entry_start_secs or 0.0,
+                    })
+                else
+                    emit_cmd({ action = "select", station = target_st, toggle = false })
+                end
+            end
+            local c_range = matched_club.range or CLUB_STAGE_RANGE
+            local base_rev = matched_club.reverb or 0.25
+            local _d, g_val, p_val, m_val = compute_spatial_3d(
+                matched_club.x,
+                matched_club.y,
+                matched_club.z,
+                px,
+                py,
+                pz,
+                14.0,
+                c_range,
+                0.80
+            )
+            local pan_scale = clamp((_d - 3.5) / 18.0, 0.14, 0.42)
+            spatial_gain = clamp(math.max(0.30, g_val) * 1.42, 0.30, 1.48)
+            spatial_pan = p_val * pan_scale
+            spatial_muffle = m_val * 0.75
+            spatial_reverb = base_rev
+            if club_outside then
+                spatial_gain = math.max(0.14, g_val) * 0.52
+                spatial_pan = p_val * 0.72
+                spatial_muffle = clamp(spatial_muffle + 0.52, 0.48, 0.94)
+                spatial_reverb = 0.04
+            elseif (matched_club.room_key or 0) ~= 0 and cur_room_key ~= 0 and cur_room_key ~= matched_club.room_key then
+                spatial_gain = math.max(0.18, g_val) * 0.70
+                spatial_pan = p_val * 0.65
+                spatial_muffle = clamp(spatial_muffle + 0.34, 0.34, 0.92)
+                spatial_reverb = base_rev * 0.45
+            end
+        else
+            -- Exited club zone -> stop club playback cleanly (or restore pre-club headphones)
+            if active_club_station ~= nil then
+                active_club_station = nil
+                if not car_only and pre_club_station ~= nil then
+                    emit_cmd({ action = "select", station = pre_club_station, toggle = false })
+                else
+                    emit_cmd({ action = "stop" })
+                end
+                pre_club_station = nil
+            end
+
+            -- 2. Native On-Foot Headphones OR Native World Portable Speaker Selector
+            if wheel_setup_done then
+                if headphones_native_on then
+                    if mapped_foot ~= nil then
+                        want_frontend_mute = true
+                        spatial_active = true
+                        spatial_gain = 1.0
+                        spatial_pan = 0.0
+                        spatial_muffle = 0.0
+                        if state.active_station ~= mapped_foot.station_id or state.paused then
+                            personal_headphones_owned = true
+                            f3_manual_owned = false
+                            request_select_station(mapped_foot.station_id)
+                        end
+                    elseif personal_headphones_owned then
+                        personal_headphones_owned = false
+                        emit_cmd({ action = "stop" })
+                    end
+                elseif personal_headphones_owned then
+                    personal_headphones_owned = false
+                    emit_cmd({ action = "stop" })
+                end
+            end
+
+            -- 3. Evaluate Safehouse Stereo / World Radio CObject (30m, STRICTLY when radio is ON!),
+            --    Portable Speaker [F10] (28m), or Parked Vehicle Exterior 3D (engine + radio ON!)
+            if not spatial_active and has_ped_pos then
+                if world_radio_entity ~= nil and vise.native.handle_valid(world_radio_entity) then
+                    local ok_ex, ex = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", world_radio_entity)
+                    local ok_obj, is_obj = false, false
+                    if ok_ex and ex == true then
+                        ok_obj, is_obj = pcall(vise.native.call, "ENTITY::IS_ENTITY_AN_OBJECT", "h->b", world_radio_entity)
+                    end
+                    if ok_ex and ex == true and ok_obj and is_obj == true then
+                        local ok_on, obj_on = pcall(vise.native.call, "AUDIO::_GET_ENTITY_RADIO_IS_ON", "h,b->b", world_radio_entity, false)
+                        local ok_st, obj_hash = pcall(vise.native.call, "AUDIO::_GET_ENTITY_RADIO_STATION", "h->u32", world_radio_entity)
+                        local st_num = if ok_st and type(obj_hash) == "number" then obj_hash else 0
+                        -- CRITICAL: require `ok_on and obj_on == true` so a DESLIGADO house stereo NEVER plays!
+                        local mapped_obj = if (ok_on and obj_on == true) and st_num ~= 0 then wheel_by_hash[st_num] else nil
+                        if mapped_obj ~= nil then
+                            local ok_oc, ox, oy, oz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", world_radio_entity, true)
+                            if ok_oc and type(ox) == "number" then
+                                -- Read GTA VI's native `[Triangulo] VOLUME (BAIXO / MEDIO / ALTO)` level live.
+                                -- Stock radio audio for the speaker is muted at the `POSITIONED_RADIO`
+                                -- category level in native_meta, leaving entity loudness untouched.
+                                local ok_ld, raw_ld = pcall(
+                                    vise.native.call,
+                                    "AUDIO::_GET_ENTITY_RADIO_LOUDNESS",
+                                    "h->f32",
+                                    world_radio_entity
+                                )
+                                local ld = if ok_ld and type(raw_ld) == "number" and raw_ld > 0.01
+                                    then clamp(raw_ld, 0.15, 1.0)
+                                    else 0.65
+                                local obj_full_r = 1.4 + ld * 1.8
+                                local obj_max_r = 14.0 + ld * 22.0
+                                local obj_level = 0.24 + 0.76 * ld
+
+                                local d, g_val, p_val, m_val = compute_spatial_3d(
+                                    ox,
+                                    oy,
+                                    oz,
+                                    px,
+                                    py,
+                                    pz,
+                                    obj_full_r,
+                                    obj_max_r,
+                                    0.80
+                                )
+                                local max_latch_d = if world_radio_owned then obj_max_r else math.min(16.0, obj_max_r)
+                                if d < max_latch_d and g_val > 0.01 then
+                                    spatial_active = true
+                                    spatial_acoustic_mode = 2
+                                    spatial_gain = g_val * obj_level
+                                    spatial_pan = p_val
+                                    spatial_muffle = m_val
+                                    local obj_interior = get_entity_interior(world_radio_entity)
+                                    if obj_interior ~= cur_interior then
+                                        spatial_gain *= 0.52
+                                        spatial_muffle = clamp(spatial_muffle + 0.30, 0.0, 0.94)
+                                    end
+                                    if state.active_station ~= mapped_obj.station_id or state.paused then
+                                        world_radio_owned = true
+                                        f3_manual_owned = false
+                                        request_select_station(mapped_obj.station_id)
+                                    end
+                                end
+                            end
+                        elseif world_radio_owned then
+                            world_radio_owned = false
+                            emit_cmd({ action = "stop" })
+                        end
+                    else
+                        world_radio_entity = nil
+                        if world_radio_owned then
+                            world_radio_owned = false
+                            emit_cmd({ action = "stop" })
+                        end
+                    end
+                end
+            end
+
+            if not spatial_active and has_ped_pos then
+                if portable_emitter ~= nil and state.active_station ~= nil and not state.paused then
+                    local d, g_val, p_val, m_val = compute_spatial_3d(
+                        portable_emitter.x,
+                        portable_emitter.y,
+                        portable_emitter.z,
+                        px,
+                        py,
+                        pz,
+                        1.8,
+                        PORTABLE_SPEAKER_RANGE,
+                        0.72
+                    )
+                    if portable_emitter.from_native_selector and d < PORTABLE_SPEAKER_RANGE then
+                        want_frontend_mute = true
+                    end
+                    if d < PORTABLE_SPEAKER_RANGE and g_val > 0.01 then
+                        want_frontend_mute = true
+                        spatial_active = true
+                        spatial_acoustic_mode = 2
+                        spatial_gain = g_val * 0.82
+                        spatial_pan = p_val
+                        spatial_muffle = m_val
+                        if portable_emitter.interior_id ~= cur_interior then
+                            spatial_gain *= 0.52
+                            spatial_muffle = clamp(spatial_muffle + 0.30, 0.0, 0.94)
+                        end
+                    end
+                elseif last_radio_veh ~= nil then
+                    if vise.native.handle_valid(last_radio_veh) then
+                        local ok_ex, ex = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", last_radio_veh)
+                        local ok_vr, veh_rad_on = false, false
+                        local ok_vs, veh_st_hash = false, 0
+                        if ok_ex and ex == true then
+                            ok_vr, veh_rad_on = pcall(vise.native.call, "AUDIO::_GET_ENTITY_RADIO_IS_ON", "h,b->b", last_radio_veh, false)
+                            ok_vs, veh_st_hash = pcall(vise.native.call, "AUDIO::_GET_ENTITY_RADIO_STATION", "h->u32", last_radio_veh)
+                        end
+                        local eng_on = ok_ex and ex == true and VehicleHelpers.is_engine_running(last_radio_veh)
+                        local veh_still_playing = (ok_vr and veh_rad_on == true) or (not ok_vr and eng_on)
+                        local mapped_veh = if ok_vs and type(veh_st_hash) == "number" and veh_st_hash ~= 0
+                            then wheel_by_hash[veh_st_hash]
+                            else nil
+                        local veh_owns_vw = (mapped_veh ~= nil) or (f3_manual_owned and state.active_station ~= nil and not state.paused)
+                        -- Keep 3D exterior audio whenever the car radio is left ON (engine running OR accessory/leave-on mode),
+                        -- and stop immediately when the car radio turns OFF (e.g. normal exit / motorcycle dismount).
+                        if veh_still_playing and veh_owns_vw then
+                            local ok_vc, vx, vy, vz = pcall(
+                                vise.native.call,
+                                "ENTITY::GET_ENTITY_COORDS",
+                                "h,b->v3",
+                                last_radio_veh,
+                                true
+                            )
+                            if ok_vc and type(vx) == "number" then
+                                local d, g_val, p_val, m_val = compute_spatial_3d(
+                                    vx,
+                                    vy,
+                                    vz,
+                                    px,
+                                    py,
+                                    pz,
+                                    1.8,
+                                    26.0,
+                                    0.85
+                                )
+                                if d < 26.0 and g_val > 0.01 then
+                                    if mapped_veh == nil and f3_manual_owned then
+                                        want_frontend_mute = true
+                                        mute_entity_radio(last_radio_veh)
+                                    end
+                                    spatial_active = true
+                                    -- Realistic muffled exterior level through car body/windows (never cabin volume!)
+                                    spatial_gain = g_val * 0.42
+                                    spatial_pan = p_val
+                                    spatial_muffle = clamp(m_val + 0.38, 0.38, 0.92)
+                                    local veh_interior = get_entity_interior(last_radio_veh)
+                                    if veh_interior ~= cur_interior then
+                                        spatial_gain *= 0.50
+                                        spatial_muffle = clamp(spatial_muffle + 0.28, 0.38, 0.94)
+                                    end
+                                    if mapped_veh ~= nil and (state.active_station ~= mapped_veh.station_id or state.paused) then
+                                        request_select_station(mapped_veh.station_id)
+                                    end
+                                end
+                            end
+                        else
+                            last_radio_veh = nil
+                        end
+                    else
+                        last_radio_veh = nil
+                    end
+                end
+            end
+
+            -- Also mute stock radio while on foot in Headphones (Always) mode with an active station
+            if not car_only and state.active_station ~= nil and not state.paused then
+                want_frontend_mute = true
+            end
+        end
+    end
+
+    release_entity_radios(false)
+    set_frontend_radio_mute(want_frontend_mute)
+    set_world_emitter_mute(want_world_mute)
+
+    -- Final output routing across all 5 environments:
+    --   * Inside vehicle OR F3 open OR F12 Portable Headphones mode -> stereo 100%
+    --   * Active 3D environment (Club 52m / Portable Speaker 28m / Car Exterior 32m / Native Headphones) -> 3D spatial gain + pan + muffle
+    --   * Otherwise (car_only far away from car/speaker/club) -> auto-pause cleanly!
+    local want_auto_pause = false
+    local base_gain = 1.0
+    local out_pan = 0.0
+    local out_muffle = 0.0
+    local out_acoustic_mode = 0
+    local out_reverb = 0.0
+
+    if game_paused and not grid_open then
+        want_auto_pause = true
+        base_gain = 0.0
+    elseif grid_open then
+        want_auto_pause = false
+        base_gain = 1.0
+    elseif in_vehicle then
+        if veh_audio_active or (not car_only and f3_manual_owned) then
+            want_auto_pause = false
+            base_gain = 1.0
+        else
+            want_auto_pause = true
+            base_gain = 0.0
+        end
+    elseif spatial_active then
+        want_auto_pause = false
+        base_gain = spatial_gain
+        out_pan = spatial_pan
+        out_muffle = spatial_muffle
+        out_acoustic_mode = spatial_acoustic_mode
+        out_reverb = spatial_reverb
+    elseif not car_only then
+        want_auto_pause = false
+        base_gain = 1.0
+    else
+        want_auto_pause = true
+        base_gain = 0.0
+    end
+
+    if not grid_open and not in_vehicle and car_only and not spatial_active and f3_manual_owned then
+        f3_manual_owned = false
+    end
+
+    local voice_duck = if not grid_open and not game_paused then compute_dialogue_duck(dt, ped) else 1.0
+    local want_duck = if want_auto_pause then 0.0 else clamp(base_gain * voice_duck, 0.0, 1.55)
+
+    if math.abs(want_duck - last_duck_factor) > 0.015
+        or math.abs(out_pan - last_sent_pan) > 0.025
+        or math.abs(out_muffle - last_sent_muffle) > 0.025
+        or out_acoustic_mode ~= last_sent_acoustic_mode
+        or math.abs(out_reverb - last_sent_reverb) > 0.02
+        or want_auto_pause ~= last_auto_pause
+        or game_paused ~= last_sent_game_paused
+        or car_only ~= last_sent_car_only
+    then
+        last_duck_factor = want_duck
+        last_sent_pan = out_pan
+        last_sent_muffle = out_muffle
+        last_sent_acoustic_mode = out_acoustic_mode
+        last_sent_reverb = out_reverb
+        last_auto_pause = want_auto_pause
+        last_sent_game_paused = game_paused
+        last_sent_car_only = car_only
+        if state.connected then
+            emit_cmd({
+                action = "set_duck",
+                factor = want_duck,
+                pan = out_pan,
+                muffle = out_muffle,
+                acoustic_mode = out_acoustic_mode,
+                reverb = out_reverb,
+                auto_pause = want_auto_pause,
+                game_paused = game_paused,
+                car_only = car_only,
+            })
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Input handling (tick thread ONLY)
+-- ---------------------------------------------------------------------------
+
+local function key_pressed(name: string): boolean
+    return vise.input.just_pressed(name)
+end
+
+local function pad_pressed(btn: string): boolean
+    return vise.input.pad_connected() and vise.input.pad_just_pressed(btn)
+end
+
+local function pad_down(btn: string): boolean
+    return vise.input.pad_connected() and vise.input.pad_is_down(btn)
+end
+
+local function handle_input()
+    local toggle_hit = key_pressed("F3") or (pad_down("LB") and pad_pressed("DPAD_UP"))
+    if toggle_hit then
+        grid_open = not grid_open
+        if grid_open then
+            toast_timer = 0
+            local vis = visible_stations()
+            if state.active_station ~= nil then
+                for i, st in ipairs(vis) do
+                    if st.id == state.active_station then
+                        selected_idx = i
+                        break
+                    end
+                end
+            end
+            ensure_selection_bounds()
+        end
+        return
+    end
+
+    if not grid_open then
+        if mod_enabled and state.active_station ~= nil then
+            if key_pressed("F2") then
+                emit_cmd({ action = "toggle_pause" })
+            elseif key_pressed("PAGEUP") then
+                emit_cmd({ action = "next" })
+            elseif key_pressed("PAGEDOWN") then
+                emit_cmd({ action = "prev" })
+            elseif key_pressed("HOME") then
+                emit_cmd({ action = "seek", delta = -15 })
+            elseif key_pressed("END") then
+                emit_cmd({ action = "seek", delta = 15 })
+            end
+        end
+        return
+    end
+
+    -- Master Power Switch [F4] inside F3 (zero conflict with VODKA F5..F10 hotkeys!)
+    if key_pressed("F4") then
+        set_mod_enabled(not mod_enabled, true)
+        return
+    end
+
+    -- 3D World Audio Placement (inside F3 with B / C so VODKA F9/F10 overlays never conflict!)
+    if not in_vehicle then
+        if key_pressed("B") then
+            if not mod_enabled then
+                set_mod_enabled(true, false)
+            end
+            toggle_club_zone_here()
+            return
+        elseif key_pressed("C") then
+            if not mod_enabled then
+                set_mod_enabled(true, false)
+            end
+            toggle_portable_speaker_here()
+            return
+        end
+    end
+
+    if key_pressed("BACKSPACE") or pad_pressed("B") then
+        grid_open = false
+        return
+    end
+
+    -- Category filter tabs: Q / E / Tab on keyboard, LB (L1) / RB (R1) on controller
+    if key_pressed("Q") or pad_pressed("LB") then
+        switch_category(-1)
+        return
+    elseif key_pressed("E") or key_pressed("TAB") or pad_pressed("RB") then
+        switch_category(1)
+        return
+    end
+
+    local vis = visible_stations()
+    local count = #vis
+    if count > 0 then
+        if key_pressed("LEFT") or pad_pressed("DPAD_LEFT") then
+            selected_idx = if selected_idx > 1 then selected_idx - 1 else count
+            ensure_selection_bounds()
+        elseif key_pressed("RIGHT") or pad_pressed("DPAD_RIGHT") then
+            selected_idx = if selected_idx < count then selected_idx + 1 else 1
+            ensure_selection_bounds()
+        elseif key_pressed("UP") or pad_pressed("DPAD_UP") then
+            if selected_idx > GRID_COLS then
+                selected_idx -= GRID_COLS
+            end
+            ensure_selection_bounds()
+        elseif key_pressed("DOWN") or pad_pressed("DPAD_DOWN") then
+            if selected_idx + GRID_COLS <= count then
+                selected_idx += GRID_COLS
+            else
+                selected_idx = count
+            end
+            ensure_selection_bounds()
+        end
+
+        if key_pressed("ENTER") or pad_pressed("A") then
+            local st = vis[selected_idx]
+            if st ~= nil then
+                if not mod_enabled then
+                    set_mod_enabled(true, false)
+                end
+                wheel_owned = false
+                world_radio_owned = false
+                f3_manual_owned = true
+                portable_emitter = nil
+                emit_cmd({ action = "select", station = st.id, toggle = true })
+            end
+        end
+
+        local slot_pick: number? = nil
+        if key_pressed("1") or key_pressed("NUM1") or key_pressed("NUMPAD1") then
+            slot_pick = 1
+        elseif key_pressed("2") or key_pressed("NUM2") or key_pressed("NUMPAD2") then
+            slot_pick = 2
+        elseif key_pressed("3") or key_pressed("NUM3") or key_pressed("NUMPAD3") then
+            slot_pick = 3
+        elseif key_pressed("4") or key_pressed("NUM4") or key_pressed("NUMPAD4") then
+            slot_pick = 4
+        end
+        if slot_pick ~= nil then
+            local st = vis[selected_idx]
+            if st ~= nil then
+                assign_station_to_wheel_slot(slot_pick, st)
+            end
+            return
+        end
+    end
+
+    if key_pressed("F2") or pad_pressed("Y") then
+        emit_cmd({ action = "toggle_pause" })
+    elseif key_pressed("DELETE") or pad_pressed("X") then
+        wheel_owned = false
+        world_radio_owned = false
+        f3_manual_owned = false
+        last_radio_veh = nil
+        portable_emitter = nil
+        active_club_station = nil
+        emit_cmd({ action = "stop" })
+    elseif key_pressed("PAGEDOWN") then
+        emit_cmd({ action = "prev" })
+    elseif key_pressed("PAGEUP") then
+        emit_cmd({ action = "next" })
+    elseif key_pressed("HOME") then
+        emit_cmd({ action = "seek", delta = -15 })
+    elseif key_pressed("END") then
+        emit_cmd({ action = "seek", delta = 15 })
+    elseif key_pressed("MINUS") or key_pressed("SUBTRACT") or pad_pressed("LT") then
+        local v = clamp(state.volume - 0.05, 0.0, 1.0)
+        state.volume = v
+        emit_cmd({ action = "volume", value = v })
+    elseif key_pressed("EQUALS") or key_pressed("ADD") or pad_pressed("RT") then
+        local v = clamp(state.volume + 0.05, 0.0, 1.0)
+        state.volume = v
+        emit_cmd({ action = "volume", value = v })
+    elseif key_pressed("F12") then
+        car_only = not car_only
+        vise.storage.set("car_only", car_only)
+        last_auto_pause = nil
+        last_sent_car_only = car_only
+        emit_cmd({ action = "set_mode", car_only = car_only, notify = true })
+    elseif key_pressed("F11") then
+        emit_cmd({ action = "rescan" })
+        reload_saved_clubs()
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- HUD Rendering (render thread ONLY — 100% TrueType Live Canvases, zero stalls!)
+-- ---------------------------------------------------------------------------
+
+local function draw_toast(vw: number, vh: number)
+    if toast_timer <= 0 or grid_open or toast_canvas == nil then
+        return
+    end
+    local alpha = clamp(toast_timer / 0.5, 0.0, 1.0)
+    local scale = clamp(vh / 1080.0, 0.85, 1.45)
+    local w = math.floor(toast_canvas.w * scale)
+    local h = math.floor(toast_canvas.h * scale)
+    local x = vw - w - math.floor(28 * scale)
+    local y = math.floor(28 * scale)
+    vise.ui.canvas_draw(toast_canvas.id, x, y, w, h, 1, 1, 1, alpha)
+end
+
+local function draw_grid(vw: number, vh: number)
+    local scale = clamp(vh / 1080.0, 0.85, 1.50)
+    local vis = visible_stations()
+    local vis_rows = current_visible_rows(#vis)
+    local panel_w = math.min(vw - math.floor(64 * scale), math.floor(1024 * scale))
+    local header_h = math.floor(panel_w * (114.0 / 1024.0))
+    local footer_h = math.floor(panel_w * (116.0 / 1024.0))
+    local outer_pad = math.floor(22 * scale)
+    local grid_top_gap = math.floor(14 * scale)
+    local gap = math.floor(14 * scale)
+
+    local inner_w = panel_w - outer_pad * 2
+    local tile_size = math.floor((inner_w - gap * (GRID_COLS - 1)) / GRID_COLS)
+    local max_tile = math.floor((vh - header_h - footer_h - outer_pad * 2 - grid_top_gap - gap * (vis_rows - 1) - math.floor(84 * scale)) / vis_rows)
+    if tile_size > max_tile then
+        tile_size = math.max(130, max_tile)
+        inner_w = tile_size * GRID_COLS + gap * (GRID_COLS - 1)
+        panel_w = inner_w + outer_pad * 2
+        header_h = math.floor(panel_w * (114.0 / 1024.0))
+        footer_h = math.floor(panel_w * (116.0 / 1024.0))
+    end
+
+    local grid_h = tile_size * vis_rows + gap * (vis_rows - 1)
+    local panel_h = header_h + grid_top_gap + grid_h + outer_pad + footer_h
+    local px = math.floor((vw - panel_w) / 2)
+    local py = math.floor((vh - panel_h) / 2)
+
+    -- Neutral world dim + matte charcoal AAA HUD shell (zero cliché neon glows)
+    vise.ui.draw_rect(0, 0, vw, vh, 0.02, 0.02, 0.03, 0.48, 0)
+    vise.ui.draw_rect(px, py, panel_w, panel_h, 0.047, 0.051, 0.063, 0.92, 12 * scale)
+    vise.ui.draw_rect_outline(px, py, panel_w, panel_h, 1.0, 1.0, 1.0, 0.11, 12 * scale, 1.2)
+
+    -- Header Bar + Category Tabs (1024 x 114 Barlow Condensed + Inter + JetBrains Mono canvas)
+    if header_canvas ~= nil then
+        vise.ui.canvas_draw(header_canvas.id, px, py, panel_w, header_h, 1, 1, 1, 1)
+    end
+
+    -- Station Tile Grid ("Grade de Quadradinhos")
+    local grid_x = px + outer_pad
+    local grid_y = py + header_h + grid_top_gap
+
+    if not state.connected then
+        vise.ui.draw_rect(grid_x, grid_y, inner_w, grid_h, 0.07, 0.075, 0.09, 0.90, 10 * scale)
+        vise.ui.draw_text(
+            grid_x + math.floor(24 * scale),
+            grid_y + math.floor(32 * scale),
+            "Conectando ao plugin plugins/vicewaves_audio.asi ...",
+            0.88,
+            0.88,
+            0.90,
+            1.0
+        )
+    elseif #vis == 0 then
+        vise.ui.draw_rect(grid_x, grid_y, inner_w, grid_h, 0.07, 0.075, 0.09, 0.90, 10 * scale)
+        vise.ui.draw_text(
+            grid_x + math.floor(24 * scale),
+            grid_y + math.floor(32 * scale),
+            "Nenhuma estacao encontrada nesta categoria (aperte Q/E ou F11).",
+            0.88,
+            0.88,
+            0.90,
+            1.0
+        )
+    else
+        local start_idx = scroll_row * GRID_COLS + 1
+        local end_idx = math.min(#vis, start_idx + GRID_COLS * vis_rows - 1)
+
+        for idx = start_idx, end_idx do
+            local st = vis[idx]
+            local slot_pos = idx - start_idx
+            local col = slot_pos % GRID_COLS
+            local row = math.floor(slot_pos / GRID_COLS)
+            local is_selected = (idx == selected_idx)
+            local is_active = (state.active_station == st.id)
+
+            local lift = if is_selected then math.floor(3 * scale) else 0
+            local tx = grid_x + col * (tile_size + gap)
+            local ty = grid_y + row * (tile_size + gap) - lift
+            local card_alpha = if is_selected or is_active then 1.0 else 0.78
+
+            local tile_entry = if st.cover_slot ~= nil then tile_canvases[st.cover_slot] else nil
+            if tile_entry ~= nil then
+                vise.ui.canvas_draw(tile_entry.id, tx, ty, tile_size, tile_size, 1, 1, 1, card_alpha)
+            else
+                vise.ui.draw_rect(tx, ty, tile_size, tile_size, 0.08, 0.085, 0.10, 0.95, 10 * scale)
+            end
+
+            -- Clean console focus border: pure crisp white on selected, subtle hairline on others
+            if is_selected then
+                vise.ui.draw_rect_outline(tx - 1, ty - 1, tile_size + 2, tile_size + 2, 1.0, 1.0, 1.0, 0.94, 10 * scale, 2.2)
+            elseif is_active then
+                vise.ui.draw_rect_outline(tx, ty, tile_size, tile_size, 1.0, 1.0, 1.0, 0.36, 10 * scale, 1.4)
+            else
+                vise.ui.draw_rect_outline(tx, ty, tile_size, tile_size, 1.0, 1.0, 1.0, 0.10, 10 * scale, 1.0)
+            end
+        end
+
+        -- Subtle vertical scrollbar on the right edge if > 8 stations in view
+        local total_rows = math.ceil(#vis / GRID_COLS)
+        if total_rows > vis_rows then
+            local sb_w = math.max(3, math.floor(4 * scale))
+            local sb_x = grid_x + inner_w + math.floor(8 * scale)
+            vise.ui.draw_rect(sb_x, grid_y, sb_w, grid_h, 1.0, 1.0, 1.0, 0.10, sb_w / 2)
+            local thumb_h = math.max(math.floor(32 * scale), math.floor(grid_h * (vis_rows / total_rows)))
+            local max_scroll = total_rows - vis_rows
+            local thumb_y = grid_y + math.floor((grid_h - thumb_h) * (scroll_row / math.max(1, max_scroll)))
+            vise.ui.draw_rect(sb_x, thumb_y, sb_w, thumb_h, 1.0, 1.0, 1.0, 0.45, sb_w / 2)
+        end
+    end
+
+    -- Footer Bar (1024 x 116 Inter + JetBrains Mono canvas)
+    local fy = py + panel_h - footer_h
+    if footer_canvas ~= nil then
+        vise.ui.canvas_draw(footer_canvas.id, px, fy, panel_w, footer_h, 1, 1, 1, 1)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Lifecycle wiring
+-- ---------------------------------------------------------------------------
+
+if not vise.ui.available() then
+    vise.log("ViceWaves: overlay desativado; defina enable_overlay = true no vise.ini")
+end
+
+vise.ui.on_hud(function()
+    local vw, vh = vise.ui.viewport_size()
+    if vw <= 0 or vh <= 0 then
+        return
+    end
+    if grid_open then
+        draw_grid(vw, vh)
+    else
+        draw_toast(vw, vh)
+    end
+end)
+
+local last_tick_err = ""
+local function log_tick_err(stage: string, err: any)
+    local msg = stage .. ": " .. tostring(err)
+    if msg ~= last_tick_err then
+        last_tick_err = msg
+        vise.log("ViceWaves [aviso recuperado] " .. msg)
+    end
+end
+
+vise.on_tick(function(dt: number)
+    ui_pulse_time += dt
+    if toast_timer > 0 then
+        toast_timer = math.max(0, toast_timer - dt)
+    end
+
+    -- Always process F3 / F8 input first inside pcall so controls can NEVER freeze!
+    local ok_in, err_in = pcall(handle_input)
+    if not ok_in then
+        log_tick_err("input", err_in)
+    end
+
+    local ok_br, err_br = pcall(poll_memory_bridge)
+    if not ok_br then
+        log_tick_err("bridge", err_br)
+    end
+
+    local ok_ui, err_ui = pcall(sync_one_ui_surface)
+    if not ok_ui then
+        log_tick_err("ui_sync", err_ui)
+    end
+
+    if not state.connected then
+        sync_retry_timer -= dt
+        if sync_retry_timer <= 0 then
+            sync_retry_timer = 1.5
+            pcall(vise.events.emit, "vicewaves:cmd", { action = "sync" })
+        end
+    end
+
+    local ok_gs, err_gs = pcall(poll_game_state, dt)
+    if not ok_gs then
+        log_tick_err("game_state", err_gs)
+    end
+end)
+
+vise.on_unload(function(reason: string)
+    if header_canvas ~= nil then
+        pcall(vise.ui.canvas_destroy, header_canvas.id)
+        header_canvas = nil
+    end
+    if footer_canvas ~= nil then
+        pcall(vise.ui.canvas_destroy, footer_canvas.id)
+        footer_canvas = nil
+    end
+    if toast_canvas ~= nil then
+        pcall(vise.ui.canvas_destroy, toast_canvas.id)
+        toast_canvas = nil
+    end
+    for _, entry in pairs(tile_canvases) do
+        pcall(vise.ui.canvas_destroy, entry.id)
+    end
+    tile_canvases = {}
+    if reason ~= "shutdown" then
+        set_frontend_radio_mute(false)
+        set_world_emitter_mute(false)
+        release_entity_radios(true)
+        local g: any = (vise :: any).gameui
+        if type(g) == "table" and type(g.text_key_release) == "function" then
+            if active_song_key_hash ~= 0 then
+                pcall(g.text_key_release, active_song_key_hash)
+                active_song_key_hash = 0
+            end
+            if active_artist_key_hash ~= 0 then
+                pcall(g.text_key_release, active_artist_key_hash)
+                active_artist_key_hash = 0
+            end
+        end
+        for _, binding in pairs(wheel_by_slot) do
+            if type(g) == "table" and type(g.radio) == "table" and type(g.radio.station_remove) == "function" then
+                pcall(g.radio.station_remove, binding.vise_id)
+            end
+            if binding.stock_hash ~= 0 then
+                pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "u32->b", binding.stock_hash)
+            end
+        end
+        if type(g) == "table" and type(g.picture_release) == "function" then
+            for _, pic_key in pairs(loaded_wheel_pics) do
+                pcall(g.picture_release, pic_key)
+            end
+        end
+        loaded_wheel_pics = {}
+    end
+    if reason == "removed" or reason == "shutdown" then
+        emit_cmd({ action = "stop" })
+    end
+end)
+
+vise.log("ViceWaves v0.1.0 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

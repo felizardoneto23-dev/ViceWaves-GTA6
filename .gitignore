@@ -1,0 +1,5 @@
+/audio-plugin/target/
+/dist/
+**/.vicewaves_state.json
+**/__pycache__/
+*.pyc

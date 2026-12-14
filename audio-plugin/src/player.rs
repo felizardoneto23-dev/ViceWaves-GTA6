@@ -1,0 +1,2522 @@
+//! Dedicated background audio playback thread using `rodio` + `symphonia`
+//! + dirty-tracked TrueType UI surface renderer (`ui_render`) for lock-free VISE canvases.
+//! Supports MP3, WAV, OGG, FLAC, M4A/AAC, per-podcast resume, DJ vinhetas, and game ducking.
+
+use crate::bridge::{
+    publish_state, write_footer_surface, write_header_surface, write_tile_surface,
+    write_toast_surface, StorageCmdPoller, MAX_TILE_SLOTS,
+};
+use crate::native_meta;
+use crate::stations::{
+    load_persisted_state, save_persisted_state, scan_stations, PersistedState,
+    SavedStationProgress, Station, StationMode, StationSummary, TrackInfo,
+};
+use crate::ui_render::{
+    render_footer, render_header, render_tile_card, render_toast, render_wheel_tile,
+    FooterRenderArgs, HeaderRenderArgs, TileRenderArgs, ToastRenderArgs, TILE_DIM,
+};
+use image::RgbaImage;
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::io::BufReader;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// Lock-free real-time 3D spatial audio parameters (`pan` in `-1..+1`, `muffle` in `0..1`, `gain` in `0..1.25`,
+/// `acoustic_mode`: `0 = CarCabin`, `1 = ClubPA`, `2 = SmallSpeaker`, `reverb` in `0..0.45`)
+/// shared between the engine command handler and the active `rodio` playback stream.
+struct SpatialControl {
+    pan_bits: AtomicU32,
+    muffle_bits: AtomicU32,
+    gain_bits: AtomicU32,
+    acoustic_mode: AtomicU32,
+    reverb_bits: AtomicU32,
+    pos_bits: AtomicU64,
+    heartbeat: AtomicU64,
+}
+
+impl SpatialControl {
+    fn new() -> Self {
+        Self {
+            pan_bits: AtomicU32::new(0.0f32.to_bits()),
+            muffle_bits: AtomicU32::new(0.0f32.to_bits()),
+            gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            acoustic_mode: AtomicU32::new(0),
+            reverb_bits: AtomicU32::new(0.0f32.to_bits()),
+            pos_bits: AtomicU64::new(0.0f64.to_bits()),
+            heartbeat: AtomicU64::new(0),
+        }
+    }
+
+    fn set_full(&self, pan: f32, muffle: f32, gain: f32, acoustic_mode: u8, reverb: f32) {
+        self.pan_bits
+            .store(pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.muffle_bits
+            .store(muffle.clamp(0.0, 0.95).to_bits(), Ordering::Relaxed);
+        self.gain_bits
+            .store(gain.clamp(0.0, 1.65).to_bits(), Ordering::Relaxed);
+        self.acoustic_mode
+            .store((acoustic_mode as u32).min(2), Ordering::Relaxed);
+        self.reverb_bits
+            .store(reverb.clamp(0.0, 0.45).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load(&self) -> (f32, f32, f32) {
+        (
+            f32::from_bits(self.pan_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.muffle_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.gain_bits.load(Ordering::Relaxed)),
+        )
+    }
+
+    fn load_full(&self) -> (f32, f32, f32, u8, f32) {
+        (
+            f32::from_bits(self.pan_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.muffle_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.gain_bits.load(Ordering::Relaxed)),
+            self.acoustic_mode.load(Ordering::Relaxed).min(2) as u8,
+            f32::from_bits(self.reverb_bits.load(Ordering::Relaxed)),
+        )
+    }
+
+    fn set_pos(&self, secs: f64) {
+        self.pos_bits
+            .store(secs.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load_pos(&self) -> f64 {
+        f64::from_bits(self.pos_bits.load(Ordering::Relaxed))
+    }
+
+    fn bump_heartbeat(&self) {
+        self.heartbeat.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn load_heartbeat(&self) -> u64 {
+        self.heartbeat.load(Ordering::Relaxed)
+    }
+}
+
+#[inline]
+fn xorshift64(state: &mut u64) -> u64 {
+    let mut x = (*state).max(1);
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+#[inline]
+fn fold_latin_char(ch: char) -> char {
+    match ch {
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        'ñ' => 'n',
+        'ý' | 'ÿ' => 'y',
+        other => other,
+    }
+}
+
+/// Normalizes an artist tag into its primary artist key so solo tracks and collabs
+/// (`"Linkin Park"` + `"Linkin Park & Jay-Z"`, `"Wesley Safadão"` + `"Wesley Safadão & Garota Safada"`)
+/// are separated naturally in radio rotation.
+fn primary_artist_key(artist: &str, fallback_idx: usize) -> String {
+    let folded: String = artist
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(fold_latin_char)
+        .collect();
+    let mut cut = folded.len();
+    for sep in [
+        " feat.", " feat ", " ft.", " ft ", " part.", " part ", " & ", " vs.", " vs ", " x ",
+        ",", "/",
+    ] {
+        if let Some(pos) = folded.find(sep) {
+            if pos < cut {
+                cut = pos;
+            }
+        }
+    }
+    let prefix = &folded[..cut];
+    let mut out = String::with_capacity(prefix.len());
+    let mut prev_space = true;
+    for ch in prefix.chars() {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    let clean = out.trim();
+    if clean.is_empty() {
+        format!("__idx_{fallback_idx}")
+    } else {
+        clean.to_string()
+    }
+}
+
+/// Builds a broadcast-style no-repeat permutation of `items` `(track_idx, &TrackInfo)`:
+/// - Separates tracks from the same primary artist by up to 4 other artists (`max_gap = min(artists-1, 4)`).
+/// - Spreads multi-track artists evenly via quadratic remaining-count weighting.
+/// - Avoids repeating the previous cycle's tail artists or tracks at the start of the new cycle.
+fn build_artist_spread_order(
+    items: &[(usize, &TrackInfo)],
+    rng: &mut u64,
+    avoid_tail_artists: &[String],
+    avoid_tail_tracks: &[usize],
+) -> Vec<usize> {
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![items[0].0];
+    }
+
+    let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for &(orig_idx, tr) in items {
+        let key = primary_artist_key(&tr.artist, orig_idx);
+        grouped.entry(key).or_default().push(orig_idx);
+    }
+
+    struct ArtistGroup {
+        key: String,
+        indices: Vec<usize>,
+    }
+
+    let mut groups: Vec<ArtistGroup> = grouped
+        .into_iter()
+        .map(|(key, mut indices)| {
+            if indices.len() > 1 {
+                for i in (1..indices.len()).rev() {
+                    let j = (xorshift64(rng) as usize) % (i + 1);
+                    indices.swap(i, j);
+                }
+            }
+            ArtistGroup { key, indices }
+        })
+        .collect();
+
+    let max_gap = groups.len().saturating_sub(1).min(4);
+    let avoid_window = (n / 4).min(8);
+    let avoid_set: HashSet<usize> = avoid_tail_tracks.iter().copied().collect();
+
+    let mut recent_artists: Vec<String> = Vec::with_capacity(n + max_gap);
+    let tail_keep = avoid_tail_artists.len().min(max_gap);
+    if tail_keep > 0 {
+        recent_artists.extend_from_slice(&avoid_tail_artists[avoid_tail_artists.len() - tail_keep..]);
+    }
+
+    let mut order = Vec::with_capacity(n);
+    for pos in 0..n {
+        let mut chosen_group: Option<usize> = None;
+        for gap in (0..=max_gap).rev() {
+            let tail_start = recent_artists.len().saturating_sub(gap);
+            let window = &recent_artists[tail_start..];
+
+            let mut eligible: Vec<usize> = groups
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| !g.indices.is_empty() && !window.iter().any(|r| r == &g.key))
+                .map(|(gi, _)| gi)
+                .collect();
+
+            if eligible.is_empty() {
+                continue;
+            }
+
+            if pos < avoid_window && !avoid_set.is_empty() {
+                let no_repeat: Vec<usize> = eligible
+                    .iter()
+                    .copied()
+                    .filter(|&gi| {
+                        groups[gi]
+                            .indices
+                            .last()
+                            .map(|tid| !avoid_set.contains(tid))
+                            .unwrap_or(false)
+                    })
+                    .collect();
+                if !no_repeat.is_empty() {
+                    eligible = no_repeat;
+                }
+            }
+
+            let total_w: u64 = eligible
+                .iter()
+                .map(|&gi| {
+                    let rem = groups[gi].indices.len() as u64;
+                    rem.saturating_mul(rem)
+                })
+                .sum();
+
+            let picked = if total_w > 0 {
+                let mut roll = xorshift64(rng) % total_w;
+                let mut sel = eligible[0];
+                for &gi in &eligible {
+                    let rem = groups[gi].indices.len() as u64;
+                    let w = rem.saturating_mul(rem);
+                    if roll < w {
+                        sel = gi;
+                        break;
+                    }
+                    roll -= w;
+                }
+                sel
+            } else {
+                eligible[(xorshift64(rng) as usize) % eligible.len()]
+            };
+
+            chosen_group = Some(picked);
+            break;
+        }
+
+        let gi = chosen_group.unwrap_or_else(|| {
+            groups
+                .iter()
+                .position(|g| !g.indices.is_empty())
+                .unwrap_or(0)
+        });
+        if let Some(track_idx) = groups[gi].indices.pop() {
+            order.push(track_idx);
+            recent_artists.push(groups[gi].key.clone());
+        }
+    }
+
+    order
+}
+
+/// Builds a DJ rotation that keeps `hits/` ("Primeira Fileira") tracks in front-row focus
+/// (always opening on hits and interleaving ~2 hits : 1 deep cut) while preserving exact
+/// full-station permutation and anti-repeat artist spacing.
+fn build_smart_radio_order(
+    tracks: &[TrackInfo],
+    rng: &mut u64,
+    avoid_tail_artists: &[String],
+    avoid_tail_tracks: &[usize],
+) -> Vec<usize> {
+    let n = tracks.len();
+    if n <= 1 {
+        return (0..n).collect();
+    }
+
+    let hit_items: Vec<(usize, &TrackInfo)> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.is_hit)
+        .collect();
+    let other_items: Vec<(usize, &TrackInfo)> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.is_hit)
+        .collect();
+
+    if hit_items.is_empty() {
+        return build_artist_spread_order(&other_items, rng, avoid_tail_artists, avoid_tail_tracks);
+    }
+    if other_items.is_empty() {
+        return build_artist_spread_order(&hit_items, rng, avoid_tail_artists, avoid_tail_tracks);
+    }
+
+    let hit_order =
+        build_artist_spread_order(&hit_items, rng, avoid_tail_artists, avoid_tail_tracks);
+    let other_order =
+        build_artist_spread_order(&other_items, rng, avoid_tail_artists, avoid_tail_tracks);
+
+    let mut out = Vec::with_capacity(n);
+    let mut hi = 0usize;
+    let mut oi = 0usize;
+    while hi < hit_order.len() || oi < other_order.len() {
+        for _ in 0..2 {
+            if hi < hit_order.len() {
+                out.push(hit_order[hi]);
+                hi += 1;
+            }
+        }
+        if oi < other_order.len() {
+            out.push(other_order[oi]);
+            oi += 1;
+        }
+    }
+    out
+}
+
+fn extract_tail_history(tracks: &[TrackInfo], order: &[usize]) -> (Vec<String>, Vec<usize>) {
+    let artist_tail_len = order.len().min(4);
+    let track_tail_len = (order.len() / 4).min(8);
+    let avoid_artists = order[order.len().saturating_sub(artist_tail_len)..]
+        .iter()
+        .filter_map(|&idx| tracks.get(idx).map(|tr| primary_artist_key(&tr.artist, idx)))
+        .collect();
+    let avoid_tracks = order[order.len().saturating_sub(track_tail_len)..].to_vec();
+    (avoid_artists, avoid_tracks)
+}
+
+/// Live simulated 24/7 FM broadcast timeline per `mode = radio` station so stations keep advancing
+/// continuously in the background while you tune across the radio dial (just like real GTA radios!).
+#[derive(Clone)]
+struct RadioClock {
+    order: Vec<usize>,
+    cursor: usize,
+    track_started_at: Instant,
+    paused_elapsed: Option<f64>,
+}
+
+/// Calibrated master headroom matching GTA VI's native in-car radio bus (`World Wide FM` / `Flash FM`).
+/// Combined with a smoother `powf(1.15)` perceptual curve so 70–85% sounds rich without a sudden spike at 100%,
+/// while Dialogue Ducking drops playback gracefully whenever characters or NPCs speak.
+const GTA_RADIO_MASTER_GAIN: f32 = 0.50;
+
+/// Asymmetric gain envelope: faster smooth attack (`tau ~ 160 ms`) when ducking for voices/walls,
+/// and lush cinema release (`tau ~ 650 ms`) when swelling back up after dialogue ends.
+#[inline]
+fn smooth_gain_step(cur: f32, target: f32, sample_rate: u32) -> f32 {
+    let sr = sample_rate.max(8_000) as f32;
+    let alpha = if target < cur {
+        (1.0 / (0.16 * sr)).clamp(0.00005, 0.002)
+    } else {
+        (1.0 / (0.65 * sr)).clamp(0.00001, 0.0008)
+    };
+    (cur + alpha * (target - cur)).clamp(0.0, 1.25)
+}
+
+#[derive(Clone, Copy)]
+struct ClubComb {
+    buf: [f32; 2500],
+    len: usize,
+    pos: usize,
+    lp: f32,
+}
+
+impl ClubComb {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: [0.0; 2500],
+            len: len.clamp(1, 2500),
+            pos: 0,
+            lp: 0.0,
+        }
+    }
+
+    #[inline]
+    fn tick(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
+        let out = self.buf[self.pos];
+        self.lp += (1.0 - damp) * (out - self.lp);
+        let next = (input + self.lp * feedback).clamp(-2.0, 2.0);
+        self.buf[self.pos] = next;
+        self.pos += 1;
+        if self.pos >= self.len {
+            self.pos = 0;
+        }
+        out
+    }
+}
+
+/// Tight stereo club hall acoustic reverb (`~0.42s RT60`), heap-allocated only when inside a nightclub.
+struct ClubReverb {
+    c_l1: ClubComb,
+    c_l2: ClubComb,
+    c_r1: ClubComb,
+    c_r2: ClubComb,
+}
+
+impl ClubReverb {
+    fn new(sample_rate: u32) -> Box<Self> {
+        let scale = (sample_rate.max(22_050) as f32 / 44_100.0).clamp(0.5, 1.15);
+        Box::new(Self {
+            c_l1: ClubComb::new((1553.0 * scale) as usize),
+            c_l2: ClubComb::new((2179.0 * scale) as usize),
+            c_r1: ClubComb::new((1693.0 * scale) as usize),
+            c_r2: ClubComb::new((2341.0 * scale) as usize),
+        })
+    }
+
+    #[inline]
+    fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let mono = 0.5 * (l + r);
+        let wl = self.c_l1.tick(l * 0.65 + mono * 0.35, 0.54, 0.42)
+            + self.c_l2.tick(mono, 0.52, 0.46);
+        let wr = self.c_r1.tick(r * 0.65 + mono * 0.35, 0.54, 0.42)
+            + self.c_r2.tick(mono, 0.52, 0.46);
+        (wl * 0.36, wr * 0.36)
+    }
+}
+
+/// Zero-click real-time stereo spatializer, broadcast loudness normalizer (AGC + soft limiter),
+/// dead-silence tail trimmer, Nightclub PA sub-bass/reverb DSP, and wall low-pass filter (`muffle`).
+struct SpatialSource<S> {
+    inner: S,
+    in_channels: u16,
+    out_channels: u16,
+    sample_rate: u32,
+    ctrl: Arc<SpatialControl>,
+    start_offset_secs: f64,
+    duration_secs: f64,
+    smooth_fade: bool,
+    frames_played: u64,
+    smooth_pan: f32,
+    smooth_muffle: f32,
+    smooth_gain: f32,
+    smooth_reverb: f32,
+    lp_l: f32,
+    lp_r: f32,
+    alpha_l: f32,
+    alpha_r: f32,
+    hp_l: f32,
+    hp_r: f32,
+    fm_l: f32,
+    fm_r: f32,
+    sub_l: f32,
+    sub_r: f32,
+    rms_sq: f32,
+    norm_gain: f32,
+    silent_frames: u32,
+    club_reverb: Option<Box<ClubReverb>>,
+    pending_right: Option<f32>,
+    ch_cursor: u16,
+}
+
+impl<S: Source<Item = f32>> SpatialSource<S> {
+    fn new(
+        inner: S,
+        ctrl: Arc<SpatialControl>,
+        start_offset_secs: f64,
+        duration_secs: f64,
+        smooth_fade: bool,
+    ) -> Self {
+        let in_ch = inner.channels().max(1);
+        let out_ch = if in_ch == 1 { 2 } else { in_ch };
+        let sr = inner.sample_rate();
+        let (p0, m0, g0, _mode0, rev0) = ctrl.load_full();
+        ctrl.set_pos(start_offset_secs);
+        Self {
+            inner,
+            in_channels: in_ch,
+            out_channels: out_ch,
+            sample_rate: sr,
+            ctrl,
+            start_offset_secs,
+            duration_secs,
+            smooth_fade,
+            frames_played: 0,
+            smooth_pan: p0,
+            smooth_muffle: m0,
+            smooth_gain: g0,
+            smooth_reverb: rev0,
+            lp_l: 0.0,
+            lp_r: 0.0,
+            alpha_l: 1.0,
+            alpha_r: 1.0,
+            hp_l: 0.0,
+            hp_r: 0.0,
+            fm_l: 0.0,
+            fm_r: 0.0,
+            sub_l: 0.0,
+            sub_r: 0.0,
+            rms_sq: 0.048,
+            norm_gain: 0.88,
+            silent_frames: 0,
+            club_reverb: None,
+            pending_right: None,
+            ch_cursor: 0,
+        }
+    }
+}
+
+#[inline]
+fn smoothstep01(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn muffle_to_lpf_alpha(muf: f32, sample_rate: u32) -> f32 {
+    let m = muf.clamp(0.0, 0.95);
+    // Logarithmic cutoff mapping: 18,000 Hz (m=0) -> 380 Hz (m=1)
+    let fc = 18_000.0 * (-3.857_95_f32 * m).exp();
+    let sr = sample_rate.max(8_000) as f32;
+    (1.0 - (-core::f32::consts::TAU * fc / sr).exp()).clamp(0.02, 1.0)
+}
+
+impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(r) = self.pending_right.take() {
+            return Some(r);
+        }
+
+        if self.in_channels >= 3 {
+            let s = self.inner.next()?;
+            if self.ch_cursor == 0 {
+                if (self.frames_played & 63) == 0 {
+                    self.ctrl.bump_heartbeat();
+                }
+                let target_gain = self.ctrl.load().2;
+                self.smooth_gain = smooth_gain_step(self.smooth_gain, target_gain, self.sample_rate);
+                let local_secs = self.frames_played as f64 / self.sample_rate.max(1) as f64;
+                self.frames_played += 1;
+                if (self.frames_played & 1023) == 0 {
+                    self.ctrl.set_pos(self.start_offset_secs + local_secs);
+                }
+            }
+            self.ch_cursor = (self.ch_cursor + 1) % self.in_channels;
+            return Some((s * self.smooth_gain).clamp(-0.99, 0.99));
+        }
+
+        let local_secs = self.frames_played as f64 / self.sample_rate.max(1) as f64;
+        let cur_pos = self.start_offset_secs + local_secs;
+
+        // Smooth DJ Fade-In & End-of-Track Fade-Out (prevents abrupt cuts and trims dead MP3 tails!)
+        let mut fade_gain = if self.smooth_fade {
+            let fi_len = if self.start_offset_secs > 1.0 {
+                0.045
+            } else {
+                1.10
+            };
+            if local_secs < fi_len {
+                smoothstep01((local_secs / fi_len) as f32)
+            } else {
+                1.0
+            }
+        } else if local_secs < 0.06 {
+            (local_secs / 0.06) as f32
+        } else {
+            1.0
+        };
+
+        if self.smooth_fade && self.duration_secs >= 20.0 {
+            let end_cutoff = self.duration_secs - 0.30;
+            if cur_pos >= end_cutoff {
+                self.ctrl.set_pos(self.duration_secs);
+                return None;
+            }
+            let fade_window = 3.60;
+            let fade_start = (end_cutoff - fade_window).max(2.0);
+            if cur_pos > fade_start {
+                let rem_frac = ((end_cutoff - cur_pos) / fade_window) as f32;
+                fade_gain *= smoothstep01(rem_frac);
+            }
+        }
+
+        let (raw_l, raw_r) = if self.in_channels == 1 {
+            let m = self.inner.next()?;
+            (m, m)
+        } else {
+            let l = self.inner.next()?;
+            let r = self.inner.next().unwrap_or(l);
+            (l, r)
+        };
+
+        if (self.frames_played & 63) == 0 {
+            self.ctrl.bump_heartbeat();
+        }
+        self.frames_played += 1;
+        if (self.frames_played & 1023) == 0 {
+            self.ctrl.set_pos(cur_pos);
+        }
+
+        // Dead-silence tail trimmer: skips silent MP3 outros (> 1.5s near track end) like a live DJ
+        if self.smooth_fade && self.duration_secs >= 25.0 && cur_pos >= self.duration_secs - 18.0 {
+            if raw_l.abs().max(raw_r.abs()) < 0.004 {
+                self.silent_frames = self.silent_frames.saturating_add(1);
+                let limit = ((self.sample_rate.max(8_000) as u64) * 3 / 2) as u32;
+                if self.silent_frames >= limit {
+                    self.ctrl.set_pos(self.duration_secs);
+                    return None;
+                }
+            } else {
+                self.silent_frames = 0;
+            }
+        }
+
+        let (target_pan, target_muffle, target_gain, target_mode, target_reverb) =
+            self.ctrl.load_full();
+        self.smooth_pan += 0.00055 * (target_pan - self.smooth_pan);
+        self.smooth_muffle += 0.00040 * (target_muffle - self.smooth_muffle);
+        self.smooth_gain = smooth_gain_step(self.smooth_gain, target_gain, self.sample_rate);
+        self.smooth_reverb += 0.00035 * (target_reverb - self.smooth_reverb);
+
+        let sr_f = self.sample_rate.max(8_000) as f32;
+
+        // 1. Acoustic Frequency Contour by playback environment:
+        //    * Mode 0 (CarCabin): 35 Hz HPF + ~14 kHz FM receiver contour
+        //    * Mode 1 (ClubPA):   28 Hz HPF + wide crisp highs + 115 Hz sub-bass extraction
+        //    * Mode 2 (Speaker):  115 Hz HPF for realistic small speaker dispersion
+        let (hp_num, hf_alpha) = match target_mode {
+            1 => (176.0, 0.88),
+            2 => (722.0, 0.82),
+            _ => (220.0, 0.78),
+        };
+        let hp_coeff = (hp_num / sr_f).clamp(0.002, 0.06);
+        self.hp_l += hp_coeff * (raw_l - self.hp_l);
+        self.hp_r += hp_coeff * (raw_r - self.hp_r);
+        let clean_l = raw_l - self.hp_l;
+        let clean_r = raw_r - self.hp_r;
+
+        self.fm_l += hf_alpha * (clean_l - self.fm_l);
+        self.fm_r += hf_alpha * (clean_r - self.fm_r);
+
+        if target_mode == 1 {
+            let sub_alpha = (core::f32::consts::TAU * 115.0 / sr_f).clamp(0.005, 0.06);
+            self.sub_l += sub_alpha * (clean_l - self.sub_l);
+            self.sub_r += sub_alpha * (clean_r - self.sub_r);
+        }
+
+        // 2. True Broadcast Loudness Normalizer (wide -12.4 dB..+3.8 dB range + fast peak taming)
+        let energy = 0.5 * (self.fm_l * self.fm_l + self.fm_r * self.fm_r);
+        let rms_alpha = if energy > self.rms_sq { 0.0006 } else { 0.00008 };
+        self.rms_sq += rms_alpha * (energy - self.rms_sq);
+        let rms = self.rms_sq.sqrt().max(0.02);
+        let agc_target = if rms > 0.028 {
+            (0.22 / rms).clamp(0.32, 1.65)
+        } else {
+            1.0
+        };
+        let gain_alpha = if agc_target < self.norm_gain {
+            0.0022
+        } else {
+            0.00010
+        };
+        self.norm_gain += gain_alpha * (agc_target - self.norm_gain);
+
+        let mut norm_l = (self.fm_l * self.norm_gain).tanh() * fade_gain;
+        let mut norm_r = (self.fm_r * self.norm_gain).tanh() * fade_gain;
+        let norm_sub_l = self.sub_l * self.norm_gain * fade_gain;
+        let norm_sub_r = self.sub_r * self.norm_gain * fade_gain;
+
+        // Nightclub PA System shaping: punchy sub-bass chest thump + stereo hall reverb
+        if target_mode == 1 {
+            let floor_sub = (1.0 - self.smooth_muffle * 0.75).clamp(0.25, 1.0);
+            norm_l = ((norm_l * 1.12) + norm_sub_l * (0.50 * floor_sub)).tanh();
+            norm_r = ((norm_r * 1.12) + norm_sub_r * (0.50 * floor_sub)).tanh();
+
+            let rev_mix = (self.smooth_reverb * (1.0 - self.smooth_muffle * 0.78)).clamp(0.0, 0.42);
+            if rev_mix > 0.004 {
+                let reverb = self
+                    .club_reverb
+                    .get_or_insert_with(|| ClubReverb::new(self.sample_rate));
+                let (wet_l, wet_r) = reverb.process(norm_l, norm_r);
+                norm_l = (norm_l * (1.0 - rev_mix * 0.22) + wet_l * rev_mix).clamp(-0.99, 0.99);
+                norm_r = (norm_r * (1.0 - rev_mix * 0.22) + wet_r * rev_mix).clamp(-0.99, 0.99);
+            }
+        }
+
+        // Clean stereo path inside vehicle cabin / headphones (or dead-ahead on dancefloor)
+        if self.smooth_pan.abs() < 0.003 && self.smooth_muffle < 0.003 {
+            self.lp_l = norm_l;
+            self.lp_r = norm_r;
+            self.alpha_l = 1.0;
+            self.alpha_r = 1.0;
+            let out_l = (norm_l * self.smooth_gain).clamp(-0.99, 0.99);
+            let out_r = (norm_r * self.smooth_gain).clamp(-0.99, 0.99);
+            self.pending_right = Some(out_r);
+            return Some(out_l);
+        }
+
+        // Constant-power stereo pan + exponential head-shadow HF roll-off on far ear
+        let angle = (self.smooth_pan.clamp(-1.0, 1.0) + 1.0) * core::f32::consts::FRAC_PI_4;
+        let gain_l = (angle.cos() * core::f32::consts::SQRT_2).min(1.18);
+        let gain_r = (angle.sin() * core::f32::consts::SQRT_2).min(1.18);
+
+        let shadow_scale = if target_mode == 1 { 0.14 } else { 0.28 };
+        let shadow_l = (self.smooth_pan.max(0.0)) * shadow_scale;
+        let shadow_r = (-self.smooth_pan.min(0.0)) * shadow_scale;
+        let muf_l = (self.smooth_muffle + shadow_l).clamp(0.0, 0.95);
+        let muf_r = (self.smooth_muffle + shadow_r).clamp(0.0, 0.95);
+
+        if (self.frames_played & 31) == 0 || self.frames_played <= 1 {
+            self.alpha_l = muffle_to_lpf_alpha(muf_l, self.sample_rate);
+            self.alpha_r = muffle_to_lpf_alpha(muf_r, self.sample_rate);
+        }
+
+        self.lp_l += self.alpha_l * (norm_l - self.lp_l);
+        self.lp_r += self.alpha_r * (norm_r - self.lp_r);
+
+        // Concrete wall sub-bass bleed when outside club door or inside bathroom/corridor
+        let (filtered_l, filtered_r) = if target_mode == 1 && self.smooth_muffle > 0.15 {
+            let wall_thump = (self.smooth_muffle * 0.48).clamp(0.0, 0.44);
+            (
+                self.lp_l + norm_sub_l * wall_thump,
+                self.lp_r + norm_sub_r * wall_thump,
+            )
+        } else {
+            (self.lp_l, self.lp_r)
+        };
+
+        // Blend subtle cross-feed when strongly panned in 3D space so mono/hard-panned stems place naturally
+        let mono_mix = 0.5 * (filtered_l + filtered_r);
+        let spatial_blend = self.smooth_pan.abs() * 0.45;
+        let src_l = filtered_l * (1.0 - spatial_blend) + mono_mix * spatial_blend;
+        let src_r = filtered_r * (1.0 - spatial_blend) + mono_mix * spatial_blend;
+
+        let out_l = (src_l * gain_l * self.smooth_gain).clamp(-0.99, 0.99);
+        let out_r = (src_r * gain_r * self.smooth_gain).clamp(-0.99, 0.99);
+        self.pending_right = Some(out_r);
+        Some(out_l)
+    }
+}
+
+impl<S: Source<Item = f32>> Source for SpatialSource<S> {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> u16 {
+        self.out_channels
+    }
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.pending_right = None;
+        self.inner.try_seek(pos)
+    }
+}
+
+/// Short 20 ms filtered FM radio tuning static click synthesized procedurally on station change.
+struct TuningClickSource {
+    pos: usize,
+    total: usize,
+    rng: u64,
+    lp: f32,
+    ctrl: Arc<SpatialControl>,
+}
+
+impl TuningClickSource {
+    fn new(ctrl: Arc<SpatialControl>) -> Self {
+        Self {
+            pos: 0,
+            total: 900, // ~20 ms crisp switch click at 44,100 Hz
+            rng: 0x9E37_79B9_7F4A_7C15,
+            lp: 0.0,
+            ctrl,
+        }
+    }
+}
+
+impl Iterator for TuningClickSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.pos >= self.total {
+            return None;
+        }
+        if self.pos == 0 {
+            self.ctrl.bump_heartbeat();
+        }
+        let i = self.pos as f32;
+        self.pos += 1;
+        // Fast xorshift64 white noise -> gentle 1-pole filter + fast exponential decay
+        self.rng ^= self.rng >> 12;
+        self.rng ^= self.rng << 25;
+        self.rng ^= self.rng >> 27;
+        let raw = ((self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40) as f32 / 16_777_216.0) * 2.0 - 1.0;
+        self.lp += 0.28 * (raw - self.lp);
+        let env = (-i / (self.total as f32 * 0.28)).exp();
+        let gain = self.ctrl.load().2.clamp(0.0, 1.0);
+        Some((raw - self.lp) * env * 0.14 * gain)
+    }
+}
+
+impl Source for TuningClickSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        Some(self.total.saturating_sub(self.pos))
+    }
+    fn channels(&self) -> u16 {
+        1
+    }
+    fn sample_rate(&self) -> u32 {
+        44_100
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_millis(20))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum PlayerCmd {
+    Sync,
+    Rescan,
+    Select {
+        station: String,
+        #[serde(default)]
+        toggle: bool,
+    },
+    PlayTrack {
+        station: String,
+        track_query: String,
+        #[serde(default)]
+        start_secs: f64,
+    },
+    Stop,
+    TogglePause,
+    Next,
+    Prev,
+    Seek {
+        delta: f64,
+    },
+    Volume {
+        value: f32,
+    },
+    SetDuck {
+        factor: f32,
+        #[serde(default)]
+        auto_pause: bool,
+        #[serde(default)]
+        game_paused: bool,
+        #[serde(default)]
+        car_only: Option<bool>,
+        #[serde(default)]
+        pan: f32,
+        #[serde(default)]
+        muffle: f32,
+        #[serde(default)]
+        acoustic_mode: u8,
+        #[serde(default)]
+        reverb: f32,
+    },
+    SetMode {
+        car_only: bool,
+        #[serde(default)]
+        notify: bool,
+    },
+    SetEnabled {
+        enabled: bool,
+        #[serde(default)]
+        notify: bool,
+    },
+    SetCategory {
+        index: usize,
+    },
+    SetWheelMeta {
+        #[serde(default)]
+        hashes: Vec<u32>,
+        #[serde(default)]
+        active_hash: Option<u32>,
+        #[serde(default)]
+        song_hash: Option<u32>,
+        #[serde(default)]
+        artist_hash: Option<u32>,
+        #[serde(default)]
+        mute_stock: Option<bool>,
+        #[serde(default)]
+        mute_world_emitters: Option<bool>,
+    },
+    ShowToast {
+        title: String,
+        subtitle: String,
+        #[serde(default)]
+        accent: Option<String>,
+    },
+    #[serde(skip)]
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaybackSnapshot {
+    pub active_station: Option<String>,
+    pub active_name: Option<String>,
+    pub active_mode: Option<StationMode>,
+    pub active_accent: Option<String>,
+    pub active_cover_slot: Option<usize>,
+    pub playing: bool,
+    pub paused: bool,
+    pub auto_paused: bool,
+    pub is_vinheta: bool,
+    pub track_title: String,
+    pub track_artist: String,
+    pub obs_lo: u64,
+    pub obs_hi: u64,
+    pub obs_station_hash: u32,
+    pub obs_seq: u64,
+    pub track_index: usize,
+    pub track_count: usize,
+    pub elapsed: f64,
+    pub duration: f64,
+    pub volume: f32,
+    pub duck: f32,
+    pub stations_dir: String,
+    pub error: Option<String>,
+    pub stations: Vec<StationSummary>,
+}
+
+pub struct AudioEngine {
+    cmd_tx: Sender<PlayerCmd>,
+    state_rx: Receiver<String>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl AudioEngine {
+    pub fn start(scripts_dir: PathBuf, stations_dir: PathBuf, poll_storage: bool) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<PlayerCmd>();
+        let (state_tx, state_rx) = mpsc::channel::<String>();
+
+        let join = thread::Builder::new()
+            .name("vicewaves-audio".to_string())
+            .spawn(move || {
+                audio_thread_main(scripts_dir, stations_dir, poll_storage, cmd_rx, state_tx)
+            })
+            .ok();
+
+        Self {
+            cmd_tx,
+            state_rx,
+            join,
+        }
+    }
+
+    pub fn send(&self, cmd: PlayerCmd) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Drains queued state JSON payloads and returns only the newest one so the UI stays fresh.
+    pub fn poll_latest_state(&self) -> Option<String> {
+        let mut latest = None;
+        while let Ok(msg) = self.state_rx.try_recv() {
+            latest = Some(msg);
+        }
+        latest
+    }
+
+    pub fn shutdown(&mut self) {
+        let _ = self.cmd_tx.send(PlayerCmd::Shutdown);
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+struct EngineState {
+    scripts_dir: PathBuf,
+    stations_dir: PathBuf,
+    stations: Vec<Station>,
+    /// Decoded `TILE_DIM x TILE_DIM` RGBA8 cover image per station index (kept in RAM so
+    /// tile re-renders on badge/resume changes are instant with zero disk I/O).
+    station_covers: Vec<Option<RgbaImage>>,
+    radio_clocks: Vec<Option<RadioClock>>,
+    cover_epoch: u64,
+    persisted: PersistedState,
+    active_station_idx: Option<usize>,
+    track_index: usize,
+    vinheta_index: usize,
+    songs_since_vinheta: usize,
+    is_vinheta: bool,
+    current_title: String,
+    current_artist: String,
+    current_duration: f64,
+    user_paused: bool,
+    auto_paused: bool,
+    game_paused: bool,
+    mod_enabled: bool,
+    car_only: bool,
+    active_category: usize,
+    volume: f32,
+    duck: f32,
+    spatial: Arc<SpatialControl>,
+    last_error: Option<String>,
+    rng_state: u64,
+    stream: Option<OutputStream>,
+    stream_handle: Option<OutputStreamHandle>,
+    sink: Option<Sink>,
+    last_heartbeat: u64,
+    last_heartbeat_at: Instant,
+    // Dirty-tracking keys so UI canvases only re-rasterize when something actually changed
+    last_header_key: String,
+    last_footer_key: String,
+    last_tile_keys: [String; MAX_TILE_SLOTS],
+}
+
+impl EngineState {
+    fn new(scripts_dir: PathBuf, stations_dir: PathBuf) -> Self {
+        crate::stations::unpack_dropped_packs(&stations_dir);
+        crate::stations::sync_clubs_json(&scripts_dir, &stations_dir);
+        let persisted = load_persisted_state(&stations_dir);
+        let volume = persisted.volume.unwrap_or(0.75).clamp(0.0, 1.0);
+        let mut stations = scan_stations(&stations_dir);
+        let station_covers = Self::decode_station_covers(&mut stations);
+        Self::export_wheel_tiles(&scripts_dir, &stations, &station_covers);
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x5649_4345_5741_5645);
+
+        let mut engine = Self {
+            scripts_dir,
+            stations_dir,
+            stations,
+            station_covers,
+            radio_clocks: Vec::new(),
+            cover_epoch: 1,
+            persisted,
+            active_station_idx: None,
+            track_index: 0,
+            vinheta_index: 0,
+            songs_since_vinheta: 0,
+            is_vinheta: false,
+            current_title: String::new(),
+            current_artist: String::new(),
+            current_duration: 0.0,
+            user_paused: false,
+            auto_paused: false,
+            game_paused: false,
+            mod_enabled: true,
+            car_only: true,
+            active_category: 0,
+            volume,
+            duck: 1.0,
+            spatial: Arc::new(SpatialControl::new()),
+            last_error: None,
+            rng_state: seed | 1,
+            stream: None,
+            stream_handle: None,
+            sink: None,
+            last_heartbeat: 0,
+            last_heartbeat_at: Instant::now(),
+            last_header_key: String::new(),
+            last_footer_key: String::new(),
+            last_tile_keys: std::array::from_fn(|_| String::new()),
+        };
+        engine.rebuild_radio_clocks();
+        engine
+    }
+
+    fn effective_radio_track_dur(track: &TrackInfo) -> f64 {
+        if track.duration_secs >= 20.0 {
+            (track.duration_secs - 0.30).max(10.0)
+        } else if track.duration_secs > 1.0 {
+            track.duration_secs
+        } else {
+            200.0
+        }
+    }
+
+    fn rebuild_radio_clocks(&mut self) {
+        let now = Instant::now();
+        let count = self.stations.len();
+        let mut clocks = Vec::with_capacity(count);
+        for sidx in 0..count {
+            let (id, mode, shuffle, n_tracks) = {
+                let st = &self.stations[sidx];
+                (st.id.clone(), st.mode, st.shuffle, st.tracks.len())
+            };
+            if mode != StationMode::Radio || n_tracks == 0 {
+                clocks.push(None);
+                continue;
+            }
+            let (order, cursor) = if shuffle && n_tracks > 1 {
+                let mut avoid_artists = Vec::new();
+                let mut avoid_tracks = Vec::new();
+                if let Some(recent_names) = self.persisted.recent_tracks.get(&id) {
+                    let tracks = &self.stations[sidx].tracks;
+                    for fname in recent_names {
+                        if let Some(idx) = tracks.iter().position(|t| {
+                            t.path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .map(|s| s == fname)
+                                .unwrap_or(false)
+                        }) {
+                            avoid_artists.push(primary_artist_key(&tracks[idx].artist, idx));
+                            avoid_tracks.push(idx);
+                        }
+                    }
+                }
+                let ord = build_smart_radio_order(
+                    &self.stations[sidx].tracks,
+                    &mut self.rng_state,
+                    &avoid_artists,
+                    &avoid_tracks,
+                );
+                (ord, 0usize)
+            } else {
+                let ord: Vec<usize> = (0..n_tracks).collect();
+                let cur = (self.next_rand() as usize) % n_tracks;
+                (ord, cur)
+            };
+            let first_dur = Self::effective_radio_track_dur(&self.stations[sidx].tracks[order[cursor]]);
+            // Start each FM station at a natural live mid-broadcast offset (12%..55% into a song)
+            let frac = 0.12 + ((self.next_rand() % 430) as f64 / 1000.0);
+            let init_elapsed = if first_dur > 24.0 { first_dur * frac } else { 0.0 };
+            let started = now
+                .checked_sub(Duration::from_secs_f64(init_elapsed))
+                .unwrap_or(now);
+            clocks.push(Some(RadioClock {
+                order,
+                cursor,
+                track_started_at: started,
+                paused_elapsed: None,
+            }));
+        }
+        self.radio_clocks = clocks;
+    }
+
+    /// Advances station `sidx`'s live radio broadcast clock to `Instant::now()` and returns
+    /// `(track_index, current_offset_secs)`.
+    fn advance_radio_clock(&mut self, sidx: usize) -> Option<(usize, f64)> {
+        let n_tracks = self.stations.get(sidx)?.tracks.len();
+        if n_tracks == 0 {
+            return None;
+        }
+        let shuffle = self.stations[sidx].shuffle;
+        let now = Instant::now();
+
+        // Extract clock temporarily so we can freely use `self.rng_state` on playlist wrap
+        let mut clock = self.radio_clocks.get_mut(sidx)?.take()?;
+        if clock.order.len() != n_tracks {
+            self.radio_clocks[sidx] = Some(clock);
+            self.rebuild_radio_clocks();
+            clock = self.radio_clocks.get_mut(sidx)?.take()?;
+        }
+
+        if let Some(p_el) = clock.paused_elapsed {
+            let tidx = clock.order[clock.cursor % clock.order.len()];
+            self.radio_clocks[sidx] = Some(clock);
+            return Some((tidx, p_el));
+        }
+
+        let mut guard = 0usize;
+        loop {
+            let cur_track_idx = clock.order[clock.cursor % clock.order.len()];
+            let dur = Self::effective_radio_track_dur(&self.stations[sidx].tracks[cur_track_idx]);
+            let elapsed = now
+                .saturating_duration_since(clock.track_started_at)
+                .as_secs_f64();
+            if elapsed < dur || guard > n_tracks * 4 + 8 {
+                let clamped = if elapsed < dur { elapsed } else { 0.0 };
+                if elapsed >= dur {
+                    clock.track_started_at = now;
+                }
+                self.radio_clocks[sidx] = Some(clock);
+                return Some((cur_track_idx, clamped));
+            }
+            // Song finished in the background -> advance to the next song in the station's sequence!
+            let step_dur = Duration::from_secs_f64(dur);
+            clock.track_started_at = clock
+                .track_started_at
+                .checked_add(step_dur)
+                .unwrap_or(now);
+            clock.cursor += 1;
+            if clock.cursor >= clock.order.len() {
+                clock.cursor = 0;
+                if shuffle && n_tracks > 2 {
+                    let tracks = &self.stations[sidx].tracks;
+                    let (avoid_artists, avoid_tracks) = extract_tail_history(tracks, &clock.order);
+                    clock.order = build_smart_radio_order(
+                        tracks,
+                        &mut self.rng_state,
+                        &avoid_artists,
+                        &avoid_tracks,
+                    );
+                }
+            }
+            guard += 1;
+        }
+    }
+
+    fn decode_station_covers(stations: &mut [Station]) -> Vec<Option<RgbaImage>> {
+        let mut covers = Vec::with_capacity(stations.len());
+        for (idx, st) in stations.iter_mut().enumerate() {
+            // Every station up to MAX_TILE_SLOTS gets its own anti-aliased tile card canvas,
+            // whether it has a custom cover image or uses the built-in neon equalizer card.
+            st.cover_slot = if idx < MAX_TILE_SLOTS { Some(idx) } else { None };
+            let img = st.cover_path.as_ref().and_then(|path| {
+                image::open(path).ok().map(|raw| {
+                    raw.resize_exact(TILE_DIM, TILE_DIM, image::imageops::FilterType::Lanczos3)
+                        .to_rgba8()
+                })
+            });
+            covers.push(img);
+        }
+        covers
+    }
+
+    /// Writes clean `256x256` PNG radio-wheel logos into `<scripts_dir>/vicewaves_tiles/tile_<i>.png`
+    /// so `vise.gameui.picture_load` always receives a valid <=512px PNG even for 4K/JPG covers.
+    fn export_wheel_tiles(
+        scripts_dir: &std::path::Path,
+        stations: &[Station],
+        covers: &[Option<RgbaImage>],
+    ) {
+        let out_dir = scripts_dir.join("vicewaves_tiles");
+        let _ = std::fs::create_dir_all(&out_dir);
+        for (idx, st) in stations.iter().take(MAX_TILE_SLOTS).enumerate() {
+            let cover = covers.get(idx).and_then(|c| c.as_ref());
+            let tile = render_wheel_tile(cover, &st.name, &st.accent);
+            let _ = tile.save(out_dir.join(format!("tile_{idx}.png")));
+        }
+    }
+
+    fn next_rand(&mut self) -> u64 {
+        xorshift64(&mut self.rng_state)
+    }
+
+    fn record_recent_track(&mut self, sidx: usize, track: &TrackInfo) {
+        let Some(st) = self.stations.get(sidx) else {
+            return;
+        };
+        if st.mode != StationMode::Radio {
+            return;
+        }
+        let Some(fname) = track.path.file_name().and_then(|s| s.to_str()) else {
+            return;
+        };
+        let list = self.persisted.recent_tracks.entry(st.id.clone()).or_default();
+        list.retain(|item| item != fname);
+        list.push(fname.to_string());
+        if list.len() > 8 {
+            let excess = list.len() - 8;
+            list.drain(0..excess);
+        }
+    }
+
+    fn ensure_audio_device(&mut self) -> bool {
+        if self.stream.is_some() && self.stream_handle.is_some() {
+            return true;
+        }
+        self.sink = None;
+        self.stream_handle = None;
+        self.stream = None;
+        match OutputStream::try_default() {
+            Ok((stream, handle)) => {
+                self.stream = Some(stream);
+                self.stream_handle = Some(handle);
+                self.last_heartbeat = self.spatial.load_heartbeat();
+                self.last_heartbeat_at = Instant::now();
+                self.last_error = None;
+                true
+            }
+            Err(e) => {
+                self.last_error = Some(format!("Dispositivo de áudio indisponível: {e}"));
+                false
+            }
+        }
+    }
+
+    fn reset_audio_device(&mut self) {
+        self.sink = None;
+        self.stream_handle = None;
+        self.stream = None;
+    }
+
+    /// Detects if Windows/WASAPI stalled or invalidated the CPAL output stream while playback
+    /// should be active (no sample callback progress for >= 2s) and transparently rebuilds
+    /// the output stream + resumes from the exact playback position.
+    fn recover_stalled_audio_if_needed(&mut self) -> bool {
+        let hb = self.spatial.load_heartbeat();
+        if hb != self.last_heartbeat {
+            self.last_heartbeat = hb;
+            self.last_heartbeat_at = Instant::now();
+            return false;
+        }
+        if self.last_heartbeat_at.elapsed() < Duration::from_secs(2) {
+            return false;
+        }
+        self.last_heartbeat_at = Instant::now();
+
+        let Some(sidx) = self.active_station_idx else {
+            return false;
+        };
+        let (mode, track) = {
+            let Some(st) = self.stations.get(sidx) else {
+                return false;
+            };
+            let tr = if self.is_vinheta && !st.vinhetas.is_empty() {
+                let v_idx = if self.vinheta_index == 0 {
+                    st.vinhetas.len() - 1
+                } else {
+                    (self.vinheta_index - 1) % st.vinhetas.len()
+                };
+                st.vinhetas[v_idx].clone()
+            } else if let Some(t) = st.tracks.get(self.track_index) {
+                t.clone()
+            } else {
+                return false;
+            };
+            (st.mode, tr)
+        };
+
+        let resume_pos = self.current_elapsed();
+        self.reset_audio_device();
+        self.play_track_info(&track, resume_pos, self.is_vinheta, false, mode == StationMode::Radio)
+    }
+
+    fn effective_volume(&self) -> f32 {
+        // Smoother perceptual curve (`powf(1.15)`): steady usable volume steps from 60% to 100%.
+        let user_curve = self.volume.clamp(0.0, 1.0).powf(1.15);
+        (user_curve * GTA_RADIO_MASTER_GAIN).clamp(0.0, 0.90)
+    }
+
+    fn apply_volume(&self) {
+        if let Some(sink) = &self.sink {
+            sink.set_volume(self.effective_volume());
+        }
+    }
+
+    fn current_elapsed(&self) -> f64 {
+        if self.active_station_idx.is_none() {
+            return 0.0;
+        }
+        self.spatial.load_pos()
+    }
+
+    fn save_current_progress(&mut self) {
+        if let Some(sidx) = self.active_station_idx {
+            if let Some(st) = self.stations.get(sidx) {
+                if !self.is_vinheta && !st.tracks.is_empty() {
+                    let pos = self.current_elapsed();
+                    self.persisted.progress.insert(
+                        st.id.clone(),
+                        SavedStationProgress {
+                            track_index: self.track_index.min(st.tracks.len() - 1),
+                            position_secs: pos,
+                        },
+                    );
+                }
+                self.persisted.last_station = Some(st.id.clone());
+            }
+        }
+        self.persisted.volume = Some(self.volume);
+        save_persisted_state(&self.stations_dir, &self.persisted);
+    }
+
+    fn stop_playback(&mut self, clear_station: bool) {
+        self.save_current_progress();
+        self.sink = None;
+        if clear_station {
+            self.active_station_idx = None;
+            self.current_title.clear();
+            self.current_artist.clear();
+            self.current_duration = 0.0;
+            self.is_vinheta = false;
+            self.user_paused = false;
+            native_meta::set_metadata_state(false, 0);
+        }
+    }
+
+    fn render_track_toast(&self) {
+        let Some(sidx) = self.active_station_idx else {
+            return;
+        };
+        let Some(st) = self.stations.get(sidx) else {
+            return;
+        };
+        if self.current_title.is_empty() {
+            return;
+        }
+        let cover = self.station_covers.get(sidx).and_then(|c| c.as_ref());
+        let progress = if self.current_duration > 0.0 {
+            Some((self.current_elapsed() / self.current_duration).clamp(0.0, 1.0) as f32)
+        } else {
+            None
+        };
+        let display = if self.current_artist.is_empty() {
+            self.current_title.clone()
+        } else {
+            format!("{} — {}", self.current_title, self.current_artist)
+        };
+        let rgba = render_toast(&ToastRenderArgs {
+            cover,
+            title: &st.name,
+            subtitle: &display,
+            accent_hex: &st.accent,
+            progress,
+        });
+        let _ = write_toast_surface(&rgba);
+    }
+
+    fn render_custom_toast(&self, title: &str, subtitle: &str, accent: Option<&str>) {
+        let cover = self
+            .active_station_idx
+            .and_then(|i| self.station_covers.get(i))
+            .and_then(|c| c.as_ref());
+        let rgba = render_toast(&ToastRenderArgs {
+            cover,
+            title,
+            subtitle,
+            accent_hex: accent.unwrap_or("#38bdf8"),
+            progress: None,
+        });
+        let _ = write_toast_surface(&rgba);
+    }
+
+    fn play_track_info(
+        &mut self,
+        track: &TrackInfo,
+        seek_secs: f64,
+        is_vinheta: bool,
+        with_click: bool,
+        smooth_fade: bool,
+    ) -> bool {
+        // Non-blocking drop of any previous sink avoids rodio 0.20 Sink::stop+append sleep_until_end deadlock.
+        self.sink = None;
+        if !self.ensure_audio_device() {
+            return false;
+        }
+        let file = match File::open(&track.path) {
+            Ok(f) => f,
+            Err(e) => {
+                self.last_error = Some(format!("Não abriu {}: {e}", track.title));
+                return false;
+            }
+        };
+        let mut decoder = match Decoder::new(BufReader::new(file)) {
+            Ok(d) => d,
+            Err(e) => {
+                self.last_error = Some(format!("Formato inválido em {}: {e}", track.title));
+                return false;
+            }
+        };
+
+        let known_dur = if track.duration_secs > 0.5 {
+            track.duration_secs
+        } else {
+            decoder
+                .total_duration()
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0)
+        };
+
+        let target_seek = if seek_secs > 0.5 && !is_vinheta {
+            if known_dur > 8.0 {
+                seek_secs.min((known_dur - 4.2).max(0.0))
+            } else {
+                seek_secs
+            }
+        } else {
+            0.0
+        };
+
+        let mut actual_offset = 0.0;
+        if target_seek > 0.5 && decoder.try_seek(Duration::from_secs_f64(target_seek)).is_ok() {
+            actual_offset = target_seek;
+        }
+
+        let new_sink = match self.stream_handle.as_ref().and_then(|h| Sink::try_new(h).ok()) {
+            Some(s) => s,
+            None => {
+                self.reset_audio_device();
+                if !self.ensure_audio_device() {
+                    return false;
+                }
+                match self.stream_handle.as_ref().map(Sink::try_new) {
+                    Some(Ok(s)) => s,
+                    Some(Err(e)) => {
+                        self.last_error = Some(format!("Erro ao abrir sink de áudio: {e}"));
+                        return false;
+                    }
+                    None => return false,
+                }
+            }
+        };
+
+        if with_click {
+            new_sink.append(TuningClickSource::new(Arc::clone(&self.spatial)));
+        }
+        let spatial_decoder = SpatialSource::new(
+            decoder.convert_samples::<f32>(),
+            Arc::clone(&self.spatial),
+            actual_offset,
+            known_dur,
+            smooth_fade && !is_vinheta,
+        );
+        new_sink.append(spatial_decoder);
+        new_sink.set_volume(self.effective_volume());
+        if self.user_paused || self.auto_paused {
+            new_sink.pause();
+        } else {
+            new_sink.play();
+        }
+        self.sink = Some(new_sink);
+        self.last_heartbeat = self.spatial.load_heartbeat();
+        self.last_heartbeat_at = Instant::now();
+
+        self.is_vinheta = is_vinheta;
+        self.current_title = if is_vinheta {
+            format!("[Locução] {}", track.title)
+        } else {
+            track.title.clone()
+        };
+        self.current_artist = if is_vinheta {
+            String::new()
+        } else {
+            track.artist.clone()
+        };
+        self.current_duration = known_dur;
+        self.last_error = None;
+        native_meta::set_metadata_state(true, 0);
+        self.render_track_toast();
+        true
+    }
+
+    fn select_station(&mut self, station_id: &str, toggle: bool) {
+        let Some(new_idx) = self.stations.iter().position(|s| s.id == station_id) else {
+            self.last_error = Some(format!("Estação não encontrada: {station_id}"));
+            return;
+        };
+
+        if self.active_station_idx == Some(new_idx) {
+            if toggle {
+                self.toggle_pause();
+                return;
+            }
+            if self.user_paused {
+                self.toggle_pause();
+            }
+            return;
+        }
+
+        self.sink = None;
+        self.save_current_progress();
+
+        if self.stations[new_idx].tracks.is_empty() {
+            self.active_station_idx = Some(new_idx);
+            self.current_title = "Pasta vazia (adicione MP3/WAV/OGG/FLAC)".to_string();
+            self.current_duration = 0.0;
+            self.user_paused = false;
+            self.sink = None;
+            return;
+        }
+
+        // If user was paused on this radio station and re-selected it, resume its clock cleanly
+        if let Some(Some(clock)) = self.radio_clocks.get_mut(new_idx) {
+            if let Some(p_el) = clock.paused_elapsed.take() {
+                clock.track_started_at = Instant::now()
+                    .checked_sub(Duration::from_secs_f64(p_el))
+                    .unwrap_or_else(Instant::now);
+            }
+        }
+
+        self.active_station_idx = Some(new_idx);
+        self.user_paused = false;
+
+        let mode = self.stations[new_idx].mode;
+        let (track_idx, seek_secs, track) = if mode == StationMode::Radio {
+            // Tune into the station's continuous live FM broadcast clock!
+            let (idx, pos) = self.advance_radio_clock(new_idx).unwrap_or((0, 0.0));
+            let tr = self.stations[new_idx].tracks[idx].clone();
+            (idx, pos, tr)
+        } else {
+            let st = &self.stations[new_idx];
+            let saved = self.persisted.progress.get(&st.id).cloned();
+            let (idx, pos) = match saved {
+                Some(p) => (p.track_index % st.tracks.len(), p.position_secs),
+                None => (0, 0.0),
+            };
+            (idx, pos, st.tracks[idx].clone())
+        };
+
+        self.track_index = track_idx;
+        let is_radio = mode == StationMode::Radio;
+        if is_radio {
+            self.record_recent_track(new_idx, &track);
+        }
+        let _ = self.play_track_info(&track, seek_secs, false, true, is_radio);
+        self.save_current_progress();
+    }
+
+    fn toggle_pause(&mut self) {
+        let Some(sidx) = self.active_station_idx else {
+            return;
+        };
+        let cur_el = self.current_elapsed();
+        self.user_paused = !self.user_paused;
+        if let Some(Some(clock)) = self.radio_clocks.get_mut(sidx) {
+            if self.user_paused {
+                clock.paused_elapsed = Some(cur_el);
+            } else if let Some(p_el) = clock.paused_elapsed.take() {
+                clock.track_started_at = Instant::now()
+                    .checked_sub(Duration::from_secs_f64(p_el))
+                    .unwrap_or_else(Instant::now);
+            }
+        }
+        if let Some(sink) = &self.sink {
+            if self.user_paused || self.auto_paused {
+                sink.pause();
+            } else {
+                sink.play();
+            }
+        }
+        self.save_current_progress();
+    }
+
+    fn step_track(&mut self, forward: bool, allow_vinheta: bool) {
+        let Some(sidx) = self.active_station_idx else {
+            return;
+        };
+        let (track_count, shuffle, mode, vinheta_count, vinheta_every) = {
+            let st = &self.stations[sidx];
+            (
+                st.tracks.len(),
+                st.shuffle,
+                st.mode,
+                st.vinhetas.len(),
+                st.vinheta_every,
+            )
+        };
+        if track_count == 0 {
+            return;
+        }
+
+        if allow_vinheta
+            && !self.is_vinheta
+            && mode == StationMode::Radio
+            && vinheta_count > 0
+            && self.songs_since_vinheta + 1 >= vinheta_every
+        {
+            self.songs_since_vinheta = 0;
+            let v = self.stations[sidx].vinhetas[self.vinheta_index % vinheta_count].clone();
+            self.vinheta_index = (self.vinheta_index + 1) % vinheta_count;
+            let _ = self.play_track_info(&v, 0.0, true, false, false);
+            return;
+        }
+
+        if !self.is_vinheta {
+            self.songs_since_vinheta += 1;
+        }
+
+        let next_idx = if mode == StationMode::Radio {
+            // Step directly along this station's persistent broadcast sequence (`RadioClock`)!
+            let mut chosen = None;
+            if let Some(Some(mut clock)) = self.radio_clocks.get_mut(sidx).map(|c| c.take()) {
+                let len = clock.order.len().max(1);
+                if forward {
+                    clock.cursor += 1;
+                    if clock.cursor >= len {
+                        clock.cursor = 0;
+                        if shuffle && len > 2 {
+                            let tracks = &self.stations[sidx].tracks;
+                            let (avoid_artists, avoid_tracks) =
+                                extract_tail_history(tracks, &clock.order);
+                            clock.order = build_smart_radio_order(
+                                tracks,
+                                &mut self.rng_state,
+                                &avoid_artists,
+                                &avoid_tracks,
+                            );
+                        }
+                    }
+                } else if clock.cursor == 0 {
+                    clock.cursor = len - 1;
+                } else {
+                    clock.cursor -= 1;
+                }
+                clock.track_started_at = Instant::now();
+                clock.paused_elapsed = None;
+                let idx = clock.order[clock.cursor % len];
+                chosen = Some(idx);
+                self.radio_clocks[sidx] = Some(clock);
+            }
+            chosen.unwrap_or_else(|| (self.track_index + 1) % track_count)
+        } else if forward {
+            (self.track_index + 1) % track_count
+        } else if self.track_index == 0 {
+            track_count - 1
+        } else {
+            self.track_index - 1
+        };
+
+        self.track_index = next_idx;
+        let track = self.stations[sidx].tracks[next_idx].clone();
+        self.user_paused = false;
+        let is_radio = mode == StationMode::Radio;
+        if is_radio {
+            self.record_recent_track(sidx, &track);
+        }
+        let _ = self.play_track_info(&track, 0.0, false, false, is_radio);
+        self.save_current_progress();
+    }
+
+    fn seek_delta(&mut self, delta: f64) {
+        let Some(sidx) = self.active_station_idx else {
+            return;
+        };
+        if self.is_vinheta {
+            return;
+        }
+        let cur = self.current_elapsed();
+        let mut target = (cur + delta).max(0.0);
+        if self.current_duration > 2.0 {
+            target = target.min(self.current_duration - 1.5);
+        }
+        if let Some(Some(clock)) = self.radio_clocks.get_mut(sidx) {
+            if self.user_paused {
+                clock.paused_elapsed = Some(target);
+            } else {
+                clock.track_started_at = Instant::now()
+                    .checked_sub(Duration::from_secs_f64(target))
+                    .unwrap_or_else(Instant::now);
+            }
+        }
+        let mode = self.stations[sidx].mode;
+        if let Some(track) = self.stations[sidx].tracks.get(self.track_index).cloned() {
+            let _ = self.play_track_info(&track, target, false, false, mode == StationMode::Radio);
+        }
+        self.save_current_progress();
+    }
+
+    fn play_specific_track(&mut self, station_id: &str, track_query: &str, start_secs: f64) {
+        let Some(new_idx) = self.stations.iter().position(|s| s.id == station_id) else {
+            self.last_error = Some(format!("Estação não encontrada: {station_id}"));
+            return;
+        };
+        let q = track_query.trim().to_lowercase();
+        let matched = if q.is_empty() {
+            None
+        } else {
+            self.stations[new_idx].tracks.iter().position(|t| {
+                let fname = t
+                    .path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                fname.contains(&q) || t.title.to_lowercase().contains(&q)
+            })
+        };
+        let Some(track_idx) = matched else {
+            self.select_station(station_id, false);
+            return;
+        };
+
+        self.sink = None;
+        self.save_current_progress();
+        self.active_station_idx = Some(new_idx);
+        self.user_paused = false;
+        self.track_index = track_idx;
+
+        if let Some(Some(clock)) = self.radio_clocks.get_mut(new_idx) {
+            if let Some(cpos) = clock.order.iter().position(|&id| id == track_idx) {
+                clock.cursor = cpos;
+            }
+            clock.paused_elapsed = None;
+            clock.track_started_at = Instant::now()
+                .checked_sub(Duration::from_secs_f64(start_secs.max(0.0)))
+                .unwrap_or_else(Instant::now);
+        }
+
+        let is_radio = self.stations[new_idx].mode == StationMode::Radio;
+        let track = self.stations[new_idx].tracks[track_idx].clone();
+        if is_radio {
+            self.record_recent_track(new_idx, &track);
+        }
+        let _ = self.play_track_info(&track, start_secs.max(0.0), false, false, is_radio);
+        self.save_current_progress();
+    }
+
+    fn set_duck(
+        &mut self,
+        factor: f32,
+        auto_pause: bool,
+        game_paused: bool,
+        car_only: Option<bool>,
+        pan: f32,
+        muffle: f32,
+        acoustic_mode: u8,
+        reverb: f32,
+    ) {
+        if let Some(co) = car_only {
+            self.car_only = co;
+        }
+        let was_game_paused = self.game_paused;
+        self.game_paused = game_paused;
+        if was_game_paused != game_paused {
+            if let Some(sidx) = self.active_station_idx {
+                let cur_el = self.current_elapsed();
+                if let Some(Some(clock)) = self.radio_clocks.get_mut(sidx) {
+                    if game_paused {
+                        clock.paused_elapsed = Some(cur_el);
+                    } else if let Some(p_el) = clock.paused_elapsed.take() {
+                        clock.track_started_at = Instant::now()
+                            .checked_sub(Duration::from_secs_f64(p_el))
+                            .unwrap_or_else(Instant::now);
+                    }
+                }
+            }
+        }
+        self.duck = factor.clamp(0.0, 1.65);
+        self.spatial
+            .set_full(pan, muffle, self.duck, acoustic_mode, reverb);
+        let prev_auto = self.auto_paused;
+        self.auto_paused = auto_pause;
+        if prev_auto != auto_pause {
+            if prev_auto && !auto_pause && !self.user_paused && !was_game_paused {
+                // Re-entering a vehicle / 3D speaker zone: if this is an FM Radio station and the live
+                // broadcast moved ahead by >4s while you were away on foot, sync seamlessly to live air!
+                if let Some(sidx) = self.active_station_idx {
+                    if self.stations.get(sidx).map(|s| s.mode) == Some(StationMode::Radio) && !self.is_vinheta {
+                        if let Some((live_idx, live_pos)) = self.advance_radio_clock(sidx) {
+                            let cur_el = self.current_elapsed();
+                            if live_idx != self.track_index || (live_pos - cur_el).abs() > 4.0 {
+                                self.track_index = live_idx;
+                                let track = self.stations[sidx].tracks[live_idx].clone();
+                                let _ = self.play_track_info(&track, live_pos, false, false, true);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(sink) = &self.sink {
+                if self.user_paused || self.auto_paused {
+                    sink.pause();
+                } else if self.active_station_idx.is_some() {
+                    sink.play();
+                }
+            }
+            if auto_pause {
+                self.save_current_progress();
+            }
+        }
+    }
+
+    fn rescan(&mut self) -> usize {
+        let prev_id = self
+            .active_station_idx
+            .and_then(|i| self.stations.get(i))
+            .map(|s| s.id.clone());
+        self.save_current_progress();
+        let unpacked = crate::stations::unpack_dropped_packs(&self.stations_dir);
+        crate::stations::sync_clubs_json(&self.scripts_dir, &self.stations_dir);
+        self.stations = scan_stations(&self.stations_dir);
+        self.station_covers = Self::decode_station_covers(&mut self.stations);
+        Self::export_wheel_tiles(&self.scripts_dir, &self.stations, &self.station_covers);
+        self.rebuild_radio_clocks();
+        self.cover_epoch += 1;
+        self.active_station_idx = prev_id
+            .as_deref()
+            .and_then(|id| self.stations.iter().position(|s| s.id == id));
+        // Force header & tile surfaces to refresh cleanly
+        self.last_header_key.clear();
+        for k in &mut self.last_tile_keys {
+            k.clear();
+        }
+        unpacked
+    }
+
+    fn categories_list(&self) -> Vec<String> {
+        let mut cats = vec!["Todas".to_string()];
+        for st in &self.stations {
+            if !st.category.is_empty() && !cats.iter().any(|c| c == &st.category) {
+                cats.push(st.category.clone());
+            }
+        }
+        cats
+    }
+
+    /// Re-renders ONLY the UI canvases whose visual inputs actually changed since last publish.
+    fn sync_ui_surfaces(&mut self) {
+        // 1. Header canvas (1024 x 114) including category tabs row
+        let categories = self.categories_list();
+        if self.active_category >= categories.len() {
+            self.active_category = 0;
+        }
+        let vol_pct = (self.volume.clamp(0.0, 1.0) * 100.0).round() as u32;
+        let header_key = format!(
+            "{}|{}|{}|{}|{}|{}",
+            self.stations.len(),
+            self.mod_enabled,
+            self.car_only,
+            vol_pct,
+            self.active_category,
+            categories.join(",")
+        );
+        if header_key != self.last_header_key {
+            let rgba = render_header(&HeaderRenderArgs {
+                station_count: self.stations.len(),
+                mod_enabled: self.mod_enabled,
+                car_only: self.car_only,
+                volume: self.volume,
+                categories: &categories,
+                active_category: self.active_category,
+            });
+            let _ = write_header_surface(&rgba);
+            self.last_header_key = header_key;
+        }
+
+        // 2. Station Tile cards (up to 12 slots, 256 x 256 each)
+        for idx in 0..self.stations.len().min(MAX_TILE_SLOTS) {
+            let st = &self.stations[idx];
+            let is_active = self.active_station_idx == Some(idx);
+            let is_paused = is_active && (self.user_paused || self.auto_paused);
+            let saved_pos = self
+                .persisted
+                .progress
+                .get(&st.id)
+                .map(|p| p.position_secs)
+                .unwrap_or(0.0);
+            let saved_sec = saved_pos.round() as u64;
+
+            let tile_key = format!(
+                "{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}",
+                self.cover_epoch,
+                st.id,
+                st.name,
+                st.badge,
+                st.mode,
+                st.subtitle,
+                st.accent,
+                st.tracks.len(),
+                st.vinhetas.len(),
+                saved_sec,
+                is_active,
+                is_paused,
+            );
+            if tile_key != self.last_tile_keys[idx] {
+                let cover = self.station_covers.get(idx).and_then(|c| c.as_ref());
+                let rgba = render_tile_card(&TileRenderArgs {
+                    cover,
+                    name: &st.name,
+                    subtitle: &st.subtitle,
+                    badge: &st.badge,
+                    mode: st.mode,
+                    accent_hex: &st.accent,
+                    track_count: st.tracks.len(),
+                    vinheta_count: st.vinhetas.len(),
+                    saved_pos,
+                    is_active,
+                    is_paused,
+                });
+                let _ = write_tile_surface(idx, &rgba);
+                self.last_tile_keys[idx] = tile_key;
+            }
+        }
+
+        // 3. Footer canvas (1024 x 118) — updates only on text/state/integer-second change
+        let elapsed = self.current_elapsed();
+        let elapsed_sec = elapsed.floor() as u64;
+        let dur_sec = self.current_duration.round() as u64;
+        let active_st = self.active_station_idx.and_then(|i| self.stations.get(i));
+        let active_id = active_st.map(|s| s.id.as_str()).unwrap_or("");
+        let active_name = active_st.map(|s| s.name.as_str());
+        let active_accent = active_st.map(|s| s.accent.as_str()).unwrap_or("#ff4d94");
+        let track_count = active_st.map(|s| s.tracks.len()).unwrap_or(0);
+
+        let display_line = if self.current_artist.is_empty() {
+            self.current_title.clone()
+        } else {
+            format!("{} — {}", self.current_title, self.current_artist)
+        };
+        let footer_key = format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.cover_epoch,
+            active_id,
+            display_line,
+            self.track_index,
+            track_count,
+            elapsed_sec,
+            dur_sec,
+            self.user_paused,
+            self.auto_paused,
+            self.is_vinheta,
+            self.mod_enabled,
+            self.last_error.as_deref().unwrap_or(""),
+        );
+        if footer_key != self.last_footer_key {
+            let active_cover = self
+                .active_station_idx
+                .and_then(|i| self.station_covers.get(i))
+                .and_then(|c| c.as_ref());
+            let rgba = render_footer(&FooterRenderArgs {
+                active_cover,
+                active_name,
+                active_accent_hex: active_accent,
+                track_title: &display_line,
+                track_index: self.track_index,
+                track_count,
+                elapsed,
+                duration: self.current_duration,
+                paused: self.user_paused,
+                auto_paused: self.auto_paused,
+                is_vinheta: self.is_vinheta,
+                mod_enabled: self.mod_enabled,
+                error: self.last_error.as_deref(),
+            });
+            let _ = write_footer_surface(&rgba);
+            self.last_footer_key = footer_key;
+        }
+    }
+
+    fn snapshot(&self) -> PlaybackSnapshot {
+        let active = self.active_station_idx.and_then(|i| self.stations.get(i));
+        let playing = active.is_some()
+            && !self.user_paused
+            && !self.auto_paused
+            && self.sink.as_ref().map(|s| !s.empty()).unwrap_or(false);
+
+        let summaries: Vec<StationSummary> = self
+            .stations
+            .iter()
+            .map(|st| {
+                let saved = self.persisted.progress.get(&st.id);
+                StationSummary {
+                    id: st.id.clone(),
+                    name: st.name.clone(),
+                    subtitle: st.subtitle.clone(),
+                    badge: st.badge.clone(),
+                    category: st.category.clone(),
+                    club: st.club,
+                    wheel: st.wheel,
+                    mode: st.mode,
+                    accent: st.accent.clone(),
+                    cover_slot: st.cover_slot,
+                    track_count: st.tracks.len(),
+                    vinheta_count: st.vinhetas.len(),
+                    saved_track: saved.map(|p| p.track_index).unwrap_or(0),
+                    saved_pos: saved.map(|p| p.position_secs).unwrap_or(0.0),
+                }
+            })
+            .collect();
+
+        let obs = native_meta::latest_observed_receiver();
+        PlaybackSnapshot {
+            active_station: active.map(|s| s.id.clone()),
+            active_name: active.map(|s| s.name.clone()),
+            active_mode: active.map(|s| s.mode),
+            active_accent: active.map(|s| s.accent.clone()),
+            active_cover_slot: active.and_then(|s| s.cover_slot),
+            playing,
+            paused: self.user_paused,
+            auto_paused: self.auto_paused,
+            is_vinheta: self.is_vinheta,
+            track_title: self.current_title.clone(),
+            track_artist: self.current_artist.clone(),
+            obs_lo: obs.lo,
+            obs_hi: obs.hi,
+            obs_station_hash: obs.station_hash,
+            obs_seq: obs.seq,
+            track_index: self.track_index,
+            track_count: active.map(|s| s.tracks.len()).unwrap_or(0),
+            elapsed: self.current_elapsed(),
+            duration: self.current_duration,
+            volume: self.volume,
+            duck: self.duck,
+            stations_dir: self.stations_dir.to_string_lossy().to_string(),
+            error: self.last_error.clone(),
+            stations: summaries,
+        }
+    }
+
+    fn apply_cmd(&mut self, cmd: PlayerCmd) -> bool {
+        match cmd {
+            PlayerCmd::Shutdown => return false,
+            PlayerCmd::Sync => {}
+            PlayerCmd::Rescan => {
+                let unpacked = self.rescan();
+                let msg = if unpacked > 0 {
+                    format!("{unpacked} pack(s) instalados + pastas atualizadas!")
+                } else {
+                    "Pastas de estações atualizadas!".to_string()
+                };
+                self.render_custom_toast("ViceWaves", &msg, Some("#22c55e"));
+            }
+            PlayerCmd::Select { station, toggle } => self.select_station(&station, toggle),
+            PlayerCmd::PlayTrack {
+                station,
+                track_query,
+                start_secs,
+            } => self.play_specific_track(&station, &track_query, start_secs),
+            PlayerCmd::Stop => self.stop_playback(true),
+            PlayerCmd::TogglePause => self.toggle_pause(),
+            PlayerCmd::Next => self.step_track(true, false),
+            PlayerCmd::Prev => self.step_track(false, false),
+            PlayerCmd::Seek { delta } => self.seek_delta(delta),
+            PlayerCmd::Volume { value } => {
+                self.volume = value.clamp(0.0, 1.0);
+                self.apply_volume();
+                self.save_current_progress();
+            }
+            PlayerCmd::SetDuck {
+                factor,
+                auto_pause,
+                game_paused,
+                car_only,
+                pan,
+                muffle,
+                acoustic_mode,
+                reverb,
+            } => self.set_duck(
+                factor,
+                auto_pause,
+                game_paused,
+                car_only,
+                pan,
+                muffle,
+                acoustic_mode,
+                reverb,
+            ),
+            PlayerCmd::SetMode { car_only, notify } => {
+                self.car_only = car_only;
+                if notify {
+                    let msg = if car_only {
+                        "Modo: Tocar apenas no carro"
+                    } else {
+                        "Modo: Fone (toca no carro e a pé)"
+                    };
+                    self.render_custom_toast("ViceWaves", msg, Some("#38bdf8"));
+                }
+            }
+            PlayerCmd::SetEnabled { enabled, notify } => {
+                self.mod_enabled = enabled;
+                if !enabled {
+                    self.stop_playback(true);
+                    native_meta::set_mute_stock_radio(false);
+                    native_meta::set_mute_world_emitters(false);
+                    native_meta::set_dynamic_label_hashes(0, 0);
+                }
+                if notify {
+                    if enabled {
+                        self.render_custom_toast(
+                            "ViceWaves Ativado [F4]",
+                            "Rádios customizadas prontas",
+                            Some("#22c55e"),
+                        );
+                    } else {
+                        self.render_custom_toast(
+                            "ViceWaves Desativado [F4]",
+                            "Som parado • Aperte F4 no painel F3 para religar",
+                            Some("#f59e0b"),
+                        );
+                    }
+                }
+            }
+            PlayerCmd::SetCategory { index } => {
+                self.active_category = index;
+            }
+            PlayerCmd::SetWheelMeta {
+                hashes,
+                active_hash,
+                song_hash,
+                artist_hash,
+                mute_stock,
+                mute_world_emitters,
+            } => {
+                if !hashes.is_empty() {
+                    native_meta::set_wheel_hashes(&hashes);
+                }
+                if let Some(ah) = active_hash {
+                    let has_track = self.active_station_idx.is_some() && !self.current_title.is_empty();
+                    native_meta::set_metadata_state(has_track, ah);
+                }
+                if let (Some(sh), Some(arh)) = (song_hash, artist_hash) {
+                    native_meta::set_dynamic_label_hashes(sh, arh);
+                }
+                if let Some(m) = mute_stock {
+                    native_meta::set_mute_stock_radio(m);
+                }
+                if let Some(mw) = mute_world_emitters {
+                    native_meta::set_mute_world_emitters(mw);
+                }
+            }
+            PlayerCmd::ShowToast {
+                title,
+                subtitle,
+                accent,
+            } => {
+                self.render_custom_toast(&title, &subtitle, accent.as_deref());
+            }
+        }
+        true
+    }
+}
+
+fn audio_thread_main(
+    scripts_dir: PathBuf,
+    stations_dir: PathBuf,
+    poll_storage: bool,
+    cmd_rx: Receiver<PlayerCmd>,
+    state_tx: Sender<String>,
+) {
+    let mut engine = EngineState::new(scripts_dir.clone(), stations_dir);
+    let mut storage_poller = if poll_storage {
+        Some(StorageCmdPoller::new(&scripts_dir))
+    } else {
+        None
+    };
+
+    engine.sync_ui_surfaces();
+    let initial = engine.snapshot();
+    publish_state(&initial);
+    let _ = state_tx.send(serde_json::to_string(&initial).unwrap_or_else(|_| "{}".into()));
+
+    let mut last_tick_emit = Instant::now();
+    let mut last_autosave = Instant::now();
+    let mut last_obs_seq: u64 = 0;
+
+    loop {
+        let mut dirty = false;
+
+        let mut batch: Vec<PlayerCmd> = Vec::new();
+        match cmd_rx.recv_timeout(Duration::from_millis(35)) {
+            Ok(cmd) => {
+                batch.push(cmd);
+                while let Ok(next) = cmd_rx.try_recv() {
+                    batch.push(next);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                engine.stop_playback(false);
+                break;
+            }
+        }
+        if !batch.is_empty() {
+            let last_tune_idx = batch.iter().rposition(|c| {
+                matches!(c, PlayerCmd::Select { toggle: false, .. } | PlayerCmd::Stop)
+            });
+            let last_duck_idx = batch.iter().rposition(|c| matches!(c, PlayerCmd::SetDuck { .. }));
+            for (idx, cmd) in batch.into_iter().enumerate() {
+                if let Some(last_t) = last_tune_idx {
+                    if idx < last_t && matches!(cmd, PlayerCmd::Select { toggle: false, .. }) {
+                        continue;
+                    }
+                }
+                if let Some(last_d) = last_duck_idx {
+                    if idx < last_d && matches!(cmd, PlayerCmd::SetDuck { .. }) {
+                        continue;
+                    }
+                }
+                if !engine.apply_cmd(cmd) {
+                    engine.stop_playback(false);
+                    return;
+                }
+                dirty = true;
+            }
+        }
+
+        // Poll `scripts/.data/vicewaves.json` on ABI 1.1 hosts (disabled on ABI 1.3+ where host events deliver directly)
+        if let Some(poller) = &mut storage_poller {
+            if let Some(cmd) = poller.poll() {
+                if !engine.apply_cmd(cmd) {
+                    engine.stop_playback(false);
+                    break;
+                }
+                dirty = true;
+            }
+        }
+
+        // Auto-advance when current track/vinheta completes, or recover if WASAPI/CPAL stalled
+        let mut recovered = false;
+        if let Some(sidx) = engine.active_station_idx {
+            let has_tracks = !engine.stations[sidx].tracks.is_empty();
+            let sink_finished = engine.sink.as_ref().map(|s| s.empty()).unwrap_or(false);
+            if has_tracks && !engine.user_paused && !engine.auto_paused {
+                if sink_finished {
+                    engine.step_track(true, true);
+                    dirty = true;
+                } else if engine.recover_stalled_audio_if_needed() {
+                    recovered = true;
+                    dirty = true;
+                }
+            }
+        }
+
+        let cur_obs_seq = native_meta::latest_observed_receiver().seq;
+        if cur_obs_seq != last_obs_seq {
+            last_obs_seq = cur_obs_seq;
+            dirty = true;
+        }
+
+        // Periodic progress push while playing (every 400ms) + autosave every 10s
+        let is_active = engine.active_station_idx.is_some()
+            && !engine.user_paused
+            && !engine.auto_paused;
+        if !is_active && !recovered {
+            engine.last_heartbeat = engine.spatial.load_heartbeat();
+            engine.last_heartbeat_at = Instant::now();
+        }
+        if dirty || (is_active && last_tick_emit.elapsed() >= Duration::from_millis(400)) {
+            engine.sync_ui_surfaces();
+            let snap = engine.snapshot();
+            publish_state(&snap);
+            let _ = state_tx.send(serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
+            last_tick_emit = Instant::now();
+        }
+        if is_active && last_autosave.elapsed() >= Duration::from_secs(10) {
+            engine.save_current_progress();
+            last_autosave = Instant::now();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_track(artist: &str, title: &str) -> TrackInfo {
+        TrackInfo {
+            path: PathBuf::from(format!("{artist} - {title}.mp3")),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            duration_secs: 200.0,
+            is_hit: false,
+        }
+    }
+
+    fn mk_hit_track(artist: &str, title: &str) -> TrackInfo {
+        TrackInfo {
+            path: PathBuf::from(format!("hits/{artist} - {title}.mp3")),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            duration_secs: 200.0,
+            is_hit: true,
+        }
+    }
+
+    fn build_cdr_fixture() -> Vec<TrackInfo> {
+        let mut tracks = Vec::new();
+        for i in 0..8 {
+            tracks.push(mk_track("Linkin Park", &format!("LP {i}")));
+        }
+        tracks.push(mk_track("Linkin Park & Jay-Z", "Numb Encore"));
+        for i in 0..5 {
+            tracks.push(mk_track("Paramore", &format!("Paramore {i}")));
+            tracks.push(mk_track("3 Doors Down", &format!("3DD {i}")));
+        }
+        for i in 0..36 {
+            tracks.push(mk_track(&format!("Artist {i}"), &format!("Song {i}")));
+        }
+        tracks
+    }
+
+    #[test]
+    fn smart_order_is_exact_permutation_and_separates_artists() {
+        let tracks = build_cdr_fixture();
+        for seed in 1u64..=25 {
+            let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let order = build_smart_radio_order(&tracks, &mut rng, &[], &[]);
+            assert_eq!(order.len(), tracks.len());
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..tracks.len()).collect::<Vec<_>>());
+
+            let mut last_pos: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            let mut min_gap = usize::MAX;
+            for (pos, &tid) in order.iter().enumerate() {
+                let key = primary_artist_key(&tracks[tid].artist, tid);
+                if let Some(prev) = last_pos.insert(key, pos) {
+                    let gap = pos - prev;
+                    if gap < min_gap {
+                        min_gap = gap;
+                    }
+                }
+            }
+            assert!(
+                min_gap >= 3,
+                "seed={seed}: same-artist distance dropped to {min_gap}"
+            );
+        }
+    }
+
+    #[test]
+    fn smart_order_avoids_wrap_repeats() {
+        let tracks = build_cdr_fixture();
+        let mut rng = 42u64;
+        let first = build_smart_radio_order(&tracks, &mut rng, &[], &[]);
+        let (tail_artists, tail_tracks) = extract_tail_history(&tracks, &first);
+        let second = build_smart_radio_order(&tracks, &mut rng, &tail_artists, &tail_tracks);
+        assert_eq!(second.len(), tracks.len());
+
+        for &tid in &second[..4] {
+            assert!(!tail_tracks.contains(&tid));
+            let key = primary_artist_key(&tracks[tid].artist, tid);
+            assert!(!tail_artists.contains(&key));
+        }
+    }
+
+    #[test]
+    fn smart_order_edge_cases() {
+        let mut rng = 7u64;
+        assert!(build_smart_radio_order(&[], &mut rng, &[], &[]).is_empty());
+
+        let one = vec![mk_track("A", "1")];
+        assert_eq!(build_smart_radio_order(&one, &mut rng, &[], &[]), vec![0]);
+
+        let two = vec![mk_track("A", "1"), mk_track("B", "2")];
+        let mut o2 = build_smart_radio_order(&two, &mut rng, &[], &[]);
+        o2.sort_unstable();
+        assert_eq!(o2, vec![0, 1]);
+
+        let single_artist: Vec<TrackInfo> =
+            (0..5).map(|i| mk_track("Linkin Park", &format!("S{i}"))).collect();
+        let mut os = build_smart_radio_order(&single_artist, &mut rng, &[], &[]);
+        os.sort_unstable();
+        assert_eq!(os, vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn spatial_control_heartbeat_increments() {
+        let ctrl = SpatialControl::new();
+        assert_eq!(ctrl.load_heartbeat(), 0);
+        ctrl.bump_heartbeat();
+        ctrl.bump_heartbeat();
+        assert_eq!(ctrl.load_heartbeat(), 2);
+    }
+
+    #[test]
+    fn smart_order_prioritizes_hits_front_row() {
+        let mut tracks = Vec::new();
+        for i in 0..8 {
+            tracks.push(mk_hit_track(&format!("HitArtist {i}"), &format!("Hit {i}")));
+        }
+        for i in 0..8 {
+            tracks.push(mk_track(&format!("DeepArtist {i}"), &format!("Deep {i}")));
+        }
+        let mut rng = 12345u64;
+        let order = build_smart_radio_order(&tracks, &mut rng, &[], &[]);
+        assert_eq!(order.len(), tracks.len());
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..tracks.len()).collect::<Vec<_>>());
+
+        // First two slots are always from `hits/` ("Primeira Fileira"), followed by 1 deep cut (2:1)
+        assert!(tracks[order[0]].is_hit);
+        assert!(tracks[order[1]].is_hit);
+        assert!(!tracks[order[2]].is_hit);
+        assert!(tracks[order[3]].is_hit);
+        assert!(tracks[order[4]].is_hit);
+        assert!(!tracks[order[5]].is_hit);
+    }
+
+    #[test]
+    fn club_reverb_produces_finite_decay() {
+        let mut rev = ClubReverb::new(44_100);
+        let (wl, wr) = rev.process(0.8, -0.8);
+        assert!(wl.is_finite() && wr.is_finite());
+        for _ in 0..3000 {
+            let (dl, dr) = rev.process(0.0, 0.0);
+            assert!(dl.is_finite() && dr.is_finite());
+        }
+    }
+
+    #[test]
+    fn smooth_gain_envelope_attacks_faster_than_release() {
+        let sr = 44_100;
+        let down = smooth_gain_step(1.0, 0.3, sr);
+        let up = smooth_gain_step(0.3, 1.0, sr);
+        let down_delta = (1.0 - down).abs();
+        let up_delta = (up - 0.3).abs();
+        assert!(down_delta > up_delta * 3.0);
+        assert!(down.is_finite() && up.is_finite());
+        assert!((0.0..=1.25).contains(&down));
+        assert!((0.0..=1.25).contains(&up));
+    }
+}

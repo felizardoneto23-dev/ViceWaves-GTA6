@@ -1,0 +1,1985 @@
+//! Byte-verified, clean-room GTA VI `1.0.2.1` native radio metadata & world-receiver bridge.
+//!
+//! Hooks two read-only query functions inside `game_scarlett_master.exe` (`COFF 0x6AF783D4`):
+//!   - `0x04C0BBD0` (`AUDIO::_FIND_ENTITY_RADIO_SONG_TEXT` impl)
+//!   - `0x04C0BD00` (`AUDIO::_FIND_ENTITY_RADIO_ARTIST_TEXT` impl)
+//!
+//! When the game's native radio wheel or world speaker UI queries the song/artist label of an
+//! entity (vehicle, safehouse stereo `CObject`, or portable speaker) tuned to a ViceWaves slot:
+//!   1. Records the entity's 16-byte `scrGuid` + tuned `station_hash` so Luau automatically
+//!      discovers safehouse stereos and portable speakers in 3D without guessing prop hashes.
+//!   2. Returns our two dedicated JOAAT32 label hashes (`VW_SONG_LABEL_HASH`, `VW_ARTIST_LABEL_HASH`)
+//!      whose UTF-8 strings Luau updates live via `VISE::_SET_TEXT_LABEL`, showing real Song Title
+//!      and Artist directly underneath the station name on GTA VI's native radio wheel!
+//!
+//! Safety: Every single prologue byte (17 bytes each) plus `0x04C08790` (`GetEntityRadioStation`)
+//! is verified before writing a single instruction. On any mismatch or non-1.0.2.1 build, the
+//! hooks remain cleanly disabled and all original bytes are restored on plugin shutdown.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+pub const VW_SONG_LABEL_HASH: u32 = 0x5657_5331; // "VWS1" fallback
+pub const VW_ARTIST_LABEL_HASH: u32 = 0x5657_4131; // "VWA1" fallback
+
+const EXPECTED_COFF_TIMESTAMP: u32 = 0x6AF7_83D4;
+const RVA_G_RADIO_AUDIO_ENTITY: usize = 0x0AB5_CDF8;
+const RVA_GET_ENTITY_RADIO_STATION: usize = 0x04C0_8790;
+const RVA_GET_ENTITY_RADIO_GENRE: usize = 0x04C0_88C0;
+const RVA_FIND_SONG_TEXT: usize = 0x04C0_BBD0;
+const RVA_FIND_ARTIST_TEXT: usize = 0x04C0_BD00;
+const RVA_GET_RADIO_VOLUME_DB: usize = 0x0245_8A30;
+const RVA_SET_VOICE_VOLUME_DB: usize = 0x04E6_3040;
+const RVA_GET_STATION_GENRE_INFO: usize = 0x0245_C030;
+const RVA_IS_STATION_PLAYING_MUSIC: usize = 0x0245_C590;
+const RVA_EMITTER_EFFECTIVE_VOL: usize = 0x0245_C0A0;
+const RVA_EMITTER_UPDATE_AUDIO: usize = 0x0526_82C0;
+const RVA_FIND_LOUDEST_STATION: usize = 0x0246_2950;
+const RVA_GET_STATION_BY_HASH: usize = 0x009C_9040;
+const RVA_IS_MUSIC_CORE_IMPL: usize = 0x00C0_4890;
+const RVA_IS_MUSIC_CORE_JMP: usize = 0x00C0_4880;
+const RVA_GET_CURRENT_MUSIC_TRACK: usize = 0x0510_3030;
+const RVA_GET_TRACK_JMP: usize = 0x0510_3000;
+const RVA_GET_ENTITY_STATION_PTR: usize = 0x009C_9000;
+const RVA_IS_STATION_DANCEABLE_IMPL: usize = 0x00C0_4800;
+const RVA_IS_TRACK_DANCE_WIN: usize = 0x008D_C300;
+const RVA_IS_DANCEABLE_CALL: usize = 0x00C0_47A1;
+const RVA_COND_ENT_STATION_CALL: usize = 0x0371_7C18;
+const RVA_COND_DANCEABLE_TRACK: usize = 0x0433_1A10;
+const RVA_COND_TRACK_TIME: usize = 0x0430_CD70;
+const RVA_DANCE_FIND_STATION_CALL: usize = 0x02FD_9879;
+const RVA_GET_CLOSEST_STATION: usize = 0x0510_3010;
+const RVA_QUERY_CLOSEST_ST_CALL: usize = 0x0433_1568;
+const RVA_PED_DANCE_REASON: usize = 0x008D_C170;
+const RVA_COND_BEAT_TRACK: usize = 0x043E_2CE0;
+
+const EXPECTED_IS_MUSIC_CORE_JMP: [u8; 5] = [0xE9, 0x0B, 0x00, 0x00, 0x00];
+const EXPECTED_DANCE_FIND_STATION_CALL: [u8; 5] = [0xE8, 0xD2, 0x90, 0x48, 0xFF];
+const EXPECTED_GET_TRACK_JMP: [u8; 5] = [0xE9, 0x2B, 0x00, 0x00, 0x00];
+const EXPECTED_IS_DANCEABLE_CALL: [u8; 5] = [0xE8, 0x5A, 0x00, 0x00, 0x00];
+const EXPECTED_COND_ENT_STATION_CALL: [u8; 5] = [0xE8, 0xE3, 0x13, 0x2B, 0xFD];
+const EXPECTED_QUERY_CLOSEST_ST_CALL: [u8; 5] = [0xE8, 0xA3, 0x1A, 0xDD, 0x00];
+const EXPECTED_PED_DANCE_REASON_PROLOGUE: [u8; 15] = [
+    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00,
+];
+const EXPECTED_COND_BEAT_TRACK_PROLOGUE: [u8; 15] = [
+    0x56, 0x57, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x48, 0x89, 0xD0, 0x8B, 0x51, 0x10,
+];
+const EXPECTED_COND_DANCEABLE_TRACK_PROLOGUE: [u8; 16] = [
+    0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00, 0x48, 0x89, 0xD3, 0x48, 0x89, 0xD1,
+];
+const EXPECTED_COND_TRACK_TIME_PROLOGUE: [u8; 16] = [
+    0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00, 0x48, 0x89, 0xCE, 0x48, 0x89, 0xD3,
+];
+
+/// Exact 15-byte prologue of `0x052682C0` (`audRadioEmitter::Update`, zero RIP-relative ops).
+const EXPECTED_EMITTER_UPDATE_PROLOGUE: [u8; 15] = [
+    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x31, 0xC0, 0x48, 0x89, 0xCE, 0x89, 0x44, 0x24, 0x24,
+];
+
+/// Exact 15-byte prologue of `0x0245C0A0` (`audRadioEmitter::GetEffectiveLinearVolume`, zero RIP-relative ops).
+const EXPECTED_EMITTER_VOL_PROLOGUE: [u8; 15] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40,
+];
+
+/// All 6 `SetVoiceVolumeDb` (`0x04E63040`) sites reached inside `0x052682C0` (`audRadioEmitter::Update`)
+/// across primary (`0x0042B9D0` + `vtable[0xA8]`) and secondary (`0x0042B830` + `vtable[0xB0]`) streams.
+/// Muted PER-EMITTER only when that emitter's tuned station matches one of ViceWaves' wheel slots!
+const EMITTER_VOICE_SITES: [(usize, [u8; 5], bool); 6] = [
+    (0x0042_BB09, [0xE8, 0x32, 0x75, 0xA3, 0x04], false),
+    (0x0517_2E93, [0xE8, 0xA8, 0x01, 0xCF, 0xFF], false),
+    (0x0526_A1BC, [0xE8, 0x7F, 0x8E, 0xBF, 0xFF], false),
+    (0x0245_CC6B, [0xE8, 0xD0, 0x63, 0xA0, 0x02], false),
+    (0x0042_B95E, [0xE8, 0xDD, 0x76, 0xA3, 0x04], false),
+    (0x01F7_3A82, [0xE9, 0xB9, 0xF5, 0xEE, 0x02], true),
+];
+
+const DANCE_GET_STATION_SITES: [(usize, [u8; 5], bool); 1] = [
+    (0x00C0_4C5F, [0xE8, 0xDC, 0x43, 0xDC, 0xFF], false),
+];
+
+const FIND_EMITTER_PROLOGUES: [(usize, [u8; 19]); 3] = [
+    (0x0245_F290, [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xE8, 0x00, 0x00, 0x00]),
+    (0x0031_7BE0, [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x08, 0x01, 0x00, 0x00]),
+    (0x0021_9D90, [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00]),
+];
+
+const NUM_RADIO_VOICE_SITES: usize = 9;
+
+/// Genuine frontend / car radio `SetVoiceVolumeDb` (`0x04E63040`) call/jmp sites verified in
+/// GTA VI `1.0.2.1` (`COFF 0x6AF783D4`) when `MUTE_STOCK_RADIO == true` (in-car / headphones):
+///   0:     `0x02455657`               — `audRadioAudioEntity` frontend loop
+///   1..3:  `0x024582AE` (jmp), `0x02458456`, `0x0245863F` — frontend radio voice updates
+///   4..5:  `0x0042C4DD`, `0x0042C5CE` — secondary/frontend radio voices
+///   6..7:  `0x009C8EAE`, `0x009C8FE8` — frontend/ambient radio voice updates
+///   8:     `0x00BEE2A6`               — active `[radio_mgr+0x958]` car/player radio stream
+const RADIO_VOICE_SITES: [(usize, [u8; 5], bool); NUM_RADIO_VOICE_SITES] = [
+    (0x0245_5657, [0xE8, 0xE4, 0xD9, 0xA0, 0x02], false),
+    (0x0245_82AE, [0xE9, 0x8D, 0xAD, 0xA0, 0x02], true),
+    (0x0245_8456, [0xE8, 0xE5, 0xAB, 0xA0, 0x02], false),
+    (0x0245_863F, [0xE8, 0xFC, 0xA9, 0xA0, 0x02], false),
+    (0x0042_C4DD, [0xE8, 0x5E, 0x6B, 0xA3, 0x04], false),
+    (0x0042_C5CE, [0xE8, 0x6D, 0x6A, 0xA3, 0x04], false),
+    (0x009C_8EAE, [0xE8, 0x8D, 0xA1, 0x49, 0x04], false),
+    (0x009C_8FE8, [0xE8, 0x53, 0xA0, 0x49, 0x04], false),
+    (0x00BE_E2A6, [0xE8, 0x95, 0x4D, 0x27, 0x04], false),
+];
+
+/// All 3 `call 0x0245C030` (`audRadioStation::GetGenreInfo`) sites + 2 `0x0245C590` (`IsStationPlayingMusic`)
+/// sites so Talk-Radio-backed slots (`radio_wktt`, `radio_vcrr`) also enable native Dance prompts!
+const GENRE_INFO_CALL_SITES: [(usize, [u8; 5], bool); 3] = [
+    (0x0245_C078, [0xE8, 0xB3, 0xFF, 0xFF, 0xFF], false),
+    (0x0486_4964, [0xE8, 0xC7, 0x76, 0xBF, 0xFD], false),
+    (0x04AF_13B1, [0xE8, 0x7A, 0xAC, 0x96, 0xFD], false),
+];
+
+const IS_MUSIC_CALL_SITES: [(usize, [u8; 5], bool); 2] = [
+    (0x04AF_136C, [0xE8, 0x1F, 0xB2, 0x96, 0xFD], false),
+    (0x02FD_984E, [0xE9, 0x3D, 0x2D, 0x48, 0xFF], true),
+];
+
+/// Exact first 17 bytes of both `0x04C0BBD0` and `0x04C0BD00` (zero RIP-relative instructions):
+///   push rsi; sub rsp, 0x50; mov rax, [rcx]; mov rcx, [rcx+8]; mov [rsp+0x28], rax
+const EXPECTED_QUERY_PROLOGUE: [u8; 17] = [
+    0x56, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0x49, 0x08, 0x48, 0x89, 0x44, 0x24,
+    0x28,
+];
+
+/// Exact first 14 bytes of `0x02458A30` (`float audRadioAudioEntity::GetFrontendRadioVolumeDb(void*)`):
+///   sub rsp, 0x28; cmp qword ptr [rcx+0x958], 0; jz +0x7A (returns -100.0f dB)
+const EXPECTED_RADIO_VOL_PROLOGUE: [u8; 14] = [
+    0x48, 0x83, 0xEC, 0x28, 0x48, 0x83, 0xB9, 0x58, 0x09, 0x00, 0x00, 0x00, 0x74, 0x7A,
+];
+
+/// Exact first 9 bytes of `0x04C08790` (`void GetEntityRadioStation(u32* outHash, const ScrGuid* ent)`).
+const EXPECTED_GET_STATION_PROLOGUE: [u8; 9] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x58, 0x48, 0x89, 0xCE];
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct ScrGuid {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct ObservedReceiver {
+    pub lo: u64,
+    pub hi: u64,
+    pub station_hash: u32,
+    pub seq: u64,
+}
+
+/// Default 4 safe ViceWaves wheel slot hashes (WKTT, V-Rock, Vice City FM, VCRR).
+static WHEEL_HASHES: [AtomicU32; 4] = [
+    AtomicU32::new(0x8AA1_5692),
+    AtomicU32::new(0xC93A_6878),
+    AtomicU32::new(0xF7AA_5DA0),
+    AtomicU32::new(0xA7E5_57A1),
+];
+
+static METADATA_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ACTIVE_WHEEL_HASH: AtomicU32 = AtomicU32::new(0);
+static DYNAMIC_SONG_HASH: AtomicU32 = AtomicU32::new(0);
+static DYNAMIC_ARTIST_HASH: AtomicU32 = AtomicU32::new(0);
+static MUTE_STOCK_RADIO: AtomicBool = AtomicBool::new(false);
+static MUTE_WORLD_EMITTERS: AtomicBool = AtomicBool::new(false);
+
+static OBS_LO: AtomicU64 = AtomicU64::new(0);
+static OBS_HI: AtomicU64 = AtomicU64::new(0);
+static OBS_STATION_HASH: AtomicU32 = AtomicU32::new(0);
+static OBS_SEQ: AtomicU64 = AtomicU64::new(0);
+
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+static IMAGE_BASE: AtomicU64 = AtomicU64::new(0);
+static TRAMP_PAGE: AtomicU64 = AtomicU64::new(0);
+static GET_STATION_FN: AtomicU64 = AtomicU64::new(0);
+static GET_GENRE_INFO_FN: AtomicU64 = AtomicU64::new(0);
+static IS_PLAYING_MUSIC_FN: AtomicU64 = AtomicU64::new(0);
+static CACHED_MUSIC_GENRE_INFO: AtomicU64 = AtomicU64::new(0);
+static ORIG_SONG_TRAMP: AtomicU64 = AtomicU64::new(0);
+static ORIG_ARTIST_TRAMP: AtomicU64 = AtomicU64::new(0);
+static ORIG_GENRE_TRAMP: AtomicU64 = AtomicU64::new(0);
+static ORIG_VOL_TRAMP: AtomicU64 = AtomicU64::new(0);
+static ORIG_EMITTER_UPDATE_TRAMP: AtomicU64 = AtomicU64::new(0);
+static ORIG_EMITTER_VOL_TRAMP: AtomicU64 = AtomicU64::new(0);
+static SET_VOICE_VOL_FN: AtomicU64 = AtomicU64::new(0);
+static FIND_LOUDEST_STATION_FN: AtomicU64 = AtomicU64::new(0);
+static GET_STATION_BY_HASH_FN: AtomicU64 = AtomicU64::new(0);
+static IS_MUSIC_CORE_IMPL_FN: AtomicU64 = AtomicU64::new(0);
+static GET_CURRENT_MUSIC_TRACK_FN: AtomicU64 = AtomicU64::new(0);
+static GET_ENTITY_STATION_PTR_FN: AtomicU64 = AtomicU64::new(0);
+static IS_STATION_DANCEABLE_FN: AtomicU64 = AtomicU64::new(0);
+static IS_TRACK_DANCE_WIN_FN: AtomicU64 = AtomicU64::new(0);
+static GET_CLOSEST_STATION_FN: AtomicU64 = AtomicU64::new(0);
+static CACHED_DANCE_STATION_PTR: AtomicU64 = AtomicU64::new(0);
+static CACHED_ANY_MUSIC_STATION_PTR: AtomicU64 = AtomicU64::new(0);
+static SONG_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+static ARTIST_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+static GENRE_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+static VOL_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+static EMITTER_UPDATE_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+static EMITTER_VOL_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+static EMITTER_VOICE_SITE_ADDRS: [AtomicU64; 6] = [
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+];
+static DANCE_FIND_ST_SITE_ADDR: AtomicU64 = AtomicU64::new(0);
+static DANCE_GET_ST_SITE_ADDRS: [AtomicU64; 1] = [AtomicU64::new(0)];
+static IS_MUSIC_CORE_JMP_ADDR: AtomicU64 = AtomicU64::new(0);
+static GET_TRACK_JMP_ADDR: AtomicU64 = AtomicU64::new(0);
+static IS_DANCEABLE_CALL_ADDR: AtomicU64 = AtomicU64::new(0);
+static COND_ENT_STATION_CALL_ADDR: AtomicU64 = AtomicU64::new(0);
+static QUERY_CLOSEST_ST_CALL_ADDR: AtomicU64 = AtomicU64::new(0);
+static ORIG_PED_DANCE_REASON_TRAMP: AtomicU64 = AtomicU64::new(0);
+static PED_DANCE_REASON_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+static ORIG_COND_BEAT_TRAMP: AtomicU64 = AtomicU64::new(0);
+static COND_BEAT_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+static ORIG_COND_DANCEABLE_TRAMP: AtomicU64 = AtomicU64::new(0);
+static COND_DANCEABLE_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+static ORIG_COND_TRACK_TIME_TRAMP: AtomicU64 = AtomicU64::new(0);
+static COND_TRACK_TIME_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+static ORIG_FIND_EM_TRAMPS: [AtomicU64; 3] = [
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+];
+static FIND_EM_TARGET_ADDRS: [AtomicU64; 3] = [
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+];
+static VOICE_SITE_ADDRS: [AtomicU64; NUM_RADIO_VOICE_SITES] = [
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+];
+static GENRE_SITE_ADDRS: [AtomicU64; 3] = [
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+];
+static MUSIC_SITE_ADDRS: [AtomicU64; 2] = [
+    AtomicU64::new(0), AtomicU64::new(0),
+];
+
+pub fn set_wheel_hashes(hashes: &[u32]) {
+    for (i, slot) in WHEEL_HASHES.iter().enumerate() {
+        let h = hashes.get(i).copied().unwrap_or(0);
+        slot.store(h, Ordering::Relaxed);
+    }
+}
+
+pub fn set_metadata_state(active: bool, station_hash: u32) {
+    ACTIVE_WHEEL_HASH.store(station_hash, Ordering::Relaxed);
+    METADATA_ACTIVE.store(active, Ordering::Release);
+}
+
+pub fn set_dynamic_label_hashes(song_hash: u32, artist_hash: u32) {
+    DYNAMIC_SONG_HASH.store(song_hash, Ordering::Release);
+    DYNAMIC_ARTIST_HASH.store(artist_hash, Ordering::Release);
+}
+
+pub fn set_mute_stock_radio(mute: bool) {
+    MUTE_STOCK_RADIO.store(mute, Ordering::Release);
+}
+
+pub fn set_mute_world_emitters(mute: bool) {
+    MUTE_WORLD_EMITTERS.store(mute, Ordering::Release);
+}
+
+pub fn is_mute_stock_radio() -> bool {
+    MUTE_STOCK_RADIO.load(Ordering::Acquire)
+}
+
+pub fn latest_observed_receiver() -> ObservedReceiver {
+    let seq1 = OBS_SEQ.load(Ordering::Acquire);
+    if seq1 == 0 {
+        return ObservedReceiver::default();
+    }
+    let lo = OBS_LO.load(Ordering::Relaxed);
+    let hi = OBS_HI.load(Ordering::Relaxed);
+    let station_hash = OBS_STATION_HASH.load(Ordering::Relaxed);
+    let seq2 = OBS_SEQ.load(Ordering::Acquire);
+    if seq1 != seq2 {
+        return ObservedReceiver::default();
+    }
+    ObservedReceiver {
+        lo,
+        hi,
+        station_hash,
+        seq: seq1,
+    }
+}
+
+fn is_our_station_hash(h: u32) -> bool {
+    if h == 0 {
+        return false;
+    }
+    for slot in &WHEEL_HASHES {
+        if slot.load(Ordering::Relaxed) == h {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod win64 {
+    use super::*;
+    use std::ffi::c_void;
+
+    const MEM_COMMIT: u32 = 0x1000;
+    const MEM_RESERVE: u32 = 0x2000;
+    const MEM_RELEASE: u32 = 0x8000;
+    const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+
+    type GetStationFn = unsafe extern "C" fn(*mut u32, *const ScrGuid);
+    type QueryLabelFn = unsafe extern "C" fn(*const ScrGuid) -> u32;
+    type GetRadioVolDbFn = unsafe extern "C" fn(*const u8) -> f32;
+    type SetVoiceVolDbFn = unsafe extern "C" fn(*mut u8, f32);
+    type GetStationGenreInfoFn = unsafe extern "C" fn(*const u8) -> *const u8;
+    type IsStationPlayingMusicFn = unsafe extern "C" fn(*const u8, u32) -> u8;
+    type EmitterEffectiveVolFn = unsafe extern "C" fn(*const u8) -> f32;
+    type EmitterUpdateAudioFn = unsafe extern "C" fn(*mut u8);
+    type FindLoudestStationFn = unsafe extern "C" fn(*const u8, *mut u8) -> *const u8;
+    type GetStationByHashFn = unsafe extern "C" fn(*const u8, u32) -> *const u8;
+    type IsMusicCoreFn = unsafe extern "C" fn(*const u8) -> u8;
+    type GetCurrentMusicTrackFn = unsafe extern "C" fn(*const u8) -> *const u8;
+    type GetEntityStationPtrFn = unsafe extern "C" fn(*const u8) -> *const u8;
+    type IsStationDanceableFn = unsafe extern "C" fn(*const u8) -> u8;
+    type IsTrackDanceWinFn = unsafe extern "C" fn(*const u8) -> u8;
+    type GetClosestStationFn = unsafe extern "C" fn(*const u8, *mut u8) -> *const u8;
+    type PedDanceReasonFn = unsafe extern "C" fn(*const u8, u8) -> u32;
+    type CondEvalFn = unsafe extern "C" fn(*const u8, *const u8) -> u8;
+    type FindEmitterFn = unsafe extern "C" fn(*const u8, *mut u8, *mut u8);
+    #[allow(dead_code)]
+    type _HookVoiceFn = unsafe extern "C" fn(*mut u8, f32, u32);
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn VirtualAlloc(
+            lp_address: *mut c_void,
+            dw_size: usize,
+            fl_allocation_type: u32,
+            fl_protect: u32,
+        ) -> *mut c_void;
+        fn VirtualFree(lp_address: *mut c_void, dw_size: usize, dw_free_type: u32) -> i32;
+        fn VirtualProtect(
+            lp_address: *mut c_void,
+            dw_size: usize,
+            fl_new_protect: u32,
+            lpfl_old_protect: *mut u32,
+        ) -> i32;
+        fn FlushInstructionCache(
+            h_process: *mut c_void,
+            lp_base_address: *const c_void,
+            dw_size: usize,
+        ) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+    }
+
+    fn query_entity_station(entity: *const ScrGuid) -> u32 {
+        if entity.is_null() {
+            return 0;
+        }
+        let fn_addr = GET_STATION_FN.load(Ordering::Acquire);
+        if fn_addr == 0 {
+            return 0;
+        }
+        let mut out_hash: u32 = 0;
+        unsafe {
+            let f: GetStationFn = std::mem::transmute(fn_addr as usize);
+            f(&mut out_hash as *mut u32, entity);
+        }
+        out_hash
+    }
+
+    fn record_observed(entity: *const ScrGuid, station_hash: u32) {
+        if entity.is_null() || station_hash == 0 {
+            return;
+        }
+        let guid = unsafe { *entity };
+        if guid.lo == 0 && guid.hi == 0 {
+            return;
+        }
+        let prev_lo = OBS_LO.load(Ordering::Relaxed);
+        let prev_hi = OBS_HI.load(Ordering::Relaxed);
+        let prev_h = OBS_STATION_HASH.load(Ordering::Relaxed);
+        if prev_lo != guid.lo || prev_hi != guid.hi || prev_h != station_hash {
+            OBS_LO.store(guid.lo, Ordering::Relaxed);
+            OBS_HI.store(guid.hi, Ordering::Relaxed);
+            OBS_STATION_HASH.store(station_hash, Ordering::Relaxed);
+            OBS_SEQ.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    unsafe extern "C" fn hook_find_song(entity: *const ScrGuid) -> u32 {
+        let st_hash = query_entity_station(entity);
+        if is_our_station_hash(st_hash) {
+            record_observed(entity, st_hash);
+            let dyn_h = DYNAMIC_SONG_HASH.load(Ordering::Acquire);
+            if dyn_h != 0 {
+                let active_h = ACTIVE_WHEEL_HASH.load(Ordering::Relaxed);
+                if active_h == 0 || active_h == st_hash {
+                    return dyn_h;
+                }
+            }
+            if METADATA_ACTIVE.load(Ordering::Acquire) {
+                let active_h = ACTIVE_WHEEL_HASH.load(Ordering::Relaxed);
+                if active_h == 0 || active_h == st_hash {
+                    return VW_SONG_LABEL_HASH;
+                }
+            }
+            return 0;
+        }
+        let orig = ORIG_SONG_TRAMP.load(Ordering::Acquire);
+        if orig != 0 {
+            let f: QueryLabelFn = std::mem::transmute(orig as usize);
+            return f(entity);
+        }
+        0
+    }
+
+    unsafe extern "C" fn hook_find_artist(entity: *const ScrGuid) -> u32 {
+        let st_hash = query_entity_station(entity);
+        if is_our_station_hash(st_hash) {
+            record_observed(entity, st_hash);
+            let dyn_h = DYNAMIC_ARTIST_HASH.load(Ordering::Acquire);
+            if dyn_h != 0 {
+                let active_h = ACTIVE_WHEEL_HASH.load(Ordering::Relaxed);
+                if active_h == 0 || active_h == st_hash {
+                    return dyn_h;
+                }
+            }
+            if METADATA_ACTIVE.load(Ordering::Acquire) {
+                let active_h = ACTIVE_WHEEL_HASH.load(Ordering::Relaxed);
+                if active_h == 0 || active_h == st_hash {
+                    return VW_ARTIST_LABEL_HASH;
+                }
+            }
+            return 0;
+        }
+        let orig = ORIG_ARTIST_TRAMP.load(Ordering::Acquire);
+        if orig != 0 {
+            let f: QueryLabelFn = std::mem::transmute(orig as usize);
+            return f(entity);
+        }
+        0
+    }
+
+    /// Reads `genre_info*` (`[station + 0x380]`) from `radio_vice_city_fm` (`0xF7AA5DA0`) or
+    /// `radio_v_rock` (`0xC93A6878`) in `g_RadioAudioEntity` so Talk-Radio-backed ViceWaves slots
+    /// (`radio_wktt`, `radio_vcrr`) also enable native Dance prompts everywhere!
+    unsafe fn resolve_danceable_music_genre_info() -> usize {
+        let cached = CACHED_MUSIC_GENRE_INFO.load(Ordering::Acquire) as usize;
+        if cached != 0 {
+            return cached;
+        }
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        if base == 0 {
+            return 0;
+        }
+        let radio_mgr = *((base + RVA_G_RADIO_AUDIO_ENTITY) as *const usize);
+        if radio_mgr == 0 {
+            return 0;
+        }
+        let count = (*((radio_mgr + 0x840) as *const u32)).min(64) as usize;
+        let mut fallback: usize = 0;
+        for i in 0..count {
+            let st = *((radio_mgr + 0x40 + i * 8) as *const usize);
+            if st == 0 {
+                continue;
+            }
+            let name_info = *((st + 0x360) as *const usize);
+            let genre_info = *((st + 0x380) as *const usize);
+            if name_info == 0 || genre_info == 0 {
+                continue;
+            }
+            let name_hash = *((name_info + 8) as *const u32);
+            let genre_hash = *((genre_info + 8) as *const u32);
+            if genre_hash == 0 || genre_hash == 0x5228_6504 {
+                continue;
+            }
+            if name_hash == 0xF7AA_5DA0 || name_hash == 0xC93A_6878 {
+                CACHED_MUSIC_GENRE_INFO.store(genre_info as u64, Ordering::Release);
+                return genre_info;
+            }
+            if fallback == 0 && name_hash != 0x8AA1_5692 && name_hash != 0xA7E5_57A1 {
+                fallback = genre_info;
+            }
+        }
+        if fallback != 0 {
+            CACHED_MUSIC_GENRE_INFO.store(fallback as u64, Ordering::Release);
+        }
+        fallback
+    }
+
+    #[inline]
+    unsafe fn station_ptr_hash(station: *const u8) -> u32 {
+        if station.is_null() {
+            return 0;
+        }
+        let name_info = *((station as usize + 0x360) as *const usize);
+        if name_info == 0 {
+            return 0;
+        }
+        *((name_info + 8) as *const u32)
+    }
+
+    unsafe extern "C" fn hook_find_genre(entity: *const ScrGuid) -> u32 {
+        let st_hash = query_entity_station(entity);
+        if is_our_station_hash(st_hash) {
+            record_observed(entity, st_hash);
+            let g_info = resolve_danceable_music_genre_info();
+            if g_info != 0 {
+                return *((g_info + 8) as *const u32);
+            }
+        }
+        let orig = ORIG_GENRE_TRAMP.load(Ordering::Acquire);
+        if orig != 0 {
+            let f: QueryLabelFn = std::mem::transmute(orig as usize);
+            return f(entity);
+        }
+        0x5228_6504
+    }
+
+    unsafe extern "C" fn hook_station_genre_info(station: *const u8) -> *const u8 {
+        if is_our_station_hash(station_ptr_hash(station)) {
+            let g_info = resolve_danceable_music_genre_info();
+            if g_info != 0 {
+                return g_info as *const u8;
+            }
+        }
+        let orig = GET_GENRE_INFO_FN.load(Ordering::Acquire);
+        if orig != 0 {
+            let f: GetStationGenreInfoFn = std::mem::transmute(orig as usize);
+            return f(station);
+        }
+        std::ptr::null()
+    }
+
+    unsafe extern "C" fn hook_station_is_music(station: *const u8, state: u32) -> u8 {
+        if is_our_station_hash(station_ptr_hash(station)) {
+            return 1;
+        }
+        let orig = IS_PLAYING_MUSIC_FN.load(Ordering::Acquire);
+        if orig != 0 {
+            let f: IsStationPlayingMusicFn = std::mem::transmute(orig as usize);
+            return f(station, state);
+        }
+        0
+    }
+
+    /// Hooks `0x02458A30` (`float audRadioAudioEntity::GetFrontendRadioVolumeDb(void*)`).
+    /// When ViceWaves owns the active radio slot (or plays via F3), returns `-100.0 dB`
+    /// hardware silence so stock GTA VI stations NEVER bleed underneath our custom audio!
+    unsafe extern "C" fn hook_radio_volume_db(radio_mgr: *const u8) -> f32 {
+        if MUTE_STOCK_RADIO.load(Ordering::Acquire) || radio_mgr.is_null() {
+            return -100.0f32;
+        }
+        // Replicate the 10-byte null check from bytes 4..14 (`cmp qword [rcx+0x958], 0; jz -100dB`)
+        let slot_ptr = *(radio_mgr.add(0x958) as *const u64);
+        if slot_ptr == 0 {
+            return -100.0f32;
+        }
+        let orig = ORIG_VOL_TRAMP.load(Ordering::Acquire);
+        if orig != 0 {
+            let f: GetRadioVolDbFn = std::mem::transmute(orig as usize);
+            return f(radio_mgr);
+        }
+        -100.0f32
+    }
+
+    /// Hooks ALL 16 radio & 3D world-emitter `SetVoiceVolumeDb` (`0x04E63040`) call/jmp sites.
+    /// Zero impact on engine, speech, or SFX voices! Uses `-144.0 dB` (24-bit digital zero).
+    unsafe extern "C" fn hook_radio_emitter_voice_vol(voice: *mut u8, vol_db: f32, _site_idx: u32) {
+        let final_db = if MUTE_STOCK_RADIO.load(Ordering::Acquire) {
+            -144.0f32
+        } else {
+            vol_db
+        };
+        let orig = SET_VOICE_VOL_FN.load(Ordering::Acquire);
+        if orig != 0 {
+            let f: SetVoiceVolDbFn = std::mem::transmute(orig as usize);
+            f(voice, final_db);
+        }
+    }
+
+    thread_local! {
+        static IN_MUTED_EMITTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static SAW_OUR_STATION_IN_TRACK_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Hooks `0x052682C0` (`audRadioEmitter::Update(emitter)`) so ONLY emitters tuned
+    /// to a ViceWaves wheel station (`[emitter+0x1C0]`) set `IN_MUTED_EMITTER = true` while their
+    /// primary and secondary voices are updated — keeping ALL original GTA VI stations 100% audible
+    /// AND preserving `[emitter+0x3CC]` loudness + Dance prompt detection!
+    unsafe extern "C" fn hook_emitter_update_audio(emitter: *mut u8) {
+        let orig_addr = ORIG_EMITTER_UPDATE_TRAMP.load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return;
+        }
+        let orig: EmitterUpdateAudioFn = std::mem::transmute(orig_addr as usize);
+        if emitter.is_null() {
+            orig(emitter);
+            return;
+        }
+        let st = *((emitter as usize + 0x1C0) as *const *const u8);
+        let is_ours = is_our_station_hash(station_ptr_hash(st));
+        let mute_all = MUTE_WORLD_EMITTERS.load(Ordering::Acquire);
+        let prev = IN_MUTED_EMITTER.with(|f| f.replace(is_ours || mute_all));
+        orig(emitter);
+        IN_MUTED_EMITTER.with(|f| f.set(prev));
+    }
+
+    unsafe extern "C" fn hook_per_emitter_voice_vol(voice: *mut u8, vol_db: f32) {
+        let final_db = if IN_MUTED_EMITTER.with(|f| f.get()) {
+            -144.0f32
+        } else {
+            vol_db
+        };
+        let orig = SET_VOICE_VOL_FN.load(Ordering::Acquire);
+        if orig != 0 {
+            let f: SetVoiceVolDbFn = std::mem::transmute(orig as usize);
+            f(voice, final_db);
+        }
+    }
+
+    /// Hooks `0x0245C0A0` (`audRadioEmitter::GetEffectiveLinearVolume`).
+    /// Because our per-emitter voice mute (`-144 dB`) zeros `[sound + 0x6A]`, this restores the
+    /// emitter's real unmuted linear audibility (`[emitter + 0x3CC] + [emitter + 0x3D0]`) for
+    /// ViceWaves stations so `[station + 0x634]`, `[station + 0x63C]`, `[station + 0x614]`, and
+    /// native `[R2] DANÇAR` behave identically to an unmuted stock station while keeping stock audio silent.
+    unsafe extern "C" fn hook_emitter_effective_vol(emitter: *const u8) -> f32 {
+        let orig_addr = ORIG_EMITTER_VOL_TRAMP.load(Ordering::Acquire);
+        let orig_val = if orig_addr != 0 {
+            let orig: EmitterEffectiveVolFn = std::mem::transmute(orig_addr as usize);
+            orig(emitter)
+        } else {
+            0.0
+        };
+        if !emitter.is_null() {
+            let st = *((emitter as usize + 0x1C0) as *const *const u8);
+            if is_our_station_hash(station_ptr_hash(st))
+                || MUTE_WORLD_EMITTERS.load(Ordering::Acquire)
+            {
+                let p = *((emitter as usize + 0x3CC) as *const f32);
+                let s = *((emitter as usize + 0x3D0) as *const f32);
+                let mut est = 0.0f32;
+                if p.is_finite() && p > 0.0 {
+                    est += p;
+                }
+                if s.is_finite() && s > 0.0 {
+                    est += s;
+                }
+                if est > orig_val {
+                    return est;
+                }
+            }
+        }
+        orig_val
+    }
+
+    /// Verifies dynamically whether `st` currently has a live danceable music track with valid BPM `(5.0..60.0)`.
+    unsafe fn is_station_danceable_now(st: *const u8) -> bool {
+        if st.is_null() || *(st.add(0x614)) != 1 {
+            return false;
+        }
+        let core_addr = IS_MUSIC_CORE_IMPL_FN.load(Ordering::Acquire);
+        if core_addr != 0 {
+            let is_core: IsMusicCoreFn = std::mem::transmute(core_addr as usize);
+            if is_core(st) == 0 {
+                return false;
+            }
+        }
+        let track_addr = GET_CURRENT_MUSIC_TRACK_FN.load(Ordering::Acquire);
+        if track_addr != 0 {
+            let get_track: GetCurrentMusicTrackFn = std::mem::transmute(track_addr as usize);
+            let trk = get_track(st);
+            if trk.is_null() {
+                return false;
+            }
+            let bpm_sec = *((trk as usize + 0x360) as *const f32);
+            if !bpm_sec.is_finite() || bpm_sec <= 5.0 || bpm_sec >= 60.0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    unsafe fn resolve_live_music_station() -> *const u8 {
+        let cached = CACHED_DANCE_STATION_PTR.load(Ordering::Acquire) as *const u8;
+        if is_station_danceable_now(cached) {
+            return cached;
+        }
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        if base == 0 {
+            return std::ptr::null();
+        }
+        let radio_mgr = *((base + RVA_G_RADIO_AUDIO_ENTITY) as *const usize);
+        if radio_mgr == 0 {
+            return std::ptr::null();
+        }
+        let count = (*((radio_mgr + 0x840) as *const u32)).min(64) as usize;
+        let core_addr = IS_MUSIC_CORE_IMPL_FN.load(Ordering::Acquire);
+        let track_addr = GET_CURRENT_MUSIC_TRACK_FN.load(Ordering::Acquire);
+
+        let mut best_danceable: *const u8 = std::ptr::null();
+        let mut best_with_track: *const u8 = std::ptr::null();
+        let mut best_music_core: *const u8 = std::ptr::null();
+        let mut fallback_genre: *const u8 = std::ptr::null();
+
+        for i in 0..count {
+            let st = *((radio_mgr + 0x40 + i * 8) as *const usize) as *const u8;
+            if st.is_null() || *(st.add(0x614)) != 1 {
+                continue;
+            }
+            let st_hash = station_ptr_hash(st);
+            let is_ours = is_our_station_hash(st_hash);
+
+            if is_station_danceable_now(st) {
+                if !is_ours {
+                    best_danceable = st;
+                    break;
+                }
+                if best_danceable.is_null() {
+                    best_danceable = st;
+                }
+            }
+
+            let is_core_ok = if core_addr != 0 {
+                let is_core: IsMusicCoreFn = std::mem::transmute(core_addr as usize);
+                is_core(st) != 0
+            } else {
+                false
+            };
+
+            if is_core_ok {
+                if track_addr != 0 {
+                    let get_track: GetCurrentMusicTrackFn = std::mem::transmute(track_addr as usize);
+                    if !get_track(st).is_null() {
+                        if !is_ours && best_with_track.is_null() {
+                            best_with_track = st;
+                        } else if best_with_track.is_null() {
+                            best_with_track = st;
+                        }
+                    }
+                }
+                if !is_ours && best_music_core.is_null() {
+                    best_music_core = st;
+                } else if best_music_core.is_null() {
+                    best_music_core = st;
+                }
+            }
+
+            let genre_info = *((st as usize + 0x380) as *const usize);
+            if genre_info != 0 {
+                let genre_hash = *((genre_info + 8) as *const u32);
+                if genre_hash != 0 && genre_hash != 0x5228_6504 {
+                    if !is_ours && fallback_genre.is_null() {
+                        fallback_genre = st;
+                    } else if fallback_genre.is_null() {
+                        fallback_genre = st;
+                    }
+                }
+            }
+        }
+
+        let chosen = if !best_danceable.is_null() {
+            best_danceable
+        } else if !best_with_track.is_null() {
+            best_with_track
+        } else if !best_music_core.is_null() {
+            best_music_core
+        } else {
+            fallback_genre
+        };
+        if !chosen.is_null() {
+            CACHED_DANCE_STATION_PTR.store(chosen as u64, Ordering::Release);
+        }
+        chosen
+    }
+
+    #[inline]
+    unsafe fn hook_find_emitter_common(
+        idx: usize,
+        station: *const u8,
+        out_res: *mut u8,
+        query: *mut u8,
+    ) {
+        let orig_addr = ORIG_FIND_EM_TRAMPS[idx].load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return;
+        }
+        let orig: FindEmitterFn = std::mem::transmute(orig_addr as usize);
+        if !query.is_null() && is_our_station_hash(station_ptr_hash(station)) {
+            let p2d = query.add(0x2d);
+            let p2e = query.add(0x2e);
+            let saved_2d = *p2d;
+            let saved_2e = *p2e;
+            *p2d = 1;
+            *p2e = 1;
+            orig(station, out_res, query);
+            *p2d = saved_2d;
+            *p2e = saved_2e;
+        } else {
+            orig(station, out_res, query);
+        }
+    }
+
+    unsafe extern "C" fn hook_find_emitter_0(
+        station: *const u8,
+        out_res: *mut u8,
+        query: *mut u8,
+    ) {
+        hook_find_emitter_common(0, station, out_res, query);
+    }
+
+    unsafe extern "C" fn hook_find_emitter_1(
+        station: *const u8,
+        out_res: *mut u8,
+        query: *mut u8,
+    ) {
+        hook_find_emitter_common(1, station, out_res, query);
+    }
+
+    unsafe extern "C" fn hook_find_emitter_2(
+        station: *const u8,
+        out_res: *mut u8,
+        query: *mut u8,
+    ) {
+        hook_find_emitter_common(2, station, out_res, query);
+    }
+
+    unsafe extern "C" fn hook_dance_find_station(mgr: *const u8, query: *mut u8) -> *const u8 {
+        let orig_addr = FIND_LOUDEST_STATION_FN.load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return std::ptr::null();
+        }
+        let orig: FindLoudestStationFn = std::mem::transmute(orig_addr as usize);
+        let st = orig(mgr, query);
+        if !st.is_null() && is_our_station_hash(station_ptr_hash(st)) {
+            if *(st.add(0x614)) == 1 {
+                return st;
+            }
+            let live = resolve_live_music_station();
+            if !live.is_null() {
+                return live;
+            }
+        }
+        st
+    }
+
+    unsafe fn is_talk_or_non_music_station(st: *const u8) -> bool {
+        if st.is_null() {
+            return true;
+        }
+        let genre_info = *((st as usize + 0x380) as *const usize);
+        if genre_info == 0 {
+            return true;
+        }
+        let genre_hash = *((genre_info + 8) as *const u32);
+        if genre_hash == 0 || genre_hash == 0x5228_6504 {
+            return true;
+        }
+        (*((genre_info + 1) as *const u32) & 3) == 1
+    }
+
+    unsafe fn resolve_any_music_station() -> *const u8 {
+        let live = resolve_live_music_station();
+        if !live.is_null() {
+            return live;
+        }
+        let cached = CACHED_ANY_MUSIC_STATION_PTR.load(Ordering::Acquire) as *const u8;
+        if !cached.is_null() {
+            return cached;
+        }
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        if base == 0 {
+            return std::ptr::null();
+        }
+        let radio_mgr = *((base + RVA_G_RADIO_AUDIO_ENTITY) as *const usize);
+        if radio_mgr == 0 {
+            return std::ptr::null();
+        }
+        let count = (*((radio_mgr + 0x840) as *const u32)).min(64) as usize;
+        let mut preferred: *const u8 = std::ptr::null();
+        let mut fallback: *const u8 = std::ptr::null();
+        for i in 0..count {
+            let st = *((radio_mgr + 0x40 + i * 8) as *const usize) as *const u8;
+            if is_talk_or_non_music_station(st) {
+                continue;
+            }
+            let h = station_ptr_hash(st);
+            if h == 0xF7AA_5DA0 || h == 0xC93A_6878 || h == 0xA7E5_57A1 {
+                preferred = st;
+                break;
+            }
+            if fallback.is_null() {
+                fallback = st;
+            }
+        }
+        let chosen = if !preferred.is_null() { preferred } else { fallback };
+        if !chosen.is_null() {
+            CACHED_ANY_MUSIC_STATION_PTR.store(chosen as u64, Ordering::Release);
+        }
+        chosen
+    }
+
+    unsafe extern "C" fn hook_dance_get_station(mgr: *const u8, station_hash: u32) -> *const u8 {
+        let orig_addr = GET_STATION_BY_HASH_FN.load(Ordering::Acquire);
+        let orig_st = if orig_addr != 0 {
+            let orig: GetStationByHashFn = std::mem::transmute(orig_addr as usize);
+            orig(mgr, station_hash)
+        } else {
+            std::ptr::null()
+        };
+        if is_our_station_hash(station_hash) {
+            if !orig_st.is_null() && !is_talk_or_non_music_station(orig_st) {
+                return orig_st;
+            }
+            let live = resolve_any_music_station();
+            if !live.is_null() {
+                return live;
+            }
+        }
+        orig_st
+    }
+
+    unsafe fn is_track_danceable(trk: *const u8) -> bool {
+        if trk.is_null() {
+            return false;
+        }
+        if *((trk as usize + 0xCC) as *const u32) == 0 {
+            return false;
+        }
+        let bpm_sec = *((trk as usize + 0x360) as *const f32);
+        if !bpm_sec.is_finite() || bpm_sec <= 5.0 || bpm_sec >= 60.0 {
+            return false;
+        }
+        let win_addr = IS_TRACK_DANCE_WIN_FN.load(Ordering::Acquire);
+        if win_addr != 0 {
+            let is_win: IsTrackDanceWinFn = std::mem::transmute(win_addr as usize);
+            if is_win(trk) == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    unsafe extern "C" fn hook_get_current_music_track(station: *const u8) -> *const u8 {
+        let orig_addr = GET_CURRENT_MUSIC_TRACK_FN.load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return std::ptr::null();
+        }
+        let orig: GetCurrentMusicTrackFn = std::mem::transmute(orig_addr as usize);
+        let trk = orig(station);
+        if !is_our_station_hash(station_ptr_hash(station)) {
+            return trk;
+        }
+        SAW_OUR_STATION_IN_TRACK_QUERY.with(|f| f.set(true));
+        if is_track_danceable(trk) {
+            return trk;
+        }
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        if base != 0 {
+            let radio_mgr = *((base + RVA_G_RADIO_AUDIO_ENTITY) as *const usize);
+            if radio_mgr != 0 {
+                let count = (*((radio_mgr + 0x840) as *const u32)).min(64) as usize;
+                let mut first_non_null: *const u8 = std::ptr::null();
+                for i in 0..count {
+                    let st = *((radio_mgr + 0x40 + i * 8) as *const usize) as *const u8;
+                    if st.is_null() {
+                        continue;
+                    }
+                    let t = orig(st);
+                    if !t.is_null() {
+                        if is_track_danceable(t) {
+                            return t;
+                        }
+                        if first_non_null.is_null() {
+                            first_non_null = t;
+                        }
+                    }
+                }
+                if !first_non_null.is_null() {
+                    return first_non_null;
+                }
+            }
+        }
+        trk
+    }
+
+    unsafe extern "C" fn hook_is_station_danceable(station: *const u8) -> u8 {
+        if is_our_station_hash(station_ptr_hash(station)) {
+            return 1;
+        }
+        let orig_addr = IS_STATION_DANCEABLE_FN.load(Ordering::Acquire);
+        if orig_addr != 0 {
+            let orig: IsStationDanceableFn = std::mem::transmute(orig_addr as usize);
+            return orig(station);
+        }
+        0
+    }
+
+    unsafe extern "C" fn hook_cond_ent_station(ent: *const u8) -> *const u8 {
+        let orig_addr = GET_ENTITY_STATION_PTR_FN.load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return std::ptr::null();
+        }
+        let orig: GetEntityStationPtrFn = std::mem::transmute(orig_addr as usize);
+        let st = orig(ent);
+        if !st.is_null() && is_our_station_hash(station_ptr_hash(st)) && is_talk_or_non_music_station(st) {
+            let live = resolve_any_music_station();
+            if !live.is_null() {
+                return live;
+            }
+        }
+        st
+    }
+
+    unsafe extern "C" fn hook_query_closest_station(mgr: *const u8, query: *mut u8) -> *const u8 {
+        let orig_addr = GET_CLOSEST_STATION_FN.load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return std::ptr::null();
+        }
+        let orig: GetClosestStationFn = std::mem::transmute(orig_addr as usize);
+        let st = orig(mgr, query);
+        if !st.is_null() && is_our_station_hash(station_ptr_hash(st)) && is_talk_or_non_music_station(st) {
+            let live = resolve_any_music_station();
+            if !live.is_null() {
+                return live;
+            }
+        }
+        st
+    }
+
+    unsafe extern "C" fn hook_ped_dance_music_reason(ped: *const u8, skip_genre: u8) -> u32 {
+        let orig_addr = ORIG_PED_DANCE_REASON_TRAMP.load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return 1;
+        }
+        let orig: PedDanceReasonFn = std::mem::transmute(orig_addr as usize);
+        let prev = SAW_OUR_STATION_IN_TRACK_QUERY.with(|f| f.replace(false));
+        let r = orig(ped, skip_genre);
+        let saw = SAW_OUR_STATION_IN_TRACK_QUERY.with(|f| f.replace(prev));
+        if r != 0 && saw {
+            return 0;
+        }
+        r
+    }
+
+    unsafe extern "C" fn hook_cond_beat_track(cond: *const u8, ctx: *const u8) -> u8 {
+        let orig_addr = ORIG_COND_BEAT_TRAMP.load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return 0;
+        }
+        let orig: CondEvalFn = std::mem::transmute(orig_addr as usize);
+        let prev = SAW_OUR_STATION_IN_TRACK_QUERY.with(|f| f.replace(false));
+        let r = orig(cond, ctx);
+        let saw = SAW_OUR_STATION_IN_TRACK_QUERY.with(|f| f.replace(prev));
+        if r == 0 && saw {
+            return 1;
+        }
+        r
+    }
+
+    unsafe extern "C" fn hook_cond_danceable_track(cond: *const u8, ctx: *const u8) -> u8 {
+        let orig_addr = ORIG_COND_DANCEABLE_TRAMP.load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return 0;
+        }
+        let orig: CondEvalFn = std::mem::transmute(orig_addr as usize);
+        let prev = SAW_OUR_STATION_IN_TRACK_QUERY.with(|f| f.replace(false));
+        let r = orig(cond, ctx);
+        let saw = SAW_OUR_STATION_IN_TRACK_QUERY.with(|f| f.replace(prev));
+        if r == 0 && saw {
+            return 1;
+        }
+        r
+    }
+
+    unsafe extern "C" fn hook_cond_track_time(cond: *const u8, ctx: *const u8) -> u8 {
+        let orig_addr = ORIG_COND_TRACK_TIME_TRAMP.load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return 0;
+        }
+        let orig: CondEvalFn = std::mem::transmute(orig_addr as usize);
+        let prev = SAW_OUR_STATION_IN_TRACK_QUERY.with(|f| f.replace(false));
+        let r = orig(cond, ctx);
+        let saw = SAW_OUR_STATION_IN_TRACK_QUERY.with(|f| f.replace(prev));
+        if saw && !cond.is_null() {
+            let inv = *cond.add(0x20);
+            return if inv == 0 { 1 } else { 0 };
+        }
+        r
+    }
+
+    unsafe extern "C" fn hook_is_music_core(station: *const u8) -> u8 {
+        if is_our_station_hash(station_ptr_hash(station)) {
+            return 1;
+        }
+        let cached = CACHED_DANCE_STATION_PTR.load(Ordering::Acquire);
+        if cached != 0 && station as u64 == cached {
+            return 1;
+        }
+        let cached_any = CACHED_ANY_MUSIC_STATION_PTR.load(Ordering::Acquire);
+        if cached_any != 0 && station as u64 == cached_any {
+            return 1;
+        }
+        let orig_addr = IS_MUSIC_CORE_IMPL_FN.load(Ordering::Acquire);
+        if orig_addr != 0 {
+            let orig: IsMusicCoreFn = std::mem::transmute(orig_addr as usize);
+            return orig(station);
+        }
+        0
+    }
+
+    /// Allocates one RWX page within ±1.8 GiB of `near_addr` so 5-byte `E8/E9 rel32` patches
+    /// across `0x0042C4DD..0x0245CC6B` can reach our trampoline stub directly.
+    unsafe fn alloc_near_rwx(near_addr: usize) -> *mut c_void {
+        const STEP: usize = 0x10_0000; // 1 MiB step
+        const MAX_STEPS: usize = 1800; // ±1.8 GiB search window
+        let base_aligned = near_addr & !(0xFFFF);
+        for i in 1..=MAX_STEPS {
+            let delta = i * STEP;
+            if base_aligned > delta + 0x1000_0000 {
+                let p = VirtualAlloc(
+                    (base_aligned - delta) as *mut c_void,
+                    4096,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_EXECUTE_READWRITE,
+                );
+                if !p.is_null() {
+                    return p;
+                }
+            }
+            if let Some(hi) = base_aligned.checked_add(delta) {
+                let p = VirtualAlloc(
+                    hi as *mut c_void,
+                    4096,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_EXECUTE_READWRITE,
+                );
+                if !p.is_null() {
+                    return p;
+                }
+            }
+        }
+        VirtualAlloc(
+            std::ptr::null_mut(),
+            4096,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_EXECUTE_READWRITE,
+        )
+    }
+
+    unsafe fn patch_rel32_branch(call_site: usize, stub_addr: usize, is_jmp: bool) -> bool {
+        let rel = (stub_addr as isize) - ((call_site + 5) as isize);
+        if rel < i32::MIN as isize || rel > i32::MAX as isize {
+            return false;
+        }
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(call_site as *mut c_void, 5, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
+            return false;
+        }
+        let dst = call_site as *mut u8;
+        *dst.add(0) = if is_jmp { 0xE9 } else { 0xE8 };
+        let bytes = (rel as i32).to_le_bytes();
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.add(1), 4);
+        let mut dummy: u32 = 0;
+        let _ = VirtualProtect(call_site as *mut c_void, 5, old_prot, &mut dummy);
+        let _ = FlushInstructionCache(GetCurrentProcess(), call_site as *const c_void, 5);
+        true
+    }
+
+    unsafe fn restore_5_bytes(target_addr: usize, orig: &[u8; 5]) {
+        if target_addr == 0 {
+            return;
+        }
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(target_addr as *mut c_void, 5, PAGE_EXECUTE_READWRITE, &mut old_prot) != 0 {
+            std::ptr::copy_nonoverlapping(orig.as_ptr(), target_addr as *mut u8, 5);
+            let mut dummy: u32 = 0;
+            let _ = VirtualProtect(target_addr as *mut c_void, 5, old_prot, &mut dummy);
+            let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 5);
+        }
+    }
+
+    unsafe fn write_abs_jmp(dst: *mut u8, target: usize) {
+        // FF 25 00 00 00 00 <u64 target> (14 bytes, zero register clobber)
+        *dst.add(0) = 0xFF;
+        *dst.add(1) = 0x25;
+        *dst.add(2) = 0x00;
+        *dst.add(3) = 0x00;
+        *dst.add(4) = 0x00;
+        *dst.add(5) = 0x00;
+        let bytes = (target as u64).to_le_bytes();
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.add(6), 8);
+    }
+
+    unsafe fn patch_17_bytes(target_addr: usize, hook_addr: usize, tramp_slot: *mut u8) -> bool {
+        // 1. Copy 17 original bytes into executable trampoline + jmp back to target + 17
+        std::ptr::copy_nonoverlapping(target_addr as *const u8, tramp_slot, 17);
+        write_abs_jmp(tramp_slot.add(17), target_addr + 17);
+
+        // 2. Patch target prologue with 14-byte abs jmp + 3 NOPs (17 bytes total)
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            17,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) == 0
+        {
+            return false;
+        }
+        write_abs_jmp(target_addr as *mut u8, hook_addr);
+        *(target_addr as *mut u8).add(14) = 0x90;
+        *(target_addr as *mut u8).add(15) = 0x90;
+        *(target_addr as *mut u8).add(16) = 0x90;
+        let mut dummy: u32 = 0;
+        let _ = VirtualProtect(target_addr as *mut c_void, 17, old_prot, &mut dummy);
+        let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 17);
+        true
+    }
+
+    unsafe fn restore_17_bytes(target_addr: usize) {
+        if target_addr == 0 {
+            return;
+        }
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            17,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) != 0
+        {
+            std::ptr::copy_nonoverlapping(
+                EXPECTED_QUERY_PROLOGUE.as_ptr(),
+                target_addr as *mut u8,
+                17,
+            );
+            let mut dummy: u32 = 0;
+            let _ = VirtualProtect(target_addr as *mut c_void, 17, old_prot, &mut dummy);
+            let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 17);
+        }
+    }
+
+    unsafe fn patch_vol_14_bytes(target_addr: usize, hook_addr: usize, tramp_slot: *mut u8) -> bool {
+        // Trampoline executes `sub rsp, 0x28` (4 bytes) then jumps directly to `target_addr + 14`
+        // (our Rust hook already checked `[rcx + 0x958] == 0` before calling the trampoline).
+        *tramp_slot.add(0) = 0x48;
+        *tramp_slot.add(1) = 0x83;
+        *tramp_slot.add(2) = 0xEC;
+        *tramp_slot.add(3) = 0x28;
+        write_abs_jmp(tramp_slot.add(4), target_addr + 14);
+
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            14,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) == 0
+        {
+            return false;
+        }
+        write_abs_jmp(target_addr as *mut u8, hook_addr);
+        let mut dummy: u32 = 0;
+        let _ = VirtualProtect(target_addr as *mut c_void, 14, old_prot, &mut dummy);
+        let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 14);
+        true
+    }
+
+    unsafe fn restore_14_bytes(target_addr: usize, orig: &[u8; 14]) {
+        if target_addr == 0 {
+            return;
+        }
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            14,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) != 0
+        {
+            std::ptr::copy_nonoverlapping(orig.as_ptr(), target_addr as *mut u8, 14);
+            let mut dummy: u32 = 0;
+            let _ = VirtualProtect(target_addr as *mut c_void, 14, old_prot, &mut dummy);
+            let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 14);
+        }
+    }
+
+    unsafe fn patch_16_bytes(target_addr: usize, hook_addr: usize, tramp_slot: *mut u8) -> bool {
+        std::ptr::copy_nonoverlapping(target_addr as *const u8, tramp_slot, 16);
+        write_abs_jmp(tramp_slot.add(16), target_addr + 16);
+
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            16,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) == 0
+        {
+            return false;
+        }
+        write_abs_jmp(target_addr as *mut u8, hook_addr);
+        *(target_addr as *mut u8).add(14) = 0x90;
+        *(target_addr as *mut u8).add(15) = 0x90;
+        let mut dummy: u32 = 0;
+        let _ = VirtualProtect(target_addr as *mut c_void, 16, old_prot, &mut dummy);
+        let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 16);
+        true
+    }
+
+    unsafe fn restore_16_bytes(target_addr: usize, orig: &[u8; 16]) {
+        if target_addr == 0 {
+            return;
+        }
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            16,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) != 0
+        {
+            std::ptr::copy_nonoverlapping(orig.as_ptr(), target_addr as *mut u8, 16);
+            let mut dummy: u32 = 0;
+            let _ = VirtualProtect(target_addr as *mut c_void, 16, old_prot, &mut dummy);
+            let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 16);
+        }
+    }
+
+    unsafe fn patch_15_bytes(target_addr: usize, hook_addr: usize, tramp_slot: *mut u8) -> bool {
+        std::ptr::copy_nonoverlapping(target_addr as *const u8, tramp_slot, 15);
+        write_abs_jmp(tramp_slot.add(15), target_addr + 15);
+
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            15,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) == 0
+        {
+            return false;
+        }
+        write_abs_jmp(target_addr as *mut u8, hook_addr);
+        *(target_addr as *mut u8).add(14) = 0x90;
+        let mut dummy: u32 = 0;
+        let _ = VirtualProtect(target_addr as *mut c_void, 15, old_prot, &mut dummy);
+        let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 15);
+        true
+    }
+
+    unsafe fn restore_15_bytes(target_addr: usize, orig: &[u8; 15]) {
+        if target_addr == 0 {
+            return;
+        }
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            15,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) != 0
+        {
+            std::ptr::copy_nonoverlapping(orig.as_ptr(), target_addr as *mut u8, 15);
+            let mut dummy: u32 = 0;
+            let _ = VirtualProtect(target_addr as *mut c_void, 15, old_prot, &mut dummy);
+            let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 15);
+        }
+    }
+
+    unsafe fn patch_19_bytes(target_addr: usize, hook_addr: usize, tramp_slot: *mut u8) -> bool {
+        std::ptr::copy_nonoverlapping(target_addr as *const u8, tramp_slot, 19);
+        write_abs_jmp(tramp_slot.add(19), target_addr + 19);
+
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            19,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) == 0
+        {
+            return false;
+        }
+        write_abs_jmp(target_addr as *mut u8, hook_addr);
+        for off in 14..19 {
+            *(target_addr as *mut u8).add(off) = 0x90;
+        }
+        let mut dummy: u32 = 0;
+        let _ = VirtualProtect(target_addr as *mut c_void, 19, old_prot, &mut dummy);
+        let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 19);
+        true
+    }
+
+    unsafe fn restore_19_bytes(target_addr: usize, orig: &[u8; 19]) {
+        if target_addr == 0 {
+            return;
+        }
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            19,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) != 0
+        {
+            std::ptr::copy_nonoverlapping(orig.as_ptr(), target_addr as *mut u8, 19);
+            let mut dummy: u32 = 0;
+            let _ = VirtualProtect(target_addr as *mut c_void, 19, old_prot, &mut dummy);
+            let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 19);
+        }
+    }
+
+    pub fn install(base_address: u64, image_size: u64, coff_timestamp: u32) -> Result<String, String> {
+        if INSTALLED.load(Ordering::Acquire) {
+            return Ok("ja ativo".into());
+        }
+        if coff_timestamp != EXPECTED_COFF_TIMESTAMP {
+            return Err(format!(
+                "timestamp 0x{coff_timestamp:08X} != 0x{EXPECTED_COFF_TIMESTAMP:08X}"
+            ));
+        }
+        if base_address == 0 || image_size < 0x0500_0000 {
+            return Err("base_address/image_size invalido".into());
+        }
+
+        let base = base_address as usize;
+        let get_st_addr = base + RVA_GET_ENTITY_RADIO_STATION;
+        let genre_addr = base + RVA_GET_ENTITY_RADIO_GENRE;
+        let song_addr = base + RVA_FIND_SONG_TEXT;
+        let artist_addr = base + RVA_FIND_ARTIST_TEXT;
+        let vol_addr = base + RVA_GET_RADIO_VOLUME_DB;
+        let set_voice_vol_addr = base + RVA_SET_VOICE_VOLUME_DB;
+        let get_genre_info_addr = base + RVA_GET_STATION_GENRE_INFO;
+        let is_music_addr = base + RVA_IS_STATION_PLAYING_MUSIC;
+        let emitter_update_addr = base + RVA_EMITTER_UPDATE_AUDIO;
+        let find_loudest_station_addr = base + RVA_FIND_LOUDEST_STATION;
+        let get_station_by_hash_addr = base + RVA_GET_STATION_BY_HASH;
+        let is_music_core_impl_addr = base + RVA_IS_MUSIC_CORE_IMPL;
+        let get_current_music_track_addr = base + RVA_GET_CURRENT_MUSIC_TRACK;
+        let get_entity_station_ptr_addr = base + RVA_GET_ENTITY_STATION_PTR;
+        let is_station_danceable_impl_addr = base + RVA_IS_STATION_DANCEABLE_IMPL;
+        let is_track_dance_win_addr = base + RVA_IS_TRACK_DANCE_WIN;
+
+        let mut vol_patched = false;
+        let mut emitter_update_patched = false;
+        let mut emitter_voice_patched: usize = 0;
+        let mut genre_patched: usize = 0;
+        let mut voice_patched: usize = 0;
+
+        unsafe {
+            let st_bytes = std::slice::from_raw_parts(get_st_addr as *const u8, 9);
+            if st_bytes != EXPECTED_GET_STATION_PROLOGUE {
+                return Err("assinatura de GetEntityRadioStation divergiu".into());
+            }
+            let song_bytes = std::slice::from_raw_parts(song_addr as *const u8, 17);
+            if song_bytes != EXPECTED_QUERY_PROLOGUE {
+                return Err("assinatura de FindEntityRadioSongText divergiu".into());
+            }
+            let artist_bytes = std::slice::from_raw_parts(artist_addr as *const u8, 17);
+            if artist_bytes != EXPECTED_QUERY_PROLOGUE {
+                return Err("assinatura de FindEntityRadioArtistText divergiu".into());
+            }
+            let genre_ok = std::slice::from_raw_parts(genre_addr as *const u8, 17)
+                == EXPECTED_QUERY_PROLOGUE;
+            let vol_ok = std::slice::from_raw_parts(vol_addr as *const u8, 14)
+                == EXPECTED_RADIO_VOL_PROLOGUE;
+            let emitter_update_ok = std::slice::from_raw_parts(emitter_update_addr as *const u8, 15)
+                == EXPECTED_EMITTER_UPDATE_PROLOGUE;
+
+            // Center near `base + 0x0280_0000` so all sites (0x0042B9D0..0x0526A1BC) are within rel32.
+            let page = alloc_near_rwx(base + 0x0280_0000);
+            if page.is_null() {
+                return Err("VirtualAlloc falhou".into());
+            }
+
+            let tramp_song = page as *mut u8;
+            let tramp_artist = tramp_song.add(64);
+            let tramp_genre = tramp_song.add(128);
+            let tramp_vol = tramp_song.add(192);
+            let stub_station_genre = tramp_song.add(384);
+            let stub_station_music = tramp_song.add(416);
+            let tramp_emitter_update = tramp_song.add(1088);
+            let stub_emitter_voice = tramp_song.add(1152);
+            let stub_dance_find_st = tramp_song.add(1184);
+            let stub_dance_get_st = tramp_song.add(1216);
+            let stub_is_music_core = tramp_song.add(1248);
+            let stub_get_track = tramp_song.add(1536);
+            let stub_is_danceable = tramp_song.add(1568);
+            let stub_cond_ent_station = tramp_song.add(1600);
+            let tramp_cond_danceable_track = tramp_song.add(1664);
+            let tramp_cond_track_time = tramp_song.add(1728);
+            let tramp_emitter_vol = tramp_song.add(1792);
+            let stub_query_closest_st = tramp_song.add(1856);
+            let tramp_ped_dance_reason = tramp_song.add(1920);
+            let tramp_cond_beat_track = tramp_song.add(1984);
+
+            IMAGE_BASE.store(base_address, Ordering::Release);
+            CACHED_MUSIC_GENRE_INFO.store(0, Ordering::Release);
+            CACHED_DANCE_STATION_PTR.store(0, Ordering::Release);
+            CACHED_ANY_MUSIC_STATION_PTR.store(0, Ordering::Release);
+            GET_CLOSEST_STATION_FN.store((base + RVA_GET_CLOSEST_STATION) as u64, Ordering::Release);
+            GET_STATION_FN.store(get_st_addr as u64, Ordering::Release);
+            GET_GENRE_INFO_FN.store(get_genre_info_addr as u64, Ordering::Release);
+            IS_PLAYING_MUSIC_FN.store(is_music_addr as u64, Ordering::Release);
+            SET_VOICE_VOL_FN.store(set_voice_vol_addr as u64, Ordering::Release);
+            FIND_LOUDEST_STATION_FN.store(find_loudest_station_addr as u64, Ordering::Release);
+            GET_STATION_BY_HASH_FN.store(get_station_by_hash_addr as u64, Ordering::Release);
+            IS_MUSIC_CORE_IMPL_FN.store(is_music_core_impl_addr as u64, Ordering::Release);
+            GET_CURRENT_MUSIC_TRACK_FN.store(get_current_music_track_addr as u64, Ordering::Release);
+            GET_ENTITY_STATION_PTR_FN.store(get_entity_station_ptr_addr as u64, Ordering::Release);
+            IS_STATION_DANCEABLE_FN.store(is_station_danceable_impl_addr as u64, Ordering::Release);
+            IS_TRACK_DANCE_WIN_FN.store(is_track_dance_win_addr as u64, Ordering::Release);
+            ORIG_SONG_TRAMP.store(tramp_song as u64, Ordering::Release);
+            ORIG_ARTIST_TRAMP.store(tramp_artist as u64, Ordering::Release);
+            TRAMP_PAGE.store(page as u64, Ordering::Release);
+
+            if !patch_17_bytes(song_addr, hook_find_song as *const () as usize, tramp_song) {
+                let _ = VirtualFree(page, 0, MEM_RELEASE);
+                TRAMP_PAGE.store(0, Ordering::Release);
+                return Err("falha ao aplicar patch em FindEntityRadioSongText".into());
+            }
+            SONG_TARGET_ADDR.store(song_addr as u64, Ordering::Release);
+
+            if !patch_17_bytes(artist_addr, hook_find_artist as *const () as usize, tramp_artist) {
+                restore_17_bytes(song_addr);
+                SONG_TARGET_ADDR.store(0, Ordering::Release);
+                let _ = VirtualFree(page, 0, MEM_RELEASE);
+                TRAMP_PAGE.store(0, Ordering::Release);
+                return Err("falha ao aplicar patch em FindEntityRadioArtistText".into());
+            }
+            ARTIST_TARGET_ADDR.store(artist_addr as u64, Ordering::Release);
+
+            if genre_ok {
+                ORIG_GENRE_TRAMP.store(tramp_genre as u64, Ordering::Release);
+                if patch_17_bytes(genre_addr, hook_find_genre as *const () as usize, tramp_genre) {
+                    GENRE_TARGET_ADDR.store(genre_addr as u64, Ordering::Release);
+                    genre_patched += 1;
+                }
+            }
+
+            write_abs_jmp(
+                stub_station_genre,
+                hook_station_genre_info as *const () as usize,
+            );
+            for (idx, (rva, expected, is_jmp)) in GENRE_INFO_CALL_SITES.iter().enumerate() {
+                let site_addr = base + *rva;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == expected
+                    && patch_rel32_branch(site_addr, stub_station_genre as usize, *is_jmp)
+                {
+                    GENRE_SITE_ADDRS[idx].store(site_addr as u64, Ordering::Release);
+                    genre_patched += 1;
+                }
+            }
+
+            write_abs_jmp(
+                stub_station_music,
+                hook_station_is_music as *const () as usize,
+            );
+            for (idx, (rva, expected, is_jmp)) in IS_MUSIC_CALL_SITES.iter().enumerate() {
+                let site_addr = base + *rva;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == expected
+                    && patch_rel32_branch(site_addr, stub_station_music as usize, *is_jmp)
+                {
+                    MUSIC_SITE_ADDRS[idx].store(site_addr as u64, Ordering::Release);
+                    genre_patched += 1;
+                }
+            }
+
+            if vol_ok {
+                ORIG_VOL_TRAMP.store(tramp_vol as u64, Ordering::Release);
+                if patch_vol_14_bytes(vol_addr, hook_radio_volume_db as *const () as usize, tramp_vol) {
+                    VOL_TARGET_ADDR.store(vol_addr as u64, Ordering::Release);
+                    vol_patched = true;
+                }
+            }
+
+            for (idx, (rva, expected, is_jmp)) in RADIO_VOICE_SITES.iter().enumerate() {
+                // Per-site stub: `mov r8d, idx` (41 B8 imm32) + `jmp [rip+0] <hook>` (14 bytes)
+                let stub = tramp_song.add(512 + idx * 32);
+                *stub.add(0) = 0x41;
+                *stub.add(1) = 0xB8;
+                std::ptr::copy_nonoverlapping((idx as u32).to_le_bytes().as_ptr(), stub.add(2), 4);
+                write_abs_jmp(stub.add(6), hook_radio_emitter_voice_vol as *const () as usize);
+
+                let site_addr = base + *rva;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == expected && patch_rel32_branch(site_addr, stub as usize, *is_jmp) {
+                    VOICE_SITE_ADDRS[idx].store(site_addr as u64, Ordering::Release);
+                    voice_patched += 1;
+                }
+            }
+
+            if emitter_update_ok {
+                ORIG_EMITTER_UPDATE_TRAMP.store(tramp_emitter_update as u64, Ordering::Release);
+                if patch_15_bytes(
+                    emitter_update_addr,
+                    hook_emitter_update_audio as *const () as usize,
+                    tramp_emitter_update,
+                ) {
+                    EMITTER_UPDATE_TARGET_ADDR.store(emitter_update_addr as u64, Ordering::Release);
+                    emitter_update_patched = true;
+                }
+            }
+
+            if emitter_update_patched {
+                write_abs_jmp(
+                    stub_emitter_voice,
+                    hook_per_emitter_voice_vol as *const () as usize,
+                );
+                for (idx, (rva, expected, is_jmp)) in EMITTER_VOICE_SITES.iter().enumerate() {
+                    let site_addr = base + *rva;
+                    let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                    if cur == expected
+                        && patch_rel32_branch(site_addr, stub_emitter_voice as usize, *is_jmp)
+                    {
+                        EMITTER_VOICE_SITE_ADDRS[idx].store(site_addr as u64, Ordering::Release);
+                        emitter_voice_patched += 1;
+                    }
+                }
+            }
+
+            let find_em_hooks: [usize; 3] = [
+                hook_find_emitter_0 as *const () as usize,
+                hook_find_emitter_1 as *const () as usize,
+                hook_find_emitter_2 as *const () as usize,
+            ];
+            for (idx, (rva, expected)) in FIND_EMITTER_PROLOGUES.iter().enumerate() {
+                let target_addr = base + *rva;
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 19);
+                let tramp = tramp_song.add(1280 + idx * 64);
+                if cur == expected {
+                    ORIG_FIND_EM_TRAMPS[idx].store(tramp as u64, Ordering::Release);
+                    if patch_19_bytes(target_addr, find_em_hooks[idx], tramp) {
+                        FIND_EM_TARGET_ADDRS[idx].store(target_addr as u64, Ordering::Release);
+                        genre_patched += 1;
+                    }
+                }
+            }
+
+            write_abs_jmp(
+                stub_dance_find_st,
+                hook_dance_find_station as *const () as usize,
+            );
+            {
+                let site_addr = base + RVA_DANCE_FIND_STATION_CALL;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == EXPECTED_DANCE_FIND_STATION_CALL
+                    && patch_rel32_branch(site_addr, stub_dance_find_st as usize, false)
+                {
+                    DANCE_FIND_ST_SITE_ADDR.store(site_addr as u64, Ordering::Release);
+                    genre_patched += 1;
+                }
+            }
+
+            write_abs_jmp(
+                stub_dance_get_st,
+                hook_dance_get_station as *const () as usize,
+            );
+            for (idx, (rva, expected, is_jmp)) in DANCE_GET_STATION_SITES.iter().enumerate() {
+                let site_addr = base + *rva;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == expected
+                    && patch_rel32_branch(site_addr, stub_dance_get_st as usize, *is_jmp)
+                {
+                    DANCE_GET_ST_SITE_ADDRS[idx].store(site_addr as u64, Ordering::Release);
+                    genre_patched += 1;
+                }
+            }
+
+            write_abs_jmp(
+                stub_is_music_core,
+                hook_is_music_core as *const () as usize,
+            );
+            {
+                let site_addr = base + RVA_IS_MUSIC_CORE_JMP;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == EXPECTED_IS_MUSIC_CORE_JMP
+                    && patch_rel32_branch(site_addr, stub_is_music_core as usize, true)
+                {
+                    IS_MUSIC_CORE_JMP_ADDR.store(site_addr as u64, Ordering::Release);
+                    genre_patched += 1;
+                }
+            }
+
+            write_abs_jmp(
+                stub_get_track,
+                hook_get_current_music_track as *const () as usize,
+            );
+            {
+                let site_addr = base + RVA_GET_TRACK_JMP;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == EXPECTED_GET_TRACK_JMP
+                    && patch_rel32_branch(site_addr, stub_get_track as usize, true)
+                {
+                    GET_TRACK_JMP_ADDR.store(site_addr as u64, Ordering::Release);
+                    genre_patched += 1;
+                }
+            }
+
+            write_abs_jmp(
+                stub_is_danceable,
+                hook_is_station_danceable as *const () as usize,
+            );
+            {
+                let site_addr = base + RVA_IS_DANCEABLE_CALL;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == EXPECTED_IS_DANCEABLE_CALL
+                    && patch_rel32_branch(site_addr, stub_is_danceable as usize, false)
+                {
+                    IS_DANCEABLE_CALL_ADDR.store(site_addr as u64, Ordering::Release);
+                    genre_patched += 1;
+                }
+            }
+
+            write_abs_jmp(
+                stub_cond_ent_station,
+                hook_cond_ent_station as *const () as usize,
+            );
+            {
+                let site_addr = base + RVA_COND_ENT_STATION_CALL;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == EXPECTED_COND_ENT_STATION_CALL
+                    && patch_rel32_branch(site_addr, stub_cond_ent_station as usize, false)
+                {
+                    COND_ENT_STATION_CALL_ADDR.store(site_addr as u64, Ordering::Release);
+                    genre_patched += 1;
+                }
+            }
+
+            {
+                let target_addr = base + RVA_COND_DANCEABLE_TRACK;
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 16);
+                if cur == EXPECTED_COND_DANCEABLE_TRACK_PROLOGUE {
+                    ORIG_COND_DANCEABLE_TRAMP.store(tramp_cond_danceable_track as u64, Ordering::Release);
+                    if patch_16_bytes(
+                        target_addr,
+                        hook_cond_danceable_track as *const () as usize,
+                        tramp_cond_danceable_track,
+                    ) {
+                        COND_DANCEABLE_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        genre_patched += 1;
+                    }
+                }
+            }
+
+            {
+                let target_addr = base + RVA_COND_TRACK_TIME;
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 16);
+                if cur == EXPECTED_COND_TRACK_TIME_PROLOGUE {
+                    ORIG_COND_TRACK_TIME_TRAMP.store(tramp_cond_track_time as u64, Ordering::Release);
+                    if patch_16_bytes(
+                        target_addr,
+                        hook_cond_track_time as *const () as usize,
+                        tramp_cond_track_time,
+                    ) {
+                        COND_TRACK_TIME_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        genre_patched += 1;
+                    }
+                }
+            }
+
+            {
+                let target_addr = base + RVA_EMITTER_EFFECTIVE_VOL;
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 15);
+                if cur == EXPECTED_EMITTER_VOL_PROLOGUE {
+                    ORIG_EMITTER_VOL_TRAMP.store(tramp_emitter_vol as u64, Ordering::Release);
+                    if patch_15_bytes(
+                        target_addr,
+                        hook_emitter_effective_vol as *const () as usize,
+                        tramp_emitter_vol,
+                    ) {
+                        EMITTER_VOL_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        genre_patched += 1;
+                    }
+                }
+            }
+
+            write_abs_jmp(
+                stub_query_closest_st,
+                hook_query_closest_station as *const () as usize,
+            );
+            {
+                let site_addr = base + RVA_QUERY_CLOSEST_ST_CALL;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == EXPECTED_QUERY_CLOSEST_ST_CALL
+                    && patch_rel32_branch(site_addr, stub_query_closest_st as usize, false)
+                {
+                    QUERY_CLOSEST_ST_CALL_ADDR.store(site_addr as u64, Ordering::Release);
+                    genre_patched += 1;
+                }
+            }
+
+            {
+                let target_addr = base + RVA_PED_DANCE_REASON;
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 15);
+                if cur == EXPECTED_PED_DANCE_REASON_PROLOGUE {
+                    ORIG_PED_DANCE_REASON_TRAMP.store(tramp_ped_dance_reason as u64, Ordering::Release);
+                    if patch_15_bytes(
+                        target_addr,
+                        hook_ped_dance_music_reason as *const () as usize,
+                        tramp_ped_dance_reason,
+                    ) {
+                        PED_DANCE_REASON_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        genre_patched += 1;
+                    }
+                }
+            }
+
+            {
+                let target_addr = base + RVA_COND_BEAT_TRACK;
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 15);
+                if cur == EXPECTED_COND_BEAT_TRACK_PROLOGUE {
+                    ORIG_COND_BEAT_TRAMP.store(tramp_cond_beat_track as u64, Ordering::Release);
+                    if patch_15_bytes(
+                        target_addr,
+                        hook_cond_beat_track as *const () as usize,
+                        tramp_cond_beat_track,
+                    ) {
+                        COND_BEAT_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        genre_patched += 1;
+                    }
+                }
+            }
+
+            let _ = FlushInstructionCache(GetCurrentProcess(), page, 4096);
+            INSTALLED.store(true, Ordering::Release);
+        }
+        Ok(format!(
+            "vol_db={}, emitter_mute={}/{}, radio_voices={}/{}, dance_hooks={}/21",
+            vol_patched,
+            if emitter_update_patched { emitter_voice_patched } else { 0 },
+            EMITTER_VOICE_SITES.len(),
+            voice_patched,
+            RADIO_VOICE_SITES.len(),
+            genre_patched
+        ))
+    }
+
+    pub fn uninstall() {
+        if !INSTALLED.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        MUTE_STOCK_RADIO.store(false, Ordering::Release);
+        MUTE_WORLD_EMITTERS.store(false, Ordering::Release);
+        unsafe {
+            restore_17_bytes(SONG_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize);
+            restore_17_bytes(ARTIST_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize);
+            restore_17_bytes(GENRE_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize);
+            restore_14_bytes(
+                VOL_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_RADIO_VOL_PROLOGUE,
+            );
+            for (idx, (_, orig_bytes, _)) in RADIO_VOICE_SITES.iter().enumerate() {
+                restore_5_bytes(
+                    VOICE_SITE_ADDRS[idx].swap(0, Ordering::AcqRel) as usize,
+                    orig_bytes,
+                );
+            }
+            for (idx, (_, orig_bytes, _)) in GENRE_INFO_CALL_SITES.iter().enumerate() {
+                restore_5_bytes(
+                    GENRE_SITE_ADDRS[idx].swap(0, Ordering::AcqRel) as usize,
+                    orig_bytes,
+                );
+            }
+            for (idx, (_, orig_bytes, _)) in IS_MUSIC_CALL_SITES.iter().enumerate() {
+                restore_5_bytes(
+                    MUSIC_SITE_ADDRS[idx].swap(0, Ordering::AcqRel) as usize,
+                    orig_bytes,
+                );
+            }
+            restore_15_bytes(
+                EMITTER_UPDATE_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_EMITTER_UPDATE_PROLOGUE,
+            );
+            for (idx, (_, orig_bytes, _)) in EMITTER_VOICE_SITES.iter().enumerate() {
+                restore_5_bytes(
+                    EMITTER_VOICE_SITE_ADDRS[idx].swap(0, Ordering::AcqRel) as usize,
+                    orig_bytes,
+                );
+            }
+            for (idx, (_, orig_bytes)) in FIND_EMITTER_PROLOGUES.iter().enumerate() {
+                restore_19_bytes(
+                    FIND_EM_TARGET_ADDRS[idx].swap(0, Ordering::AcqRel) as usize,
+                    orig_bytes,
+                );
+            }
+            restore_5_bytes(
+                DANCE_FIND_ST_SITE_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_DANCE_FIND_STATION_CALL,
+            );
+            for (idx, (_, orig_bytes, _)) in DANCE_GET_STATION_SITES.iter().enumerate() {
+                restore_5_bytes(
+                    DANCE_GET_ST_SITE_ADDRS[idx].swap(0, Ordering::AcqRel) as usize,
+                    orig_bytes,
+                );
+            }
+            restore_5_bytes(
+                IS_MUSIC_CORE_JMP_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_IS_MUSIC_CORE_JMP,
+            );
+            restore_5_bytes(
+                GET_TRACK_JMP_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_GET_TRACK_JMP,
+            );
+            restore_5_bytes(
+                IS_DANCEABLE_CALL_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_IS_DANCEABLE_CALL,
+            );
+            restore_5_bytes(
+                COND_ENT_STATION_CALL_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_COND_ENT_STATION_CALL,
+            );
+            restore_16_bytes(
+                COND_DANCEABLE_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_COND_DANCEABLE_TRACK_PROLOGUE,
+            );
+            restore_16_bytes(
+                COND_TRACK_TIME_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_COND_TRACK_TIME_PROLOGUE,
+            );
+            restore_15_bytes(
+                EMITTER_VOL_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_EMITTER_VOL_PROLOGUE,
+            );
+            restore_5_bytes(
+                QUERY_CLOSEST_ST_CALL_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_QUERY_CLOSEST_ST_CALL,
+            );
+            restore_15_bytes(
+                PED_DANCE_REASON_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_PED_DANCE_REASON_PROLOGUE,
+            );
+            restore_15_bytes(
+                COND_BEAT_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_COND_BEAT_TRACK_PROLOGUE,
+            );
+            let page = TRAMP_PAGE.swap(0, Ordering::AcqRel);
+            if page != 0 {
+                let _ = VirtualFree(page as *mut c_void, 0, MEM_RELEASE);
+            }
+        }
+    }
+}
+
+pub fn install(base_address: u64, image_size: u64, coff_timestamp: u32) -> Result<String, String> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        win64::install(base_address, image_size, coff_timestamp)
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = (base_address, image_size, coff_timestamp);
+        Err("apenas Windows x64".into())
+    }
+}
+
+pub fn uninstall() {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        win64::uninstall();
+    }
+}
