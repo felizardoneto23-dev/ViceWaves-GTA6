@@ -692,7 +692,7 @@ local function sync_one_ui_surface()
 
     -- 4. Station Tile cards (up to 12 slots, 256 x 256 each)
     local tiles_tbl = bridge_info.tiles
-    local dim = if type(bridge_info.tile_dim) == "number" then math.floor(bridge_info.tile_dim) else 256
+    local dim = if type(bridge_info.tile_dim) == "number" then math.floor(bridge_info.tile_dim) else 236
     if type(tiles_tbl) ~= "table" then
         return
     end
@@ -2591,7 +2591,7 @@ local function draw_toast(vw: number, vh: number)
 end
 
 local function draw_grid(vw: number, vh: number)
-    local scale = clamp(vh / 1080.0, 0.85, 1.50)
+    local scale = if vh >= 1000 and vh <= 1160 then 1.0 else clamp(vh / 1080.0, 0.85, 1.50)
     local vis = visible_stations()
     local vis_rows = current_visible_rows(#vis)
     local panel_w = math.min(vw - math.floor(64 * scale), math.floor(1024 * scale))
@@ -2599,7 +2599,7 @@ local function draw_grid(vw: number, vh: number)
     local footer_h = math.floor(panel_w * (116.0 / 1024.0))
     local outer_pad = math.floor(22 * scale)
     local grid_top_gap = math.floor(14 * scale)
-    local gap = math.floor(14 * scale)
+    local gap = math.floor(12 * scale)
 
     local inner_w = panel_w - outer_pad * 2
     local tile_size = math.floor((inner_w - gap * (GRID_COLS - 1)) / GRID_COLS)

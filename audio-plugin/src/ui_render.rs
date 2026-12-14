@@ -11,7 +11,7 @@ use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use image::RgbaImage;
 use std::sync::OnceLock;
 
-pub const TILE_DIM: u32 = 256;
+pub const TILE_DIM: u32 = 236;
 pub const TILE_BYTES: usize = (TILE_DIM as usize) * (TILE_DIM as usize) * 4;
 
 pub const HEADER_W: u32 = 1024;
@@ -463,15 +463,22 @@ impl Canvas {
         let scaled = font.as_scaled(PxScale::from(px));
         let mut cursor_x = x;
         let mut prev_id = None;
+        let base_y = baseline_y.round();
+        let luma = 0.299 * (color.0 as f32) + 0.587 * (color.1 as f32) + 0.114 * (color.2 as f32);
 
         for ch in text.chars() {
             let gid = scaled.glyph_id(ch);
             if let Some(prev) = prev_id {
                 cursor_x += scaled.kern(prev, gid) + tracking;
             }
+            let snap_x = if px <= 24.0 {
+                cursor_x.round()
+            } else {
+                cursor_x
+            };
             let glyph = gid.with_scale_and_position(
                 PxScale::from(px),
-                ab_glyph::point(cursor_x, baseline_y),
+                ab_glyph::point(snap_x, base_y),
             );
             if let Some(outlined) = font.outline_glyph(glyph) {
                 let bounds = outlined.px_bounds();
@@ -479,7 +486,13 @@ impl Canvas {
                 let oy = bounds.min.y.floor() as i32;
                 outlined.draw(|gx, gy, cov| {
                     if cov > 0.01 {
-                        self.blend_pixel(ox + gx as i32, oy + gy as i32, color, cov);
+                        // Perceptual white-on-dark stem boost prevents thin diacritics from looking eroded
+                        let adj_cov = if luma > 120.0 {
+                            cov.clamp(0.0, 1.0).powf(0.68)
+                        } else {
+                            cov.clamp(0.0, 1.0)
+                        };
+                        self.blend_pixel(ox + gx as i32, oy + gy as i32, color, adj_cov);
                     }
                 });
             }
@@ -588,7 +601,7 @@ fn ellipsize(font: &FontRef<'static>, px: f32, text: &str, max_w: f32) -> String
 
 fn centered_baseline_y(box_y: f32, box_h: f32, px: f32) -> f32 {
     let cap_h = px * 0.70;
-    box_y + (box_h + cap_h) * 0.5 - 0.4
+    (box_y + (box_h + cap_h) * 0.5).round()
 }
 
 #[inline]
@@ -665,24 +678,24 @@ pub fn render_tile_card(args: &TileRenderArgs<'_>) -> Vec<u8> {
             Rgba(14, 15, 19, 255),
             1.1,
         );
-        c.draw_minimal_emblem(76.0, 44.0, 104.0, accent, 14.0);
+        c.draw_minimal_emblem(68.0, 38.0, 100.0, accent, 14.0);
     }
 
-    // Smooth dark bottom scrim (42% -> 100%, matching `.card-scrim`) + solid base for bright covers
+    // Smooth dark bottom scrim (40% -> 100%, matching `.card-scrim`) + solid base for bright covers
     c.fill_vertical_gradient(
         0.0,
-        108.0,
+        96.0,
         TILE_DIM as f32,
-        148.0,
+        140.0,
         Rgba(8, 9, 12, 0),
         Rgba(8, 9, 12, 248),
         1.30,
     );
     c.fill_vertical_gradient(
         0.0,
-        196.0,
+        178.0,
         TILE_DIM as f32,
-        60.0,
+        58.0,
         Rgba(8, 9, 12, 0),
         Rgba(8, 9, 12, 250),
         0.75,
@@ -690,52 +703,52 @@ pub fn render_tile_card(args: &TileRenderArgs<'_>) -> Vec<u8> {
 
     // Top-right discreet frosted dark tag (e.g. PODCAST / RÁDIO / FM 104.5)
     let badge_text = args.badge.to_uppercase();
-    let badge_px = 11.0f32;
-    let badge_tw = measure_text_width(&f.semibold, badge_px, &badge_text, 0.7);
-    let bw = (badge_tw + 16.0).ceil();
-    let bh = 22.0f32;
-    let bx = (TILE_DIM as f32) - bw - 10.0;
-    let by = 10.0f32;
-    c.fill_rounded_rect(bx, by, bw, bh, 5.0, Rgba(8, 9, 12, 196));
-    c.stroke_rounded_rect(bx, by, bw, bh, 5.0, 1.0, Rgba(255, 255, 255, 32));
+    let badge_px = 12.5f32;
+    let badge_tw = measure_text_width(&f.semibold, badge_px, &badge_text, 0.45);
+    let bw = (badge_tw + 18.0).ceil();
+    let bh = 24.0f32;
+    let bx = (TILE_DIM as f32) - bw - 9.0;
+    let by = 9.0f32;
+    c.fill_rounded_rect(bx, by, bw, bh, 5.0, Rgba(8, 9, 12, 210));
+    c.stroke_rounded_rect(bx, by, bw, bh, 5.0, 1.0, Rgba(255, 255, 255, 36));
     c.draw_text_tracked(
         &f.semibold,
         badge_px,
         bx + (bw - badge_tw) * 0.5,
         centered_baseline_y(by, bh, badge_px),
         &badge_text,
-        Rgba(236, 236, 240, 255),
-        0.7,
+        Rgba(244, 244, 248, 255),
+        0.45,
     );
 
     // Top-left minimalist live pill (3 crisp white EQ bars + `NO AR`, or `PAUSADO`)
     if args.is_active {
-        let live_px = 10.5f32;
+        let live_px = 12.0f32;
         if args.is_paused {
             let txt = "PAUSADO";
-            let tw = measure_text_width(&f.semibold, live_px, txt, 0.7);
-            let lw = (tw + 14.0).ceil();
-            c.fill_rounded_rect(10.0, 10.0, lw, bh, 5.0, Rgba(8, 9, 12, 204));
-            c.stroke_rounded_rect(10.0, 10.0, lw, bh, 5.0, 1.0, Rgba(255, 255, 255, 34));
+            let tw = measure_text_width(&f.semibold, live_px, txt, 0.45);
+            let lw = (tw + 16.0).ceil();
+            c.fill_rounded_rect(9.0, 9.0, lw, bh, 5.0, Rgba(8, 9, 12, 214));
+            c.stroke_rounded_rect(9.0, 9.0, lw, bh, 5.0, 1.0, Rgba(255, 255, 255, 38));
             c.draw_text_tracked(
                 &f.semibold,
                 live_px,
-                10.0 + (lw - tw) * 0.5,
-                centered_baseline_y(10.0, bh, live_px),
+                9.0 + (lw - tw) * 0.5,
+                centered_baseline_y(9.0, bh, live_px),
                 txt,
-                Rgba(161, 161, 170, 255),
-                0.7,
+                Rgba(175, 175, 185, 255),
+                0.45,
             );
         } else {
             let txt = "NO AR";
-            let tw = measure_text_width(&f.semibold, live_px, txt, 0.7);
+            let tw = measure_text_width(&f.semibold, live_px, txt, 0.45);
             let eq_w = 12.0f32;
-            let lw = (eq_w + 6.0 + tw + 14.0).ceil();
-            c.fill_rounded_rect(10.0, 10.0, lw, bh, 5.0, Rgba(8, 9, 12, 212));
-            c.stroke_rounded_rect(10.0, 10.0, lw, bh, 5.0, 1.0, Rgba(255, 255, 255, 42));
+            let lw = (eq_w + 6.0 + tw + 16.0).ceil();
+            c.fill_rounded_rect(9.0, 9.0, lw, bh, 5.0, Rgba(8, 9, 12, 222));
+            c.stroke_rounded_rect(9.0, 9.0, lw, bh, 5.0, 1.0, Rgba(255, 255, 255, 48));
             // 3 minimalist white EQ bars
-            let eq_x = 17.0f32;
-            let eq_base = 26.0f32;
+            let eq_x = 16.0f32;
+            let eq_base = 27.0f32;
             c.fill_rounded_rect(eq_x, eq_base - 6.0, 2.2, 6.0, 1.0, Rgba(255, 255, 255, 255));
             c.fill_rounded_rect(eq_x + 4.0, eq_base - 11.0, 2.2, 11.0, 1.0, Rgba(255, 255, 255, 255));
             c.fill_rounded_rect(eq_x + 8.0, eq_base - 8.0, 2.2, 8.0, 1.0, Rgba(255, 255, 255, 255));
@@ -743,46 +756,46 @@ pub fn render_tile_card(args: &TileRenderArgs<'_>) -> Vec<u8> {
                 &f.semibold,
                 live_px,
                 eq_x + eq_w + 5.0,
-                centered_baseline_y(10.0, bh, live_px),
+                centered_baseline_y(9.0, bh, live_px),
                 txt,
                 Rgba(255, 255, 255, 255),
-                0.7,
+                0.45,
             );
         }
     }
 
     // Top-left gold car-wheel badge (`CARRO #1..#4`) when assigned to native car/speaker wheel
     if let Some(slot_num) = args.wheel_slot {
-        let wy = if args.is_active { 37.0f32 } else { 10.0f32 };
+        let wy = if args.is_active { 38.0f32 } else { 9.0f32 };
         let label = format!("CARRO #{slot_num}");
-        let w_px = 10.5f32;
-        let w_tw = measure_text_width(&f.semibold, w_px, &label, 0.55);
-        let dot_space = 11.0f32;
-        let pill_w = (dot_space + w_tw + 14.0).ceil();
-        c.fill_rounded_rect(10.0, wy, pill_w, bh, 5.0, Rgba(18, 14, 8, 224));
-        c.stroke_rounded_rect(10.0, wy, pill_w, bh, 5.0, 1.1, Rgba(245, 184, 46, 215));
-        c.fill_circle(17.5, wy + bh * 0.5, 3.0, Rgba(251, 191, 36, 255));
+        let w_px = 12.0f32;
+        let w_tw = measure_text_width(&f.semibold, w_px, &label, 0.35);
+        let dot_space = 12.0f32;
+        let pill_w = (dot_space + w_tw + 16.0).ceil();
+        c.fill_rounded_rect(9.0, wy, pill_w, bh, 5.0, Rgba(18, 14, 8, 228));
+        c.stroke_rounded_rect(9.0, wy, pill_w, bh, 5.0, 1.1, Rgba(245, 184, 46, 220));
+        c.fill_circle(17.0, wy + bh * 0.5, 3.0, Rgba(251, 191, 36, 255));
         c.draw_text_tracked(
             &f.semibold,
             w_px,
-            10.0 + 7.0 + dot_space - 2.0,
+            9.0 + 7.0 + dot_space - 1.0,
             centered_baseline_y(wy, bh, w_px),
             &label,
-            Rgba(253, 224, 128, 255),
-            0.55,
+            Rgba(253, 228, 138, 255),
+            0.35,
         );
     }
 
     // Bottom card text: Inter SemiBold title + Inter Regular muted zinc subtitle
-    let title_px = 16.5f32;
-    let title = ellipsize(&f.semibold, title_px, args.name, (TILE_DIM as f32) - 28.0);
+    let title_px = 18.0f32;
+    let title = ellipsize(&f.semibold, title_px, args.name, (TILE_DIM as f32) - 24.0);
     c.draw_text_shadow(
         &f.semibold,
         title_px,
-        14.0,
-        220.0,
+        12.0,
+        200.0,
         &title,
-        Rgba(250, 250, 252, 255),
+        Rgba(252, 252, 255, 255),
     );
 
     let sub_raw = if args.mode == StationMode::Podcast && args.saved_pos > 2.0 {
@@ -792,15 +805,15 @@ pub fn render_tile_card(args: &TileRenderArgs<'_>) -> Vec<u8> {
     } else {
         args.subtitle.to_string()
     };
-    let sub_px = 12.5f32;
-    let sub = ellipsize(&f.regular, sub_px, &sub_raw, (TILE_DIM as f32) - 28.0);
+    let sub_px = 13.5f32;
+    let sub = ellipsize(&f.regular, sub_px, &sub_raw, (TILE_DIM as f32) - 24.0);
     c.draw_text(
         &f.regular,
         sub_px,
-        14.0,
-        240.0,
+        12.0,
+        220.0,
         &sub,
-        Rgba(161, 161, 170, 255),
+        Rgba(175, 175, 185, 255),
     );
 
     c.apply_rounded_mask(10.0);
@@ -1194,13 +1207,13 @@ pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
     // Bottom native keycap row (split left & right)
     let key_y = 82.0f32;
     let key_h = 20.0f32;
-    let key_px = 10.5f32;
-    let lbl_px = 11.5f32;
+    let key_px = 11.5f32;
+    let lbl_px = 12.5f32;
     let lbl_y = centered_baseline_y(key_y, key_h, lbl_px);
 
     let left_hints: &[(&str, &str)] = &[
         ("Enter", "Tocar"),
-        ("F", "Favoritar Carro"),
+        ("F", "Favoritar"),
         ("F2", "Pausar"),
         ("Del", "Parar"),
         ("PgUp/Dn", "Faixa"),
@@ -1212,8 +1225,8 @@ pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
     for (key, desc) in left_hints {
         let kw = c.draw_keycap(hx, key_y, key_h, key, key_px);
         hx += kw + 5.0;
-        let dw = c.draw_text(&f.regular, lbl_px, hx, lbl_y, desc, Rgba(130, 130, 140, 255));
-        hx += dw + 13.0;
+        let dw = c.draw_text(&f.regular, lbl_px, hx, lbl_y, desc, Rgba(158, 158, 168, 255));
+        hx += dw + 12.0;
     }
 
     let pwr_lbl = if args.mod_enabled { "Desativar" } else { "Ativar" };
@@ -1221,18 +1234,18 @@ pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
     let mut right_w = 0.0f32;
     for (i, (key, desc)) in right_hints.iter().enumerate() {
         if i > 0 {
-            right_w += 16.0;
+            right_w += 14.0;
         }
         right_w += (measure_text_width(&f.mono, key_px, key, 0.2) + 11.0).ceil()
-            + 6.0
+            + 5.0
             + measure_text_width(&f.regular, lbl_px, desc, 0.0);
     }
     let mut rx = info_right - right_w;
     for (key, desc) in right_hints {
         let kw = c.draw_keycap(rx, key_y, key_h, key, key_px);
-        rx += kw + 6.0;
-        let dw = c.draw_text(&f.regular, lbl_px, rx, lbl_y, desc, Rgba(130, 130, 140, 255));
-        rx += dw + 16.0;
+        rx += kw + 5.0;
+        let dw = c.draw_text(&f.regular, lbl_px, rx, lbl_y, desc, Rgba(158, 158, 168, 255));
+        rx += dw + 14.0;
     }
 
     c.data

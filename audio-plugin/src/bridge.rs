@@ -359,7 +359,7 @@ pub fn clear_bridge_module(scripts_dir: &Path) {
              header = nil :: string?,\n\
              buf0 = {} :: { string },\n\
              buf1 = {} :: { string },\n\
-             tile_dim = 256,\n\
+             tile_dim = 236,\n\
              tiles = {} :: { string },\n\
              header_ui = nil :: any,\n\
              footer_ui = nil :: any,\n\
