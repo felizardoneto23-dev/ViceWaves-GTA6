@@ -62,7 +62,7 @@ Quer compartilhar ou instalar packs de rádios da comunidade sem complicação?
 | --- | --- | --- |
 | Abrir / fechar grade | **`F3`** (`Backspace` p/ fechar) | **`LB + D-Pad Cima`** (`B` / `O` p/ fechar) |
 | Navegar estações | **Setas** | **D-Pad** |
-| Colocar estação no Slot 1–4 da roda *(com F3 aberto)* | **`1` / `2` / `3` / `4`** | — |
+| Favoritar / colocar estação no carro *(abre modal visual com F3 aberto)* | **`F`** *(ou direto `1`–`4`)* | — |
 | Tocar / pausar estação selecionada | **`Enter`** | **`A`** / **`X`** |
 | Play / Pause rápido (mesmo fechado) | **`F2`** | **`Y`** / **`Triângulo`** |
 | Próxima / anterior faixa | **`PageUp` / `PageDown`** | — |

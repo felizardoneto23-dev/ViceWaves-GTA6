@@ -1172,14 +1172,14 @@ pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
     let lbl_y = centered_baseline_y(key_y, key_h, lbl_px);
 
     let left_hints: &[(&str, &str)] = &[
-        ("<- ->", "Mover"),
         ("Enter", "Tocar"),
+        ("F", "Favoritar Carro"),
         ("F2", "Pausar"),
         ("Del", "Parar"),
         ("PgUp/Dn", "Faixa"),
         ("-/+", "Vol"),
-        ("F9", "Balada 3D"),
-        ("F10", "Caixinha 3D"),
+        ("B", "Balada"),
+        ("C", "Caixinha"),
     ];
     let mut hx = 22.0f32;
     for (key, desc) in left_hints {
