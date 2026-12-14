@@ -26,6 +26,10 @@ pub const TOAST_W: u32 = 400;
 pub const TOAST_H: u32 = 72;
 pub const TOAST_BYTES: usize = (TOAST_W as usize) * (TOAST_H as usize) * 4;
 
+pub const MODAL_W: u32 = 560;
+pub const MODAL_H: u32 = 392;
+pub const MODAL_BYTES: usize = (MODAL_W as usize) * (MODAL_H as usize) * 4;
+
 static BARLOW_BOLD_BYTES: &[u8] = include_bytes!("../assets/fonts/BarlowCondensed-Bold.ttf");
 static INTER_SEMIBOLD_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
 static INTER_REGULAR_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
@@ -637,6 +641,7 @@ pub struct TileRenderArgs<'a> {
     pub saved_pos: f64,
     pub is_active: bool,
     pub is_paused: bool,
+    pub wheel_slot: Option<usize>,
 }
 
 /// Renders one `256 x 256` RGBA8 station card: crisp poster art, smooth dark bottom scrim,
@@ -744,6 +749,28 @@ pub fn render_tile_card(args: &TileRenderArgs<'_>) -> Vec<u8> {
                 0.7,
             );
         }
+    }
+
+    // Top-left gold car-wheel badge (`CARRO #1..#4`) when assigned to native car/speaker wheel
+    if let Some(slot_num) = args.wheel_slot {
+        let wy = if args.is_active { 37.0f32 } else { 10.0f32 };
+        let label = format!("CARRO #{slot_num}");
+        let w_px = 10.5f32;
+        let w_tw = measure_text_width(&f.semibold, w_px, &label, 0.55);
+        let dot_space = 11.0f32;
+        let pill_w = (dot_space + w_tw + 14.0).ceil();
+        c.fill_rounded_rect(10.0, wy, pill_w, bh, 5.0, Rgba(18, 14, 8, 224));
+        c.stroke_rounded_rect(10.0, wy, pill_w, bh, 5.0, 1.1, Rgba(245, 184, 46, 215));
+        c.fill_circle(17.5, wy + bh * 0.5, 3.0, Rgba(251, 191, 36, 255));
+        c.draw_text_tracked(
+            &f.semibold,
+            w_px,
+            10.0 + 7.0 + dot_space - 2.0,
+            centered_baseline_y(wy, bh, w_px),
+            &label,
+            Rgba(253, 224, 128, 255),
+            0.55,
+        );
     }
 
     // Bottom card text: Inter SemiBold title + Inter Regular muted zinc subtitle
@@ -931,7 +958,7 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     };
     let pwr_px = 11.5f32;
     let pwr_tw = measure_text_width(&f.semibold, pwr_px, pwr_text, 0.45);
-    let pwr_key_tw = measure_text_width(&f.mono, 10.5, "F7", 0.2) + 11.0;
+    let pwr_key_tw = measure_text_width(&f.mono, 10.5, "F4", 0.2) + 11.0;
     let pwr_w = (12.0 + 8.0 + 7.0 + pwr_tw + 9.0 + pwr_key_tw + 10.0).ceil();
     let pwr_x = mode_x - 8.0 - pwr_w;
     let (p_bg, p_border, p_fg, dot_col) = if args.mod_enabled {
@@ -962,7 +989,7 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
         p_fg,
         0.45,
     );
-    c.draw_keycap(ptx + pwr_tw + 9.0, ctrl_y + 6.0, 20.0, "F7", 10.5);
+    c.draw_keycap(ptx + pwr_tw + 9.0, ctrl_y + 6.0, 20.0, "F4", 10.5);
 
     // Row 2: Category filter pills (`Todas`, `Décadas`, `Eletrônica & Bass`, `Brasil`, `Treino & Podcasts`)
     let pill_y = 77.0f32;
@@ -1318,6 +1345,217 @@ pub fn render_wheel_tile(cover: Option<&RgbaImage>, name: &str, accent_hex: &str
     RgbaImage::from_raw(TILE_DIM, TILE_DIM, c.data).expect("valid 256x256 wheel tile")
 }
 
+pub struct SlotModalItem<'a> {
+    pub slot_num: usize,
+    pub station_name: &'a str,
+    pub subtitle: &'a str,
+    pub cover: Option<&'a RgbaImage>,
+    pub accent_hex: &'a str,
+    pub is_same_as_target: bool,
+}
+
+pub struct SlotModalRenderArgs<'a> {
+    pub target_name: &'a str,
+    pub target_cover: Option<&'a RgbaImage>,
+    pub target_accent_hex: &'a str,
+    pub target_current_slot: Option<usize>,
+    pub selected_slot: usize,
+    pub slots: &'a [SlotModalItem<'a>],
+}
+
+/// Renders the `560 x 392` TrueType Favorite / Replace Car Radio Slot modal card.
+pub fn render_slot_modal(args: &SlotModalRenderArgs<'_>) -> Vec<u8> {
+    let f = fonts();
+    let target_accent = parse_hex_rgba(args.target_accent_hex);
+    let mut c = Canvas::new(MODAL_W, MODAL_H);
+    let w = MODAL_W as f32;
+    let h = MODAL_H as f32;
+
+    c.fill_rounded_rect(0.0, 0.0, w, h, 12.0, Rgba(14, 15, 20, 250));
+    c.fill_rounded_rect(18.0, 1.0, w - 36.0, 2.5, 1.25, Rgba(245, 184, 46, 225));
+    c.stroke_rounded_rect(0.0, 0.0, w, h, 12.0, 1.2, Rgba(255, 255, 255, 58));
+
+    let pad = 22.0f32;
+    let t_thumb = 44.0f32;
+    if let Some(img) = args.target_cover {
+        c.blit_image_rounded(img, pad, 18.0, t_thumb, t_thumb, 7.0);
+        c.stroke_rounded_rect(pad, 18.0, t_thumb, t_thumb, 7.0, 1.0, Rgba(255, 255, 255, 48));
+    } else {
+        c.draw_minimal_emblem(pad, 18.0, t_thumb, target_accent, 7.0);
+    }
+
+    let hx = pad + t_thumb + 14.0;
+    let hw = w - hx - pad;
+    let title = if args.target_current_slot.is_some() {
+        "TROCAR POSIÇÃO NA RÁDIO DO CARRO"
+    } else {
+        "FAVORITAR NA RÁDIO DO CARRO"
+    };
+    c.draw_text_tracked(&f.display, 21.0, hx, 34.0, title, Rgba(253, 224, 128, 255), 1.4);
+
+    let sub_line = ellipsize(
+        &f.semibold,
+        13.5,
+        &format!("Selecionada: {}", args.target_name),
+        hw,
+    );
+    c.draw_text(&f.semibold, 13.5, hx, 53.0, &sub_line, Rgba(244, 244, 245, 255));
+    c.draw_text(
+        &f.regular,
+        11.5,
+        pad,
+        79.0,
+        "A barra do carro e caixinha têm 4 slots. Escolha qual substituir:",
+        Rgba(161, 161, 170, 255),
+    );
+
+    let row_x = pad;
+    let row_w = w - pad * 2.0;
+    let row_y0 = 92.0f32;
+    let row_h = 56.0f32;
+    let row_gap = 8.0f32;
+
+    for (idx, item) in args.slots.iter().take(4).enumerate() {
+        let ry = row_y0 + (idx as f32) * (row_h + row_gap);
+        let focused = item.slot_num == args.selected_slot;
+
+        if focused {
+            c.fill_rounded_rect(row_x, ry, row_w, row_h, 8.0, Rgba(34, 36, 46, 250));
+            c.stroke_rounded_rect(row_x, ry, row_w, row_h, 8.0, 1.6, Rgba(245, 184, 46, 235));
+        } else {
+            c.fill_rounded_rect(row_x, ry, row_w, row_h, 8.0, Rgba(22, 24, 30, 235));
+            c.stroke_rounded_rect(row_x, ry, row_w, row_h, 8.0, 1.0, Rgba(255, 255, 255, 26));
+        }
+
+        // Crisp `[1]..[4]` number pill
+        let np_sz = 28.0f32;
+        let np_x = row_x + 11.0;
+        let np_y = ry + (row_h - np_sz) * 0.5;
+        let (np_bg, np_fg) = if focused {
+            (Rgba(245, 184, 46, 245), Rgba(14, 15, 20, 255))
+        } else {
+            (Rgba(255, 255, 255, 24), Rgba(228, 228, 231, 255))
+        };
+        c.fill_rounded_rect(np_x, np_y, np_sz, np_sz, 6.0, np_bg);
+        let n_str = item.slot_num.to_string();
+        let n_tw = measure_text_width(&f.mono, 13.0, &n_str, 0.0);
+        c.draw_text(
+            &f.mono,
+            13.0,
+            np_x + (np_sz - n_tw) * 0.5,
+            centered_baseline_y(np_y, np_sz, 13.0),
+            &n_str,
+            np_fg,
+        );
+
+        // Mini cover thumbnail
+        let cov_sz = 38.0f32;
+        let cov_x = np_x + np_sz + 10.0;
+        let cov_y = ry + (row_h - cov_sz) * 0.5;
+        let item_accent = parse_hex_rgba(item.accent_hex);
+        if let Some(img) = item.cover {
+            c.blit_image_rounded(img, cov_x, cov_y, cov_sz, cov_sz, 6.0);
+            c.stroke_rounded_rect(cov_x, cov_y, cov_sz, cov_sz, 6.0, 1.0, Rgba(255, 255, 255, 38));
+        } else {
+            c.draw_minimal_emblem(cov_x, cov_y, cov_sz, item_accent, 6.0);
+        }
+
+        let action_area_w = if item.is_same_as_target {
+            66.0f32
+        } else if focused {
+            136.0f32
+        } else {
+            54.0f32
+        };
+        let tx = cov_x + cov_sz + 12.0;
+        let name_budget = (row_x + row_w - 14.0 - action_area_w - tx).max(110.0);
+        let st_name = ellipsize(&f.semibold, 14.5, item.station_name, name_budget);
+        let st_sub = ellipsize(&f.regular, 11.5, item.subtitle, name_budget);
+        c.draw_text(
+            &f.semibold,
+            14.5,
+            tx,
+            ry + 25.0,
+            &st_name,
+            if focused { Rgba(255, 255, 255, 255) } else { Rgba(228, 228, 231, 255) },
+        );
+        c.draw_text(&f.regular, 11.5, tx, ry + 42.0, &st_sub, Rgba(142, 142, 152, 255));
+
+        let rx_right = row_x + row_w - 12.0;
+        if item.is_same_as_target {
+            let lbl = "ATUAL";
+            let lw = measure_text_width(&f.semibold, 11.0, lbl, 0.5) + 14.0;
+            let bx = rx_right - lw;
+            let by = ry + (row_h - 22.0) * 0.5;
+            c.fill_rounded_rect(bx, by, lw, 22.0, 5.0, Rgba(34, 197, 94, 34));
+            c.stroke_rounded_rect(bx, by, lw, 22.0, 5.0, 1.0, Rgba(74, 222, 128, 160));
+            c.draw_text_tracked(
+                &f.semibold,
+                11.0,
+                bx + 7.0,
+                centered_baseline_y(by, 22.0, 11.0),
+                lbl,
+                Rgba(134, 239, 172, 255),
+                0.5,
+            );
+        } else if focused {
+            let kw = (measure_text_width(&f.mono, 10.5, "Enter", 0.2) + 11.0).ceil();
+            let lbl = "Substituir";
+            let ltw = measure_text_width(&f.semibold, 11.5, lbl, 0.2);
+            let k_x = rx_right - kw;
+            let k_y = ry + (row_h - 20.0) * 0.5;
+            c.draw_keycap(k_x, k_y, 20.0, "Enter", 10.5);
+            c.draw_text_tracked(
+                &f.semibold,
+                11.5,
+                k_x - ltw - 7.0,
+                centered_baseline_y(k_y, 20.0, 11.5),
+                lbl,
+                Rgba(253, 224, 128, 255),
+                0.2,
+            );
+        } else {
+            let lbl = format!("Slot {}", item.slot_num);
+            let ltw = measure_text_width(&f.mono, 11.0, &lbl, 0.0);
+            c.draw_text(
+                &f.mono,
+                11.0,
+                rx_right - ltw,
+                centered_baseline_y(ry, row_h, 11.0),
+                &lbl,
+                Rgba(113, 113, 122, 255),
+            );
+        }
+    }
+
+    // Bottom crisp keycap legend
+    let foot_y = h - 34.0;
+    let key_h = 20.0f32;
+    let mut fx = pad;
+    let hints = [
+        ("Cima/Baixo", "Escolher"),
+        ("Enter", "Substituir"),
+        ("1-4", "Direto"),
+        ("Esc", "Cancelar"),
+    ];
+    for (k, d) in hints {
+        let kw = c.draw_keycap(fx, foot_y, key_h, k, 10.0);
+        fx += kw + 5.0;
+        let dw = c.draw_text(
+            &f.regular,
+            11.5,
+            fx,
+            centered_baseline_y(foot_y, key_h, 11.5),
+            d,
+            Rgba(148, 148, 158, 255),
+        );
+        fx += dw + 15.0;
+    }
+
+    c.apply_rounded_mask(12.0);
+    c.data
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1336,6 +1574,7 @@ mod tests {
             saved_pos: 0.0,
             is_active: true,
             is_paused: false,
+            wheel_slot: Some(1),
         });
         assert_eq!(tile.len(), TILE_BYTES);
         assert!(tile.iter().any(|&b| b > 0));
@@ -1386,6 +1625,35 @@ mod tests {
         assert_eq!(toast.len(), TOAST_BYTES);
         assert!(toast.iter().any(|&b| b > 0));
 
+        let modal_items = vec![
+            SlotModalItem {
+                slot_num: 1,
+                station_name: "CD-R 2000",
+                subtitle: "Pop 2000",
+                cover: None,
+                accent_hex: "#94a3b8",
+                is_same_as_target: false,
+            },
+            SlotModalItem {
+                slot_num: 2,
+                station_name: "Rewind 80/90",
+                subtitle: "Flashback",
+                cover: None,
+                accent_hex: "#c27832",
+                is_same_as_target: true,
+            },
+        ];
+        let modal = render_slot_modal(&SlotModalRenderArgs {
+            target_name: "Estúdio Talk",
+            target_cover: None,
+            target_accent_hex: "#c69668",
+            target_current_slot: None,
+            selected_slot: 1,
+            slots: &modal_items,
+        });
+        assert_eq!(modal.len(), MODAL_BYTES);
+        assert!(modal.iter().any(|&b| b > 0));
+
         if let Ok(dir) = std::env::var("VICEWAVES_PREVIEW_DIR") {
             let p = std::path::PathBuf::from(dir);
             let _ = std::fs::create_dir_all(&p);
@@ -1429,6 +1697,7 @@ mod tests {
                     saved_pos: 0.0,
                     is_active: idx == 0,
                     is_paused: false,
+                    wheel_slot: if idx < 4 { Some(idx + 1) } else { None },
                 });
                 if let Some(img) = RgbaImage::from_raw(TILE_DIM, TILE_DIM, card) {
                     let _ = img.save(p.join(format!("preview_card_{idx}.png")));

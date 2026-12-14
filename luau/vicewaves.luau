@@ -89,6 +89,7 @@ type PlaybackState = {
     header_gen: number,
     footer_gen: number,
     toast_gen: number,
+    modal_gen: number,
     playing: boolean,
     paused: boolean,
     auto_paused: boolean,
@@ -141,6 +142,7 @@ local state: PlaybackState = {
     header_gen = 0,
     footer_gen = 0,
     toast_gen = 0,
+    modal_gen = 0,
     playing = false,
     paused = false,
     auto_paused = false,
@@ -416,6 +418,7 @@ local tile_canvases: { [number]: CanvasSlot } = {}
 local header_canvas: CanvasSlot? = nil
 local footer_canvas: CanvasSlot? = nil
 local toast_canvas: CanvasSlot? = nil
+local modal_canvas: CanvasSlot? = nil
 local scratch_buf: buffer? = nil
 
 -- ---------------------------------------------------------------------------
@@ -515,6 +518,23 @@ local function emit_cmd(payload: { [string]: any })
     payload.seq = cmd_seq
     pcall(vise.storage.set, "cmd", payload)
     pcall(vise.events.emit, "vicewaves:cmd", payload)
+end
+
+local function emit_ui_state()
+    local slots: { string } = {}
+    for i = 1, MAX_WHEEL_STATIONS do
+        local b = wheel_by_slot[20 - (i - 1)]
+        if b ~= nil then
+            table.insert(slots, b.station_id)
+        end
+    end
+    emit_cmd({
+        action = "set_ui_state",
+        wheel_slots = slots,
+        modal_open = slot_modal_open,
+        modal_target = if slot_modal_target ~= nil then slot_modal_target.id else "",
+        modal_idx = slot_modal_idx,
+    })
 end
 
 local function request_select_station(station_id: string)
@@ -655,6 +675,21 @@ local function sync_one_ui_surface()
         end
     end
 
+    -- 3b. Favorite / Replace Car Slot Modal surface (560 x 392)
+    local mdl_info = bridge_info.modal_ui
+    if slot_modal_open and state.modal_gen > 0 and type(mdl_info) == "table" then
+        if modal_canvas == nil or modal_canvas.gen ~= state.modal_gen then
+            modal_canvas = upload_rgba_surface(
+                modal_canvas,
+                mdl_info.addr,
+                math.floor(mdl_info.w or 560),
+                math.floor(mdl_info.h or 392),
+                state.modal_gen
+            )
+            return
+        end
+    end
+
     -- 4. Station Tile cards (up to 12 slots, 256 x 256 each)
     local tiles_tbl = bridge_info.tiles
     local dim = if type(bridge_info.tile_dim) == "number" then math.floor(bridge_info.tile_dim) else 256
@@ -739,6 +774,7 @@ local function apply_wire_state(raw: string)
     state.footer_gen = tonumber(kv["FG"] or "") or state.footer_gen
     local new_toast_gen = tonumber(kv["NG"] or "") or state.toast_gen
     state.toast_gen = new_toast_gen
+    state.modal_gen = tonumber(kv["MG"] or "") or state.modal_gen
     state.playing = kv["P"] == "1"
     state.paused = kv["U"] == "1"
     state.auto_paused = kv["Z"] == "1"
@@ -1028,6 +1064,7 @@ local function try_setup_native_wheel(dt: number)
         if #wheel_hashes > 0 then
             emit_cmd({ action = "set_wheel_meta", hashes = wheel_hashes })
         end
+        emit_ui_state()
     end
 end
 
@@ -1097,6 +1134,7 @@ local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary
     apply_binding_visuals(g, binding, st)
     save_wheel_slots()
     pending_wheel_key = ""
+    emit_ui_state()
 
     if state.active_station == old_id and (wheel_owned or world_radio_owned or personal_headphones_owned) then
         last_wheel_station = st.id
@@ -2296,8 +2334,11 @@ local function handle_input()
     if toggle_hit then
         grid_open = not grid_open
         if not grid_open then
-            slot_modal_open = false
-            slot_modal_target = nil
+            if slot_modal_open then
+                slot_modal_open = false
+                slot_modal_target = nil
+                emit_ui_state()
+            end
         else
             toast_timer = 0
             local vis = visible_stations()
@@ -2336,19 +2377,25 @@ local function handle_input()
         if key_pressed("ESCAPE") or key_pressed("BACKSPACE") or key_pressed("F") or pad_pressed("B") then
             slot_modal_open = false
             slot_modal_target = nil
+            emit_ui_state()
             return
         elseif key_pressed("UP") or pad_pressed("DPAD_UP") then
             slot_modal_idx = if slot_modal_idx > 1 then slot_modal_idx - 1 else MAX_WHEEL_STATIONS
+            emit_ui_state()
             return
         elseif key_pressed("DOWN") or pad_pressed("DPAD_DOWN") then
             slot_modal_idx = if slot_modal_idx < MAX_WHEEL_STATIONS then slot_modal_idx + 1 else 1
+            emit_ui_state()
             return
         elseif key_pressed("ENTER") or pad_pressed("A") then
-            if slot_modal_target ~= nil then
-                assign_station_to_wheel_slot(slot_modal_idx, slot_modal_target)
-            end
+            local tgt = slot_modal_target
             slot_modal_open = false
             slot_modal_target = nil
+            if tgt ~= nil then
+                assign_station_to_wheel_slot(slot_modal_idx, tgt)
+            else
+                emit_ui_state()
+            end
             return
         end
 
@@ -2363,11 +2410,14 @@ local function handle_input()
             modal_pick = 4
         end
         if modal_pick ~= nil then
-            if slot_modal_target ~= nil then
-                assign_station_to_wheel_slot(modal_pick, slot_modal_target)
-            end
+            local tgt = slot_modal_target
             slot_modal_open = false
             slot_modal_target = nil
+            if tgt ~= nil then
+                assign_station_to_wheel_slot(modal_pick, tgt)
+            else
+                emit_ui_state()
+            end
         end
         return
     end
@@ -2460,6 +2510,7 @@ local function handle_input()
                     slot_modal_target = st
                     slot_modal_idx = get_wheel_slot_for_station(st.id) or MAX_WHEEL_STATIONS
                     slot_modal_open = true
+                    emit_ui_state()
                 end
             end
             return
@@ -2634,41 +2685,6 @@ local function draw_grid(vw: number, vh: number)
             else
                 vise.ui.draw_rect_outline(tx, ty, tile_size, tile_size, 1.0, 1.0, 1.0, 0.10, 10 * scale, 1.0)
             end
-
-            -- Car/Speaker Favorite slot pill (`CARRO #1..4` or `[F] Favoritar Carro` on focus)
-            local wslot = get_wheel_slot_for_station(st.id)
-            local badge_y = ty + math.floor(if is_active then 34 * scale else 9 * scale)
-            local badge_x = tx + math.floor(8 * scale)
-            if wslot ~= nil then
-                local bw = math.floor(84 * scale)
-                local bh = math.floor(20 * scale)
-                vise.ui.draw_rect(badge_x, badge_y, bw, bh, 0.06, 0.05, 0.03, 0.90, 5 * scale)
-                vise.ui.draw_rect_outline(badge_x, badge_y, bw, bh, 0.96, 0.72, 0.18, 0.90, 5 * scale, 1.2)
-                vise.ui.draw_rect(badge_x + math.floor(6 * scale), badge_y + math.floor(6 * scale), math.floor(7 * scale), math.floor(7 * scale), 0.98, 0.76, 0.22, 1.0, 2 * scale)
-                vise.ui.draw_text(
-                    badge_x + math.floor(17 * scale),
-                    badge_y + math.floor(3 * scale),
-                    "CARRO #" .. tostring(wslot),
-                    0.99,
-                    0.86,
-                    0.46,
-                    1.0
-                )
-            elseif is_selected and wheel_setup_done then
-                local bw = math.floor(134 * scale)
-                local bh = math.floor(20 * scale)
-                vise.ui.draw_rect(badge_x, badge_y, bw, bh, 0.05, 0.06, 0.08, 0.88, 5 * scale)
-                vise.ui.draw_rect_outline(badge_x, badge_y, bw, bh, 1.0, 1.0, 1.0, 0.35, 5 * scale, 1.0)
-                vise.ui.draw_text(
-                    badge_x + math.floor(7 * scale),
-                    badge_y + math.floor(3 * scale),
-                    "[F] Favoritar Carro",
-                    0.94,
-                    0.94,
-                    0.96,
-                    0.95
-                )
-            end
         end
 
         -- Subtle vertical scrollbar on the right edge if > 8 stations in view
@@ -2690,122 +2706,16 @@ local function draw_grid(vw: number, vh: number)
         vise.ui.canvas_draw(footer_canvas.id, px, fy, panel_w, footer_h, 1, 1, 1, 1)
     end
 
-    -- Centered Favorite / Replace Car Slot Modal
-    if slot_modal_open and slot_modal_target ~= nil then
-        local target = slot_modal_target
-        local mw = math.floor(540 * scale)
-        local mh = math.floor(372 * scale)
-        local mx = math.floor((vw - mw) / 2)
-        local my = math.floor((vh - mh) / 2)
-        local mpad = math.floor(22 * scale)
-
+    -- Centered TrueType Favorite / Replace Car Slot Modal (560 x 392)
+    if slot_modal_open then
         vise.ui.draw_rect(0, 0, vw, vh, 0.01, 0.01, 0.02, 0.68, 0)
-        vise.ui.draw_rect(mx, my, mw, mh, 0.06, 0.065, 0.08, 0.98, 12 * scale)
-        vise.ui.draw_rect(mx + math.floor(14 * scale), my + 1, mw - math.floor(28 * scale), 2, 0.96, 0.72, 0.18, 0.85, 1)
-        vise.ui.draw_rect_outline(mx, my, mw, mh, 1.0, 1.0, 1.0, 0.24, 12 * scale, 1.4)
-
-        local already_slot = get_wheel_slot_for_station(target.id)
-        local heading = if already_slot ~= nil
-            then "TROCAR SLOT DA RADIO DO CARRO"
-            else "COLOCAR NA RADIO DO CARRO (4 SLOTS)"
-        vise.ui.draw_text(mx + mpad, my + math.floor(18 * scale), heading, 0.99, 0.86, 0.46, 1.0)
-        vise.ui.draw_text(
-            mx + mpad,
-            my + math.floor(40 * scale),
-            "Selecionada: " .. target.name,
-            0.96,
-            0.96,
-            0.98,
-            1.0
-        )
-        vise.ui.draw_text(
-            mx + mpad,
-            my + math.floor(60 * scale),
-            "Escolha qual slot do carro e caixinha voce quer substituir:",
-            0.66,
-            0.68,
-            0.73,
-            1.0
-        )
-
-        local row_y0 = my + math.floor(88 * scale)
-        local row_h = math.floor(52 * scale)
-        local row_gap = math.floor(8 * scale)
-        local row_w = mw - mpad * 2
-
-        for i = 1, MAX_WHEEL_STATIONS do
-            local ry = row_y0 + (i - 1) * (row_h + row_gap)
-            local is_focus = (i == slot_modal_idx)
-            local cur_bind = wheel_by_slot[20 - (i - 1)]
-            local cur_name = if cur_bind ~= nil then cur_bind.station_name else "(Vazio)"
-            local cur_st = if cur_bind ~= nil then find_station_by_id(cur_bind.station_id) else nil
-            local is_same = cur_bind ~= nil and cur_bind.station_id == target.id
-
-            if is_focus then
-                vise.ui.draw_rect(mx + mpad, ry, row_w, row_h, 0.14, 0.15, 0.19, 0.98, 8 * scale)
-                vise.ui.draw_rect_outline(mx + mpad, ry, row_w, row_h, 0.96, 0.72, 0.18, 0.94, 8 * scale, 1.8)
-            else
-                vise.ui.draw_rect(mx + mpad, ry, row_w, row_h, 0.09, 0.095, 0.115, 0.94, 8 * scale)
-                vise.ui.draw_rect_outline(mx + mpad, ry, row_w, row_h, 1.0, 1.0, 1.0, 0.10, 8 * scale, 1.0)
-            end
-
-            -- Slot number pill
-            local psize = math.floor(28 * scale)
-            local px_pill = mx + mpad + math.floor(10 * scale)
-            local py_pill = ry + math.floor((row_h - psize) / 2)
-            if is_focus then
-                vise.ui.draw_rect(px_pill, py_pill, psize, psize, 0.96, 0.72, 0.18, 0.95, 6 * scale)
-                vise.ui.draw_text(px_pill + math.floor(10 * scale), py_pill + math.floor(6 * scale), tostring(i), 0.05, 0.05, 0.07, 1.0)
-            else
-                vise.ui.draw_rect(px_pill, py_pill, psize, psize, 1.0, 1.0, 1.0, 0.10, 6 * scale)
-                vise.ui.draw_text(px_pill + math.floor(10 * scale), py_pill + math.floor(6 * scale), tostring(i), 0.92, 0.92, 0.95, 1.0)
-            end
-
-            -- Mini cover thumbnail of the station currently in that slot
-            local thumb_sz = math.floor(36 * scale)
-            local thumb_x = px_pill + psize + math.floor(10 * scale)
-            local thumb_y = ry + math.floor((row_h - thumb_sz) / 2)
-            local thumb_canvas = if cur_st ~= nil and cur_st.cover_slot ~= nil
-                then tile_canvases[cur_st.cover_slot]
-                else nil
-            if thumb_canvas ~= nil then
-                vise.ui.canvas_draw(thumb_canvas.id, thumb_x, thumb_y, thumb_sz, thumb_sz, 1, 1, 1, 1)
-            else
-                vise.ui.draw_rect(thumb_x, thumb_y, thumb_sz, thumb_sz, 0.16, 0.17, 0.20, 1.0, 6 * scale)
-            end
-            vise.ui.draw_rect_outline(thumb_x, thumb_y, thumb_sz, thumb_sz, 1.0, 1.0, 1.0, 0.22, 6 * scale, 1.0)
-
-            -- Station name currently occupying the slot
-            local text_x = thumb_x + thumb_sz + math.floor(12 * scale)
-            vise.ui.draw_text(
-                text_x,
-                ry + math.floor(18 * scale),
-                cur_name,
-                if is_focus then 1.0 else 0.88,
-                if is_focus then 1.0 else 0.88,
-                if is_focus then 1.0 else 0.91,
-                1.0
-            )
-
-            -- Right action badge
-            if is_same then
-                vise.ui.draw_text(mx + mpad + row_w - math.floor(64 * scale), ry + math.floor(18 * scale), "ATUAL", 0.35, 0.88, 0.55, 1.0)
-            elseif is_focus then
-                vise.ui.draw_text(mx + mpad + row_w - math.floor(142 * scale), ry + math.floor(18 * scale), "SUBSTITUIR [ENTER]", 0.99, 0.82, 0.38, 1.0)
-            else
-                vise.ui.draw_text(mx + mpad + row_w - math.floor(64 * scale), ry + math.floor(18 * scale), "Slot " .. tostring(i), 0.52, 0.54, 0.60, 1.0)
-            end
+        if modal_canvas ~= nil then
+            local mw = math.floor(modal_canvas.w * scale)
+            local mh = math.floor(modal_canvas.h * scale)
+            local mx = math.floor((vw - mw) / 2)
+            local my = math.floor((vh - mh) / 2)
+            vise.ui.canvas_draw(modal_canvas.id, mx, my, mw, mh, 1, 1, 1, 1)
         end
-
-        vise.ui.draw_text(
-            mx + mpad,
-            my + mh - math.floor(28 * scale),
-            "Setas: Escolher   |   Enter: Substituir   |   1-4: Direto   |   Esc: Fechar",
-            0.68,
-            0.70,
-            0.75,
-            1.0
-        )
     end
 end
 
@@ -2886,6 +2796,10 @@ vise.on_unload(function(reason: string)
     if toast_canvas ~= nil then
         pcall(vise.ui.canvas_destroy, toast_canvas.id)
         toast_canvas = nil
+    end
+    if modal_canvas ~= nil then
+        pcall(vise.ui.canvas_destroy, modal_canvas.id)
+        modal_canvas = nil
     end
     for _, entry in pairs(tile_canvases) do
         pcall(vise.ui.canvas_destroy, entry.id)

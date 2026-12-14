@@ -5,8 +5,8 @@
 use crate::player::{PlaybackSnapshot, PlayerCmd};
 use crate::stations::StationMode;
 use crate::ui_render::{
-    FOOTER_BYTES, FOOTER_H, FOOTER_W, HEADER_BYTES, HEADER_H, HEADER_W, TILE_BYTES, TILE_DIM,
-    TOAST_BYTES, TOAST_H, TOAST_W,
+    FOOTER_BYTES, FOOTER_H, FOOTER_W, HEADER_BYTES, HEADER_H, HEADER_W, MODAL_BYTES, MODAL_H,
+    MODAL_W, TILE_BYTES, TILE_DIM, TOAST_BYTES, TOAST_H, TOAST_W,
 };
 use std::cell::UnsafeCell;
 use std::fs;
@@ -99,6 +99,9 @@ static FOOTER_UI_GEN: AtomicU64 = AtomicU64::new(0);
 static TOAST_UI_SLOT: SyncBuffer<TOAST_BYTES> = SyncBuffer::new();
 static TOAST_UI_GEN: AtomicU64 = AtomicU64::new(0);
 
+static MODAL_UI_SLOT: SyncBuffer<MODAL_BYTES> = SyncBuffer::new();
+static MODAL_UI_GEN: AtomicU64 = AtomicU64::new(0);
+
 static ACTIVE_BUF: AtomicUsize = AtomicUsize::new(0);
 static STATE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -153,6 +156,17 @@ pub fn write_toast_surface(rgba: &[u8]) -> Option<u64> {
     Some(TOAST_UI_GEN.fetch_add(1, Ordering::AcqRel) + 1)
 }
 
+pub fn write_modal_surface(rgba: &[u8]) -> Option<u64> {
+    if rgba.len() != MODAL_BYTES {
+        return None;
+    }
+    unsafe {
+        MODAL_UI_SLOT.write_raw(rgba);
+    }
+    fence(Ordering::Release);
+    Some(MODAL_UI_GEN.fetch_add(1, Ordering::AcqRel) + 1)
+}
+
 fn sanitize(s: &str) -> String {
     s.replace(['\r', '\n', '|'], " ")
 }
@@ -172,6 +186,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
     let header_gen = HEADER_UI_GEN.load(Ordering::Acquire);
     let footer_gen = FOOTER_UI_GEN.load(Ordering::Acquire);
     let toast_gen = TOAST_UI_GEN.load(Ordering::Acquire);
+    let modal_gen = MODAL_UI_GEN.load(Ordering::Acquire);
 
     let obs_line = if snap.obs_seq > 0 && (snap.obs_lo != 0 || snap.obs_hi != 0) {
         let mut raw16 = [0u8; 16];
@@ -187,7 +202,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
     };
 
     out.push_str(&format!(
-        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nP={}\nU={}\nZ={}\nV={}\nT={}\nA2={}\nOE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\n",
+        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nP={}\nU={}\nZ={}\nV={}\nT={}\nA2={}\nOE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\n",
         sanitize(snap.active_station.as_deref().unwrap_or("")),
         sanitize(snap.active_name.as_deref().unwrap_or("")),
         mode_str,
@@ -196,6 +211,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
         header_gen,
         footer_gen,
         toast_gen,
+        modal_gen,
         if snap.playing { 1 } else { 0 },
         if snap.paused { 1 } else { 0 },
         if snap.auto_paused { 1 } else { 0 },
@@ -304,6 +320,7 @@ pub fn write_bridge_module(scripts_dir: &Path) -> std::io::Result<()> {
              header_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
              footer_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
              toast_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
+             modal_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
          }}\n",
         HEADER_BUF.addr_hex(),
         BUF0[0].addr_hex(),
@@ -325,6 +342,9 @@ pub fn write_bridge_module(scripts_dir: &Path) -> std::io::Result<()> {
         TOAST_UI_SLOT.addr_hex(),
         TOAST_W,
         TOAST_H,
+        MODAL_UI_SLOT.addr_hex(),
+        MODAL_W,
+        MODAL_H,
     );
     fs::write(target, content)
 }
@@ -344,6 +364,7 @@ pub fn clear_bridge_module(scripts_dir: &Path) {
              header_ui = nil :: any,\n\
              footer_ui = nil :: any,\n\
              toast_ui = nil :: any,\n\
+             modal_ui = nil :: any,\n\
          }\n",
     );
 }

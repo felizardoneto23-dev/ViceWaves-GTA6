@@ -3,8 +3,8 @@
 //! Supports MP3, WAV, OGG, FLAC, M4A/AAC, per-podcast resume, DJ vinhetas, and game ducking.
 
 use crate::bridge::{
-    publish_state, write_footer_surface, write_header_surface, write_tile_surface,
-    write_toast_surface, StorageCmdPoller, MAX_TILE_SLOTS,
+    publish_state, write_footer_surface, write_header_surface, write_modal_surface,
+    write_tile_surface, write_toast_surface, StorageCmdPoller, MAX_TILE_SLOTS,
 };
 use crate::native_meta;
 use crate::stations::{
@@ -12,8 +12,9 @@ use crate::stations::{
     SavedStationProgress, Station, StationMode, StationSummary, TrackInfo,
 };
 use crate::ui_render::{
-    render_footer, render_header, render_tile_card, render_toast, render_wheel_tile,
-    FooterRenderArgs, HeaderRenderArgs, TileRenderArgs, ToastRenderArgs, TILE_DIM,
+    render_footer, render_header, render_slot_modal, render_tile_card, render_toast,
+    render_wheel_tile, FooterRenderArgs, HeaderRenderArgs, SlotModalItem, SlotModalRenderArgs,
+    TileRenderArgs, ToastRenderArgs, TILE_DIM,
 };
 use image::RgbaImage;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
@@ -926,6 +927,16 @@ pub enum PlayerCmd {
         #[serde(default)]
         accent: Option<String>,
     },
+    SetUiState {
+        #[serde(default)]
+        wheel_slots: Option<Vec<String>>,
+        #[serde(default)]
+        modal_open: Option<bool>,
+        #[serde(default)]
+        modal_target: Option<String>,
+        #[serde(default)]
+        modal_idx: Option<usize>,
+    },
     #[serde(skip)]
     Shutdown,
 }
@@ -1042,6 +1053,11 @@ struct EngineState {
     last_header_key: String,
     last_footer_key: String,
     last_tile_keys: [String; MAX_TILE_SLOTS],
+    wheel_slots: Vec<String>,
+    modal_open: bool,
+    modal_target: Option<String>,
+    modal_idx: usize,
+    last_modal_key: String,
 }
 
 impl EngineState {
@@ -1053,6 +1069,21 @@ impl EngineState {
         let mut stations = scan_stations(&stations_dir);
         let station_covers = Self::decode_station_covers(&mut stations);
         Self::export_wheel_tiles(&scripts_dir, &stations, &station_covers);
+        let mut default_wheel_slots: Vec<String> = Vec::new();
+        for st in &stations {
+            if default_wheel_slots.len() < 4 && st.wheel == Some(true) {
+                default_wheel_slots.push(st.id.clone());
+            }
+        }
+        for st in &stations {
+            if default_wheel_slots.len() < 4
+                && !default_wheel_slots.contains(&st.id)
+                && st.wheel != Some(false)
+                && !st.club
+            {
+                default_wheel_slots.push(st.id.clone());
+            }
+        }
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -1093,6 +1124,11 @@ impl EngineState {
             last_header_key: String::new(),
             last_footer_key: String::new(),
             last_tile_keys: std::array::from_fn(|_| String::new()),
+            wheel_slots: default_wheel_slots,
+            modal_open: false,
+            modal_target: None,
+            modal_idx: 4,
+            last_modal_key: String::new(),
         };
         engine.rebuild_radio_clocks();
         engine
@@ -1963,9 +1999,14 @@ impl EngineState {
                 .map(|p| p.position_secs)
                 .unwrap_or(0.0);
             let saved_sec = saved_pos.round() as u64;
+            let wheel_slot = self
+                .wheel_slots
+                .iter()
+                .position(|id| id == &st.id)
+                .map(|p| p + 1);
 
             let tile_key = format!(
-                "{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{:?}",
                 self.cover_epoch,
                 st.id,
                 st.name,
@@ -1978,6 +2019,7 @@ impl EngineState {
                 saved_sec,
                 is_active,
                 is_paused,
+                wheel_slot,
             );
             if tile_key != self.last_tile_keys[idx] {
                 let cover = self.station_covers.get(idx).and_then(|c| c.as_ref());
@@ -1993,9 +2035,80 @@ impl EngineState {
                     saved_pos,
                     is_active,
                     is_paused,
+                    wheel_slot,
                 });
                 let _ = write_tile_surface(idx, &rgba);
                 self.last_tile_keys[idx] = tile_key;
+            }
+        }
+
+        // 2b. Favorite / Replace Car Slot Modal (560 x 392)
+        if self.modal_open {
+            if let Some(target_id) = self.modal_target.as_deref() {
+                if let Some((t_idx, t_st)) = self
+                    .stations
+                    .iter()
+                    .enumerate()
+                    .find(|(_, s)| s.id == target_id)
+                {
+                    let modal_key = format!(
+                        "{}|{}|{}|{}",
+                        self.cover_epoch,
+                        t_st.id,
+                        self.modal_idx,
+                        self.wheel_slots.join(","),
+                    );
+                    if modal_key != self.last_modal_key {
+                        let t_cur_slot = self
+                            .wheel_slots
+                            .iter()
+                            .position(|id| id == &t_st.id)
+                            .map(|p| p + 1);
+                        let t_cover = self.station_covers.get(t_idx).and_then(|c| c.as_ref());
+                        let mut slots_ui: Vec<SlotModalItem<'_>> = Vec::with_capacity(4);
+                        for slot_i in 0..4 {
+                            let sid = self
+                                .wheel_slots
+                                .get(slot_i)
+                                .map(String::as_str)
+                                .unwrap_or("");
+                            let found = self
+                                .stations
+                                .iter()
+                                .enumerate()
+                                .find(|(_, s)| s.id == sid);
+                            if let Some((s_idx, s_st)) = found {
+                                slots_ui.push(SlotModalItem {
+                                    slot_num: slot_i + 1,
+                                    station_name: &s_st.name,
+                                    subtitle: &s_st.subtitle,
+                                    cover: self.station_covers.get(s_idx).and_then(|c| c.as_ref()),
+                                    accent_hex: &s_st.accent,
+                                    is_same_as_target: s_st.id == t_st.id,
+                                });
+                            } else {
+                                slots_ui.push(SlotModalItem {
+                                    slot_num: slot_i + 1,
+                                    station_name: "(Vazio)",
+                                    subtitle: "",
+                                    cover: None,
+                                    accent_hex: "#71717a",
+                                    is_same_as_target: false,
+                                });
+                            }
+                        }
+                        let rgba = render_slot_modal(&SlotModalRenderArgs {
+                            target_name: &t_st.name,
+                            target_cover: t_cover,
+                            target_accent_hex: &t_st.accent,
+                            target_current_slot: t_cur_slot,
+                            selected_slot: self.modal_idx.clamp(1, 4),
+                            slots: &slots_ui,
+                        });
+                        let _ = write_modal_surface(&rgba);
+                        self.last_modal_key = modal_key;
+                    }
+                }
             }
         }
 
@@ -2231,6 +2344,25 @@ impl EngineState {
                 accent,
             } => {
                 self.render_custom_toast(&title, &subtitle, accent.as_deref());
+            }
+            PlayerCmd::SetUiState {
+                wheel_slots,
+                modal_open,
+                modal_target,
+                modal_idx,
+            } => {
+                if let Some(ws) = wheel_slots {
+                    self.wheel_slots = ws;
+                }
+                if let Some(mo) = modal_open {
+                    self.modal_open = mo;
+                }
+                if let Some(mt) = modal_target {
+                    self.modal_target = if mt.is_empty() { None } else { Some(mt) };
+                }
+                if let Some(mi) = modal_idx {
+                    self.modal_idx = mi.clamp(1, 4);
+                }
             }
         }
         true
