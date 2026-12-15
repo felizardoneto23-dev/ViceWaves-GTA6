@@ -27,7 +27,7 @@ Como instalar ESTE PACK DE MÚSICAS (1 clique):
 2. Extraia este arquivo `.zip` em qualquer pasta temporária do seu PC.
 3. Dê um duplo clique em `Instalar_Pack_ViceWaves.bat`
    (ele encontra a pasta do VODKA automaticamente ou abre a janela para você selecionar;
-    copia todas as 11 estações + vinhetas + clubs.json para `scripts\\vicewaves_stations\\`).
+    copia todas as {stations_count} estações + vinhetas + clubs.json para `scripts\\vicewaves_stations\\`).
 
 Dica: Se o jogo já estiver aberto após copiar manualmente, aperte `F11` dentro do painel `F3`!
 """
@@ -111,7 +111,10 @@ def build_pack(stations_dir: Path, dist_dir: Path, version: str) -> Path:
     with zipfile.ZipFile(
         zip_path, mode="w", compression=zipfile.ZIP_STORED, allowZip64=True
     ) as zf:
-        zf.writestr("LEIA-ME_PACK.txt", README_PACK.format(version=version).encode("utf-8"))
+        zf.writestr(
+            "LEIA-ME_PACK.txt",
+            README_PACK.format(version=version, stations_count=len(station_dirs)).encode("utf-8"),
+        )
         zf.writestr("Instalar_Pack_ViceWaves.bat", INSTALLER_BAT.encode("utf-8"))
         for src_path, arcname in files_to_pack:
             zf.write(src_path, arcname=arcname)

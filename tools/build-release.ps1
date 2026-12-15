@@ -85,11 +85,11 @@ if ($Publish) {
     $RepoSlug = "felizardoneto23-dev/ViceWaves-GTA6"
     $Tag = "v$Version"
     $NotesFile = Join-Path $DistDir "RELEASE_NOTES_$Version.md"
-    $Notes = @"
-# ViceWaves v$Version
+    $Notes = @'
+# ViceWaves v__VERSION__
 
 ## Como instalar (1 clique, sem PowerShell!)
-1. Baixe o arquivo **$StageName.zip** logo abaixo em **Assets**.
+1. Baixe o arquivo **__STAGE__.zip** logo abaixo em **Assets**.
 2. Extraia o `.zip` em qualquer pasta do seu PC.
 3. **Feche o GTA VI (`vodka.exe`)**.
 4. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
@@ -97,14 +97,14 @@ if ($Publish) {
 ## Já tem o ViceWaves instalado?
 - Se já instalou antes, basta fechar o GTA VI e dar **duplo clique em `Atualizar_ViceWaves.bat`** dentro da sua pasta do VODKA — **todas as suas músicas, capas, packs e baladas (`clubs.json`) são preservadas!**
 
-## Novidades da v$Version
+## Novidades da v__VERSION__
 - **Tecla `L` dentro do `F3` (Ligar/Desligar):** trocamos `F4` por `L` no painel `F3` para nunca conflitar nem abrir o Menu do VISE em cima das rádios.
 - **Roda de Rádios Nativa Resiliente:** espera e reconecta os slots nativos do carro automaticamente mesmo quando o jogo demora para desbloquear as estações.
 - **Calibração BS.1770 e Robustez de Troca Rápida:** volume calibrado ao áudio nativo do jogo, sem congelamentos ao trocar música/estação rápido no `F3`, e sincronização em duas vias com baladas (`F3` + `B`).
 - **Vinhetas Contextuais e Conectadas (`__<Faixa>`):** vinhetas dinâmicas por contexto (noite, chuva, direção, perseguição, balada, aberturas/encerramentos de podcast) com transição contínua e conexão automática com a faixa alvo (`Noite + Receba -> Starboy`, `Pedrada do Criador -> Pra Inveja é Tchau`).
-- **Todas as 11 Estações Base Incluídas:** templates completos com `station.ini` e capas para `01_CDR_2000` até `11_Chuva_e_Madrugada` (incluindo Forró & Sertanejo e Chuva & Madrugada).
+- **Todas as 12 Estações Base Incluídas:** templates completos com `station.ini` e capas para `01_CDR_2000` até `12_MPBrazil` (incluindo MPBrazil, Forró & Sertanejo e Chuva & Madrugada).
 - **Instalador e Atualizador 1-Clique:** `Instalar_ViceWaves.bat` e `Atualizar_ViceWaves.bat` preservam todas as suas músicas, capas, packs e `clubs.json`.
-"@
+'@.Replace('__VERSION__', $Version).Replace('__STAGE__', $StageName)
     Set-Content -Path $NotesFile -Value $Notes -Encoding UTF8
 
     $prevEap = $ErrorActionPreference
