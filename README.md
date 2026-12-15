@@ -1,97 +1,141 @@
-# ViceWaves — Custom Radio, Podcasts & 3D Nightclubs for GTA VI (VISE)
+# ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-**ViceWaves** é um mod open-source para **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** que traz **suas próprias músicas, podcasts e áudio 3D de balada** para dentro do jogo — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates como a **NINE1NINE**.
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.3.0)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/MOD-DE-RADIO/releases/latest)
 
-> **1 pasta = 1 estação** (`cover.png`, músicas em MP3/WAV/OGG/FLAC/M4A, subpasta `hits/` para primeira fileira e `vinhetas/` para sua voz entre as faixas).
+**ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
-## Recursos (v0.2.0)
+> **ATENÇÃO — Onde baixar para jogar:**
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.3.0-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/MOD-DE-RADIO/releases/latest)**.
 
-- **Roda nativa do carro + nomes reais ao vivo:** coloca 4 estações na barra `L1`/`R1` do GTA VI com capa customizada, **título e artista em tempo real** no HUD nativo, sem estragar rádios como Symphony FM ou Flash FM.
-- **Troca de slots ao vivo dentro do jogo:** no menu `F3`, aperte **`1`**, **`2`**, **`3`** ou **`4`** sobre qualquer estação para colocá-la na hora no carro e na caixinha da casa (salva automaticamente!).
-- **Relógio FM real + Modo Podcast:**
-  - **`mode = radio`**: relógio contínuo em segundo plano (você troca de rádio ou sai do carro e a programação continua avançando), normalizador de volume estilo broadcast, corte de silêncio final e prioridade para `hits/`.
-  - **`mode = podcast`**: ordem sequencial dos episódios salvando o **segundo exato** onde você parou.
-- **Baladas 3D estilo AAA (`clubs.json`):** pré-configurado para a **NINE1NINE**, com modo **ClubPA** (sub-grave de pista, reverb estereofônico, oclusão por cômodo no banheiro/corredor e grave abafado na porta de fora), silenciando em `-144 dB` a música original da boate sem cortar vozes de NPCs ou animações de dança.
-- **Ducking automático estilo Rockstar:** abaixa suavemente (`160 ms` ataque / `650 ms` retorno) quando **você** conversa, interage com NPCs ou entra em cutscene — ignorando conversas aleatórias da multidão.
-- **Áudio espacial 3D no mundo:** som vazando de fora do carro estacionado (`26m`), caixinhas da casa respeitando o nível nativo *Baixo/Médio/Alto*, caixinha portátil (`F3 -> C`) e trava anti-vazamento na tela de loading.
-- **100% compatível com DLSS Frame Generation e zero conflitos de teclas:** renderização de UI via *shared memory* + `vise.ui.canvas_*`, mantendo `F5`–`F10` do VODKA intactos.
-- **Multi-player ready (bônus):** inclui o resource inicial compatível com **VI:MP** em `vimp-resource/vicewaves/`.
-- **Zero arquivos protegidos por direitos autorais:** o repositório e a release trazem apenas código original, capas originais e pequenas demos sintéticas em `.wav`. Cada jogador coloca seus próprios áudios nas pastas.
+---
 
-## Requisitos
+## Instalação em 3 Passos (1 Clique, Sem Complicação)
 
-- Windows x64 + **VODKA** (ou runner compatível com **GTA VI 1.0.2.1**)
-- **VISE v0.5.0+** instalado na pasta do jogo (com `enable_overlay = true` no `vise.ini`)
+### Pré-requisitos
+- Windows 10/11 (64 bits) com **VODKA** (`GTA VI 1.0.2.1`)
+- **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
-## Instalação rápida (1 clique)
+### Passo a passo
+1. Baixe **`ViceWaves-v0.3.0-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/MOD-DE-RADIO/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
+3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
+   - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
+   - Copia o plugin `.asi`, o script `.luau`, ativa `enable_overlay = true` no `vise.ini` e **nunca apaga suas músicas**.
+4. Abra o jogo pelo VODKA e aperte **`F3`** (ou **`LB + D-Pad Cima`** no controle) para abrir a grade de rádios!
 
-1. Baixe e extraia **`ViceWaves-v0.2.0-windows-x64.zip`**.
-2. **Feche o GTA VI (`vodka.exe`)** e execute no PowerShell:
-   ```powershell
-   .\tools\install-vicewaves.ps1 -Target "C:\Jogos_C\GTA_VI_Vodka"
-   ```
-3. Abra o jogo e aperte **`F3`** (ou **`LB + D-Pad Cima`** no controle).
+---
 
-## Pastas incluídas em `scripts\vicewaves_stations\`
+## Como Atualizar Quando Sair Versão Nova
 
-- `01_CDR_2000` — Pop, Nu-Metal & R&B 2000–2009 (`Radio`)
-- `02_Rewind_80_90` — Flashback 80s & 90s (`Radio`)
-- `03_SubZero_140` — Dubstep, Riddim & Grave Pesado (`Radio`)
-- `04_Afterhours` — House, Techno & Festival EDM (`Radio`)
-- `05_Brasilidades_FM` — MPB, Rock Nacional & Pagode 90 (`Radio`)
-- `06_Baile_da_Rua` — Funk, Trap BR & Paredão (`Radio`)
-- `07_Modo_Foco` — Academia, BPM Alto & Hype (`Radio` + `vinhetas/`)
-- `08_Estudio_Talk` — Episódios Longos & Novidades (`Podcast`, retoma no segundo exato)
-- `09_Balada_VIP` — Pista VIP • Funk & Eletrônica 3D (`club = true`, toca automático na NINE1NINE)
+Quando houver atualização do mod (seja depois de um update do VODKA ou de recursos novos do ViceWaves):
 
-Você pode criar novas pastas, subpastas `hits/` (músicas principais da primeira fila) ou `vinhetas/` e recarregar dentro do jogo com **`F11`**.
+1. **Feche o GTA VI (`vodka.exe`)**.
+2. Abra a pasta do VODKA e dê um **duplo clique em `Atualizar_ViceWaves.bat`**.
+3. Pronto! Ele baixa a versão mais recente aqui do GitHub, confere a integridade **SHA-256** e atualiza apenas o plugin e o script.
+   - **Suas músicas, capas, packs e baladas (`clubs.json`) ficam 100% intactos!**
 
-## Sistema de Packs Automáticos (`.zip` / `.vwpack`)
+---
 
-Quer compartilhar ou instalar packs de rádios da comunidade sem complicação?
+## Como Colocar Suas Músicas e Packs (`.vwpack` / `.zip`)
 
-- **Para instalar um pack:** basta jogar o arquivo `.zip` ou `.vwpack` dentro de `scripts\vicewaves_stations\` (ou em `scripts\vicewaves_stations\packs\`). Ao abrir o jogo — ou **ao vivo apertando `F11` dentro do `F3`** — o ViceWaves extrai com segurança (aceitando apenas áudios, capas, `station.ini` e `clubs.json`), atualiza as estações e move o arquivo processado para `.packs_installed/`.
-- **Para exportar uma estação sua em `.vwpack`:**
-  ```powershell
-  .\tools\export-pack.ps1 -StationDir "C:\Jogos_C\GTA_VI_Vodka\scripts\vicewaves_stations\05_Brasilidades_FM"
-  ```
+> Este repositório **não** inclui MP3s protegidos por direitos autorais — vêm apenas pastas prontas com capas e pequenos áudios de teste.
 
-## Controles (sem conflito com VODKA `F5`–`F10`)
+### Jeito 1 — Jogando seus MP3 / WAV / FLAC / M4A nas pastas
+Abra dentro da pasta do VODKA:
+```text
+scripts\vicewaves_stations\
+```
+Cada pasta dentro dela vira um quadradinho no painel **`F3`**:
+- Coloque seus arquivos `.mp3`, `.wav`, `.ogg`, `.flac` ou `.m4a` dentro da pasta da estação que quiser.
+- **(Opcional)** Crie/use a subpasta **`hits\`** dentro da estação para músicas que devem ter prioridade na rotação (2 hits : 1 faixa normal).
+- **(Opcional)** Crie/use a subpasta **`vinhetas\`** para locuções/vinhetas de DJ que tocam a cada X músicas.
+- Aperte **`F11`** com o painel `F3` aberto para recarregar as músicas na hora, sem fechar o jogo!
+
+### Jeito 2 — Instalando Packs prontos da comunidade (`.vwpack` / `.zip`)
+1. Pegue o arquivo `.vwpack` ou `.zip` de um pack.
+2. Jogue ele em `scripts\vicewaves_stations\packs\`.
+3. Ao abrir o jogo (ou apertar **`F11`** dentro do `F3`), o ViceWaves extrai com segurança e move o arquivo instalado para `.packs_installed\`.
+
+Para criar um pack da sua estação e compartilhar com amigos:
+```powershell
+.\tools\export-pack.ps1 -StationDir "C:\Jogos_C\GTA_VI_Vodka\scripts\vicewaves_stations\05_Brasilidades_FM"
+```
+
+---
+
+## Roda Nativa do Carro (`L1`/`R1`) + Favoritos `[1..4]`
+
+- No menu **`F3`**, navegue até qualquer estação e aperte **`F`** (ou direto **`1`**, **`2`**, **`3`** ou **`4`**) para colocar aquela rádio direto na roda nativa do carro (`L1`/`R1`) e nas caixinhas da casa.
+- Os títulos, artistas e capas aparecem no HUD nativo do jogo — mantendo intactas todas as outras rádios originais.
+- O prompt nativo `[R2] DANÇAR` funciona normalmente com todas as estações na roda.
+
+---
+
+## Sistema de Baladas 3D (`clubs.json`)
+
+As baladas ficam em `scripts\vicewaves_stations\clubs.json` (já vem com a **NINE1NINE** configurada):
+- **Marcar/desmarcar um bar ou boate no jogo:** vá até o local a pé, abra o **`F3`** e aperte **`B`**. Ele salva no `clubs.json` e aplica acústica de pista (sub-grave, reverb estereofônico e grave abafado do lado de fora).
+- **Recursos configuráveis no `clubs.json`:**
+  - **`entry_track`**: música que dispara do `0:00` assim que você entra na boate e depois segue a estação normal.
+  - **`mission_entry_track`**: música especial só quando entra durante uma missão (sem precisar saber o nome da missão antes).
+  - **`schedule`**: troca a estação por horário e dia da semana (`start_hour`, `end_hour`, `days`).
+  - **`rotation`**: alterna entre estilos a cada X minutos sem cortar a música atual no meio.
+
+---
+
+## Novidades da v0.3.0
+
+- **Instalador e Atualizador 1-Clique:** `Instalar_ViceWaves.bat` com detecção automática da pasta do VODKA + `Atualizar_ViceWaves.bat` direto pelas Releases do GitHub com validação SHA-256.
+- **Rotação Inteligente de Rádio:** nunca repete a mesma faixa no ciclo, lembra as últimas 8 músicas por estação e separa músicas do mesmo artista principal (inclusive feats) por até 4 outros artistas.
+- **Baladas v2:** suporte a `entry_track`, `mission_entry_track` + detecção segura de missão, `schedule` por dia/horário, `rotation` de estilos sem cortes bruscos e sync em duas vias com `clubs.json`.
+- **Tela limpa:** removido o popup automático lateral de troca de música durante o gameplay.
+
+---
+
+## Deu Problema? Solução Rápida
+
+| Problema | Como resolver |
+| --- | --- |
+| **Windows mostrou tela azul *"O Windows protegeu o computador"* (SmartScreen)** | Clique em **"Mais informações"** → **"Executar assim mesmo"**. Isso acontece porque o `.bat` foi baixado da internet e não tem assinatura paga. |
+| **Apertei `F3` no jogo e não abriu nada** | 1) Confira se o **VISE v0.5.0+** (`vise_core.dll`) está instalado na pasta do VODKA.<br>2) Abra o arquivo `vise.ini` na pasta do VODKA e confirme que está escrito `enable_overlay = true`.<br>3) Veja se o arquivo `plugins\vicewaves_audio.asi` está na pasta `plugins\`. |
+| **Erro de *"arquivo em uso"* ou *"Acesso negado"* ao instalar/atualizar** | O GTA VI (`vodka.exe`) ainda está aberto. Feche o jogo completamente (se precisar, confira no Gerenciador de Tarefas) e rode o `.bat` de novo. |
+| **Estação aparece no `F3`, mas diz pasta vazia** | Coloque os áudios (`.mp3`, `.wav`, `.flac`, `.ogg`, `.m4a`) dentro da pasta da estação em `scripts\vicewaves_stations\Nome_Da_Estacao\` e aperte **`F11`** no `F3`. |
+| **Quero desligar o mod sem apagar minhas músicas** | Aperte **`F3`** → **`F4`** dentro do jogo, ou rode `tools\toggle-vicewaves.ps1` fora do jogo. |
+
+---
+
+## Controles Completos (Zero Conflito com `F5`–`F10` do VODKA)
 
 | Ação | Teclado | Controle (Xbox / PS) |
 | --- | --- | --- |
-| Abrir / fechar grade | **`F3`** (`Backspace` p/ fechar) | **`LB + D-Pad Cima`** (`B` / `O` p/ fechar) |
-| Navegar estações | **Setas** | **D-Pad** |
-| Favoritar / colocar estação no carro *(abre modal visual com F3 aberto)* | **`F`** *(ou direto `1`–`4`)* | — |
+| Abrir / fechar painel ViceWaves | **`F3`** (`Backspace` p/ fechar) | **`LB + D-Pad Cima`** (`B` / `O` p/ fechar) |
+| Navegar entre as estações | **Setas** | **D-Pad** |
+| Colocar estação no carro `[1..4]` *(F3 aberto)* | **`F`** ou **`1`** / **`2`** / **`3`** / **`4`** | **`RS`** / **`View`** |
 | Tocar / pausar estação selecionada | **`Enter`** | **`A`** / **`X`** |
-| Play / Pause rápido (mesmo fechado) | **`F2`** | **`Y`** / **`Triângulo`** |
-| Próxima / anterior faixa | **`PageUp` / `PageDown`** | — |
+| Play / Pause rápido *(mesmo com painel fechado)* | **`F2`** | **`Y`** / **`Triângulo`** |
+| Próxima / anterior faixa | **`PageUp` / `PageDown`** | **`RB` / `LB`** *(com F3)* |
 | Avançar / voltar 15s (Podcasts) | **`End` / `Home`** | — |
-| Volume - / + | **`-` / `=`** | **`LT` / `RT`** |
-| Parar (volta ao rádio nativo) | **`Delete`** | **`X`** / **`Quadrado`** |
-| Ativar / Desativar mod *(com F3 aberto)* | **`F4`** | — |
-| Marcar / desmarcar Balada 3D *(com F3 aberto, a pé)* | **`B`** | — |
-| Ligar / desligar Caixinha 3D *(com F3 aberto, a pé)* | **`C`** | — |
-| Alternar Só no Carro / Fone Portátil *(com F3 aberto)* | **`F12`** | — |
-| Trocar aba de categoria *(com F3 aberto)* | **`Q` / `E` / `Tab`** | **`LB` / `RB`** (`L1` / `R1`) |
-| Recarregar pastas / `clubs.json` *(com F3 aberto)* | **`F11`** | — |
+| Volume `-` / `+` | **`-` / `=`** | **`LT` / `RT`** |
+| Parar ViceWaves (volta à rádio do jogo) | **`Delete`** | **`X`** / **`Quadrado`** |
+| Ligar / desligar mod *(com F3 aberto)* | **`F4`** | — |
+| Marcar / desmarcar Balada 3D *(a pé, F3 aberto)* | **`B`** | — |
+| Ligar / desligar Caixinha 3D *(a pé, F3 aberto)* | **`C`** | — |
+| Modo Só no Carro vs. Fone Portátil *(F3 aberto)* | **`F12`** | — |
+| Trocar categoria *(F3 aberto)* | **`Q` / `E` / `Tab`** | **`LB` / `RB`** (`L1` / `R1`) |
+| Recarregar músicas / packs / `clubs.json` *(F3 aberto)* | **`F11`** | — |
 
-### Desativar ou reativar rapidamente fora do jogo
+---
 
-```powershell
-.\tools\toggle-vicewaves.ps1 -GameDir "C:\Jogos_C\GTA_VI_Vodka"
-```
+## Para Desenvolvedores (Compilar do Código-Fonte)
 
-## Compilar a partir do código-fonte
-
-Requer Rust (`cargo`, alvo `x86_64-pc-windows-msvc`):
+Requer Rust (`cargo`, target `x86_64-pc-windows-msvc`):
 
 ```powershell
 cd audio-plugin
-cargo test --lib
+cargo test
 cargo build --release
 cd ..
-.\tools\build-release.ps1 -Version 0.2.0
+.\tools\build-release.ps1 -Version 0.3.0
 ```
 
 ## Licença
