@@ -7,6 +7,10 @@
 > **ATENÇÃO — Onde baixar para jogar:**
 > Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.4.2-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
+> ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
+> **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
+> Ele fica na **pasta do jogo, ao lado do `vodka.exe`**. Não precisa baixar de novo nem trocar pasta, e as suas músicas ficam intactas.
+
 ---
 
 ## Instalação em 3 Passos (1 Clique, Sem Complicação)
@@ -25,14 +29,16 @@
 
 ---
 
-## Como Atualizar Quando Sair Versão Nova
+## 🔄 Como Atualizar Quando Sair Versão Nova
 
-Quando houver atualização do mod (seja depois de um update do VODKA ou de recursos novos do ViceWaves):
+**Resumo: feche o jogo → duplo clique em `Atualizar_ViceWaves.bat`.** Só isso.
 
-1. **Feche o GTA VI (`vodka.exe`)**.
-2. Abra a pasta do VODKA e dê um **duplo clique em `Atualizar_ViceWaves.bat`**.
+1. **Feche o GTA VI (`vodka.exe`)**. Com o jogo aberto o Windows trava o plugin e a atualização não entra.
+2. Abra a **pasta do VODKA (onde está o `vodka.exe`)** e dê um **duplo clique em `Atualizar_ViceWaves.bat`**.
 3. Pronto! Ele baixa a versão mais recente aqui do GitHub, confere a integridade **SHA-256** e atualiza apenas o plugin e o script.
    - **Suas músicas, capas, packs e baladas (`clubs.json`) ficam 100% intactos!**
+
+**Não achou o `Atualizar_ViceWaves.bat` na pasta do jogo?** Ele só existe se o mod foi instalado pelo `Instalar_ViceWaves.bat`. Baixe o `.zip` novo em [Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest), extraia e rode o `Instalar_ViceWaves.bat` de novo: é seguro, ele não apaga suas músicas e passa a deixar o atualizador na pasta.
 
 ---
 

@@ -161,4 +161,7 @@ Write-Host ""
 Write-Host "ViceWaves v$VerText instalado com sucesso em: $ResolvedTarget" -ForegroundColor Cyan
 Write-Host "1) Coloque suas musicas MP3/WAV em: $StationsDst" -ForegroundColor White
 Write-Host "2) Abra o jogo e aperte F3 (ou LB + D-Pad Cima) para escolher a radio." -ForegroundColor Yellow
-Write-Host "3) Para atualizar no futuro sem perder musicas: rode Atualizar_ViceWaves.bat" -ForegroundColor White
+Write-Host ""
+Write-Host "PARA ATUALIZAR NO FUTURO (sem perder musicas):" -ForegroundColor Green
+Write-Host "  Feche o jogo e de duplo clique em  Atualizar_ViceWaves.bat" -ForegroundColor Green
+Write-Host "  Ele esta em: $ResolvedTarget  (ao lado do vodka.exe)" -ForegroundColor Green
