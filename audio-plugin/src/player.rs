@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -922,6 +922,75 @@ impl ClubReverb {
     }
 }
 
+/// Scans up to `max_scan_secs` of an audio source in 20 ms windows to find the first
+/// sustained audible audio (`rms >= 0.012` for 40 ms). Returns `0.0` for normal tracks
+/// starting before 1.4 s, or `(audible_secs - 0.20)` so long dead/fade-in intros are skipped.
+fn detect_leading_silence_in_source<S: Source<Item = f32>>(mut src: S, max_scan_secs: f64) -> f64 {
+    let channels = src.channels().max(1) as usize;
+    let sr = src.sample_rate().max(8_000) as usize;
+    let win_frames = (sr / 50).max(1);
+    let max_frames = ((max_scan_secs * sr as f64) as usize).max(win_frames * 2);
+
+    let mut frame_idx = 0usize;
+    let mut win_idx = 0usize;
+    let mut win_frames_acc = 0usize;
+    let mut sq_sum = 0.0f64;
+    let mut consec_audible = 0u32;
+    let mut first_win_idx = 0usize;
+
+    while frame_idx < max_frames {
+        let mut frame_sq = 0.0f64;
+        for c in 0..channels {
+            let Some(sample) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| src.next()))
+                .ok()
+                .flatten()
+            else {
+                return if c == 0 && frame_idx >= max_frames {
+                    (max_scan_secs - 0.5).max(0.0)
+                } else {
+                    0.0
+                };
+            };
+            let s = if sample.is_finite() { sample as f64 } else { 0.0 };
+            frame_sq += s * s;
+        }
+        sq_sum += frame_sq / channels as f64;
+        frame_idx += 1;
+        win_frames_acc += 1;
+
+        if win_frames_acc >= win_frames {
+            let rms = (sq_sum / win_frames_acc as f64).sqrt();
+            if rms >= 0.012 {
+                if consec_audible == 0 {
+                    first_win_idx = win_idx;
+                }
+                consec_audible += 1;
+                if consec_audible >= 2 {
+                    let audible_secs = (first_win_idx * win_frames) as f64 / sr as f64;
+                    return if audible_secs < 1.4 {
+                        0.0
+                    } else {
+                        (audible_secs - 0.20).max(0.0)
+                    };
+                }
+            } else {
+                consec_audible = 0;
+            }
+            win_idx += 1;
+            win_frames_acc = 0;
+            sq_sum = 0.0;
+        }
+    }
+    (max_scan_secs - 0.5).max(0.0)
+}
+
+fn detect_leading_silence_secs(path: &Path) -> f64 {
+    let Ok(decoder) = EngineState::open_decoder_safe(path) else {
+        return 0.0;
+    };
+    detect_leading_silence_in_source(decoder.convert_samples::<f32>(), 16.0)
+}
+
 /// Zero-click real-time stereo spatializer, broadcast loudness normalizer (AGC + soft limiter),
 /// dead-silence tail trimmer, Nightclub PA sub-bass/reverb DSP, and wall low-pass filter (`muffle`).
 struct SpatialSource<S> {
@@ -958,6 +1027,8 @@ struct SpatialSource<S> {
     /// Pre-measured static gain (short voice clips): AGC frozen at this value.
     static_gain: bool,
     silent_frames: u32,
+    tail_env: f32,
+    tail_fade_frames: u32,
     club_reverb: Option<Box<ClubReverb>>,
     pending_right: Option<f32>,
 }
@@ -1008,6 +1079,8 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             kw_r: [Biquad::k_shelf(sr), Biquad::k_highpass(sr)],
             static_gain: false,
             silent_frames: 0,
+            tail_env: 0.15,
+            tail_fade_frames: 0,
             club_reverb: None,
             pending_right: None,
         }
@@ -1343,17 +1416,33 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             self.ctrl.set_pos(cur_pos);
         }
 
-        // Dead-silence tail trimmer: skips silent MP3 outros (> 1.5s near track end) like a live DJ
-        if self.smooth_fade && self.duration_secs >= 25.0 && cur_pos >= self.duration_secs - 18.0 {
-            if raw_l.abs().max(raw_r.abs()) < 0.004 {
-                self.silent_frames = self.silent_frames.saturating_add(1);
-                let limit = ((self.sample_rate.max(8_000) as u64) * 3 / 2) as u32;
-                if self.silent_frames >= limit {
+        // Dead-silence / long-fade outro trimmer (radio music only; podcasts/vinhetas have smooth_fade = false):
+        // glides out cleanly after 1.2s of sustained silence/near-silence in the outro so listeners never think audio stopped.
+        if self.smooth_fade && self.duration_secs >= 25.0 {
+            let tail_window_start = (self.duration_secs - 35.0).max(self.duration_secs * 0.25);
+            let peak_in = raw_l.abs().max(raw_r.abs());
+            let env_alpha = if peak_in > self.tail_env { 0.015 } else { 0.0008 };
+            self.tail_env += env_alpha * (peak_in - self.tail_env);
+
+            if self.tail_fade_frames > 0 {
+                let tail_fade_len = ((self.sample_rate.max(8_000) as f32) * 0.25).max(1.0);
+                let rem_frac = 1.0 - (self.tail_fade_frames as f32 / tail_fade_len);
+                if rem_frac <= 0.0 {
                     self.ctrl.set_pos(self.duration_secs);
                     return None;
                 }
-            } else {
-                self.silent_frames = 0;
+                fade_gain *= smoothstep01(rem_frac);
+                self.tail_fade_frames = self.tail_fade_frames.saturating_add(1);
+            } else if cur_pos >= tail_window_start {
+                if self.tail_env < 0.014 {
+                    self.silent_frames = self.silent_frames.saturating_add(1);
+                    let limit = ((self.sample_rate.max(8_000) as u64) * 12 / 10) as u32;
+                    if self.silent_frames >= limit {
+                        self.tail_fade_frames = 1;
+                    }
+                } else if self.tail_env >= 0.018 {
+                    self.silent_frames = 0;
+                }
             }
         }
 
@@ -2682,6 +2771,15 @@ impl EngineState {
             } else if let Ok(fresh) = Self::open_decoder_safe(&track.path) {
                 // Fallback to clean start at 0:00 if rodio/symphonia rejected or panicked during seek
                 decoder = fresh;
+            }
+        } else if !is_vinheta && smooth_fade && known_dur >= 25.0 {
+            let lead_skip = detect_leading_silence_secs(&track.path);
+            if lead_skip >= 1.2 && lead_skip < known_dur - 15.0 {
+                if Self::try_seek_safe(&mut decoder, lead_skip) {
+                    actual_offset = lead_skip;
+                } else if let Ok(fresh) = Self::open_decoder_safe(&track.path) {
+                    decoder = fresh;
+                }
             }
         }
 
@@ -4957,5 +5055,118 @@ mod tests {
             &out[3],
             PlayerCmd::SetDuck { factor, .. } if (*factor - 1.0).abs() < 1e-5
         ));
+    }
+
+    struct VecStereoSource {
+        data: Vec<f32>,
+        idx: usize,
+        sample_rate: u32,
+    }
+
+    impl VecStereoSource {
+        fn new(samples_interleaved: Vec<f32>, sample_rate: u32) -> Self {
+            Self {
+                data: samples_interleaved,
+                idx: 0,
+                sample_rate,
+            }
+        }
+    }
+
+    impl Iterator for VecStereoSource {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            let v = self.data.get(self.idx).copied()?;
+            self.idx += 1;
+            Some(v)
+        }
+    }
+
+    impl Source for VecStereoSource {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> u16 {
+            2
+        }
+        fn sample_rate(&self) -> u32 {
+            self.sample_rate
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            Some(Duration::from_secs_f64(
+                (self.data.len() / 2) as f64 / self.sample_rate as f64,
+            ))
+        }
+    }
+
+    #[test]
+    fn leading_silence_detector_skips_long_intro_and_keeps_normal_start() {
+        let sr = 48_000usize;
+        // 1) Normal song: 0.4s near-silence + loud tone -> returns 0.0 (no skip)
+        let mut normal = vec![0.002f32; (sr as f64 * 0.4) as usize * 2];
+        normal.extend(vec![0.4f32; sr * 2]);
+        let skip_normal = detect_leading_silence_in_source(
+            VecStereoSource::new(normal, sr as u32),
+            16.0,
+        );
+        assert_eq!(skip_normal, 0.0);
+
+        // 2) Long silent/quiet intro: 6.0s of -46 dBFS noise + loud hit -> returns ~5.8s
+        let mut long_intro = vec![0.005f32; sr * 6 * 2];
+        long_intro.extend(vec![0.4f32; sr * 2]);
+        let skip_long = detect_leading_silence_in_source(
+            VecStereoSource::new(long_intro, sr as u32),
+            16.0,
+        );
+        assert!(
+            (skip_long - 5.8).abs() <= 0.1,
+            "expected ~5.8s skip, got {skip_long}"
+        );
+    }
+
+    #[test]
+    fn outro_silence_trimmer_cuts_long_quiet_tail_early() {
+        let sr = 48_000usize;
+        // 35s track: 10s audible (0.5 amplitude), then 25s quiet hiss (0.006, ~ -44 dBFS)
+        let mut samples = Vec::with_capacity(sr * 35 * 2);
+        samples.extend(std::iter::repeat(0.5f32).take(sr * 10 * 2));
+        samples.extend(std::iter::repeat(0.006f32).take(sr * 25 * 2));
+
+        let ctrl = Arc::new(SpatialControl::new());
+        let src = SpatialSource::new(
+            VecStereoSource::new(samples, sr as u32),
+            ctrl,
+            0.0,
+            35.0,
+            true,
+        );
+        let out_samples = src.count();
+        let out_secs = (out_samples / 2) as f64 / sr as f64;
+        assert!(
+            out_secs >= 10.5 && out_secs < 14.0,
+            "expected quiet outro cut between 10.5s and 14.0s, got {out_secs:.2}s"
+        );
+    }
+
+    #[test]
+    fn outro_silence_trimmer_does_not_cut_podcasts_without_smooth_fade() {
+        let sr = 48_000usize;
+        let mut samples = Vec::with_capacity(sr * 30 * 2);
+        samples.extend(std::iter::repeat(0.4f32).take(sr * 5 * 2));
+        samples.extend(std::iter::repeat(0.001f32).take(sr * 25 * 2));
+
+        let ctrl = Arc::new(SpatialControl::new());
+        let src = SpatialSource::new(
+            VecStereoSource::new(samples, sr as u32),
+            ctrl,
+            0.0,
+            30.0,
+            false,
+        );
+        let out_secs = (src.count() / 2) as f64 / sr as f64;
+        assert!(
+            (out_secs - 30.0).abs() < 0.05,
+            "podcast/non-smooth track should not be trimmed early, got {out_secs:.2}s"
+        );
     }
 }
