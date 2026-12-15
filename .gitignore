@@ -3,3 +3,11 @@
 **/.vicewaves_state.json
 **/__pycache__/
 *.pyc
+/tools/.venv/
+/tools/*.wav
+/tools/*.mp3
+/OUVIR/
+/tools/.cache_vozes/
+/tools/.cache_vozes_loucas/
+/tools/.risadas/
+/tools/risadas_prontas/

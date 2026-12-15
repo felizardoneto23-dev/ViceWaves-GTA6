@@ -971,7 +971,7 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     };
     let pwr_px = 11.5f32;
     let pwr_tw = measure_text_width(&f.semibold, pwr_px, pwr_text, 0.45);
-    let pwr_key_tw = measure_text_width(&f.mono, 10.5, "F4", 0.2) + 11.0;
+    let pwr_key_tw = measure_text_width(&f.mono, 10.5, "L", 0.2) + 11.0;
     let pwr_w = (12.0 + 8.0 + 7.0 + pwr_tw + 9.0 + pwr_key_tw + 10.0).ceil();
     let pwr_x = mode_x - 8.0 - pwr_w;
     let (p_bg, p_border, p_fg, dot_col) = if args.mod_enabled {
@@ -1002,7 +1002,7 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
         p_fg,
         0.45,
     );
-    c.draw_keycap(ptx + pwr_tw + 9.0, ctrl_y + 6.0, 20.0, "F4", 10.5);
+    c.draw_keycap(ptx + pwr_tw + 9.0, ctrl_y + 6.0, 20.0, "L", 10.5);
 
     // Row 2: Category filter pills (`Todas`, `Décadas`, `Eletrônica & Bass`, `Brasil`, `Treino & Podcasts`)
     let pill_y = 77.0f32;
@@ -1260,7 +1260,7 @@ fn footer_hint_groups(has_track: bool, pwr_lbl: &'static str) -> Vec<Vec<FooterH
         player.push(("Home/End", "±15s", 4));
     }
     let world = vec![("B", "Balada", 5), ("C", "Caixinha", 5)];
-    let system = vec![("F3", "Fechar", 0), ("F4", pwr_lbl, 4), ("F11", "Atualizar", 6)];
+    let system = vec![("F3", "Fechar", 0), ("L", pwr_lbl, 4), ("F11", "Atualizar", 6)];
     vec![station, player, world, system]
 }
 

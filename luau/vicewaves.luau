@@ -397,6 +397,15 @@ local loaded_wheel_pics: { [number]: string } = {}
 local wheel_setup_done = false
 local wheel_setup_attempts = 0
 local wheel_retry_timer = 1.0
+-- Why the native wheel is not registered yet (logged once per change, never silent).
+local wheel_wait_reason = ""
+
+local function wheel_wait(reason: string)
+    if reason ~= wheel_wait_reason then
+        wheel_wait_reason = reason
+        vise.log("ViceWaves wheel: aguardando - " .. reason)
+    end
+end
 local wheel_owned = false
 local last_wheel_station: string? = nil
 local pending_wheel_key = ""
@@ -1003,17 +1012,28 @@ local function get_wheel_slot_for_station(station_id: string): number?
 end
 
 local function try_setup_native_wheel(dt: number)
-    if wheel_setup_done or wheel_setup_attempts >= 12 then
+    if wheel_setup_done then
         return
     end
-    if not state.connected or #state.stations == 0 or not vise.native.available() then
+    if not state.connected then
+        wheel_wait("script ainda sem conexao com o plugin de audio")
+        return
+    end
+    if #state.stations == 0 then
+        wheel_wait("plugin conectado mas sem estacoes (confira scripts/vicewaves_stations)")
+        return
+    end
+    if not vise.native.available() then
+        wheel_wait("chamadas nativas do jogo indisponiveis")
         return
     end
     local g: any = (vise :: any).gameui
     if type(g) ~= "table" or type(g.available) ~= "function" or not g.available() then
+        wheel_wait("interface do jogo (gameui) ainda nao disponivel")
         return
     end
     if type(g.radio) ~= "table" or type(g.radio.station_add) ~= "function" then
+        vise.log("ViceWaves wheel: este VISE nao tem gameui.radio.station_add; roda nativa desativada (use F3)")
         wheel_setup_done = true
         return
     end
@@ -1022,11 +1042,18 @@ local function try_setup_native_wheel(dt: number)
     if wheel_retry_timer > 0 then
         return
     end
-    wheel_retry_timer = 1.5
+    -- Never give up: the game may unlock its radio list late (loading screens, cutscenes,
+    -- save loading). Retry fast at first, then every 5 s; each try is one native call.
     wheel_setup_attempts += 1
+    wheel_retry_timer = if wheel_setup_attempts < 20 then 1.5 else 5.0
 
     local ok_u, unlocked = pcall(vise.native.call, "AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS", "->i32")
-    if not ok_u or type(unlocked) ~= "number" or unlocked < 22 then
+    if not ok_u or type(unlocked) ~= "number" then
+        wheel_wait("jogo nao respondeu GET_NUM_UNLOCKED_RADIO_STATIONS (" .. tostring(unlocked) .. ")")
+        return
+    end
+    if unlocked < 22 then
+        wheel_wait(string.format("jogo liberou so %d radios (precisa 22 para usar os slots 17-20)", unlocked))
         return
     end
 
@@ -1182,6 +1209,16 @@ local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary
     local slot = 20 - (slot_num - 1)
     local binding = wheel_by_slot[slot]
     local g: any = (vise :: any).gameui
+    if not mod_enabled then
+        -- Disabled mod never registers the car wheel, so slots 1-4 cannot exist yet.
+        emit_cmd({
+            action = "show_toast",
+            title = "ViceWaves esta DESATIVADO",
+            subtitle = "Aperte L (com o F3 aberto) para ligar; as radios entram no carro",
+            accent = "#f59e0b",
+        })
+        return
+    end
     if not wheel_setup_done or binding == nil or type(g) ~= "table" or not g.available() then
         emit_cmd({
             action = "show_toast",
@@ -2024,6 +2061,9 @@ local function poll_game_state(dt: number)
     end
 
     if not mod_enabled then
+        if not wheel_setup_done then
+            wheel_wait("ViceWaves desativado (aperte L no F3; ligue para as radios entrarem no carro)")
+        end
         in_vehicle = VehicleHelpers.current_vehicle() ~= nil
         set_frontend_radio_mute(false)
         set_world_emitter_mute(false)
@@ -2775,8 +2815,9 @@ local function handle_input()
         return
     end
 
-    -- Master Power Switch [F4] inside F3 (zero conflict with VODKA F5..F10 hotkeys!)
-    if key_pressed("F4") then
+    -- Master Power Switch [L = Ligar] inside F3. Not F4: the VISE Menu opens on F4 too,
+    -- so one press toggled ViceWaves AND opened the trainer menu on top of the grid.
+    if key_pressed("L") then
         set_mod_enabled(not mod_enabled, true)
         return
     end
