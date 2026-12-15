@@ -1187,7 +1187,7 @@ pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
         let prompt = ellipsize(
             &f.semibold,
             14.5,
-            "Escolha uma estação e aperte Enter (ou X/A) para tocar",
+            "Escolha uma estação com as setas e aperte Enter (no controle: botão A) para tocar",
             info_w,
         );
         c.draw_text(&f.semibold, 14.5, info_x, thy + 18.0, &prompt, Rgba(244, 244, 245, 255));
@@ -1204,51 +1204,117 @@ pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
         c.draw_text(&f.regular, 12.5, info_x, thy + 39.0, &sub, sub_col);
     }
 
-    // Bottom native keycap row (split left & right)
-    let key_y = 82.0f32;
-    let key_h = 20.0f32;
-    let key_px = 11.5f32;
-    let lbl_px = 12.5f32;
+    // Bottom keycap row, grouped by intent (station | player | system). Every hint has a
+    // priority; when the row would not fit, the least important hints are dropped instead of
+    // overlapping (they remain documented in the README).
+    let key_y = 80.0f32;
+    let key_h = 22.0f32;
+    let key_px = 12.0f32;
+    let lbl_px = 13.0f32;
     let lbl_y = centered_baseline_y(key_y, key_h, lbl_px);
+    let pwr_lbl = if args.mod_enabled { "Desligar" } else { "Ligar" };
+    let has_track = args.active_name.is_some();
 
-    let left_hints: &[(&str, &str)] = &[
-        ("Enter", "Tocar"),
-        ("F", "Favoritar"),
-        ("F2", "Pausar"),
-        ("Del", "Parar"),
-        ("PgUp/Dn", "Faixa"),
-        ("-/+", "Vol"),
-        ("B", "Balada"),
-        ("C", "Caixinha"),
-    ];
-    let mut hx = 22.0f32;
-    for (key, desc) in left_hints {
-        let kw = c.draw_keycap(hx, key_y, key_h, key, key_px);
-        hx += kw + 5.0;
-        let dw = c.draw_text(&f.regular, lbl_px, hx, lbl_y, desc, Rgba(158, 158, 168, 255));
-        hx += dw + 12.0;
-    }
-
-    let pwr_lbl = if args.mod_enabled { "Desativar" } else { "Ativar" };
-    let right_hints: &[(&str, &str)] = &[("F4", pwr_lbl), ("F11", "Atualizar"), ("F3", "Fechar")];
-    let mut right_w = 0.0f32;
-    for (i, (key, desc)) in right_hints.iter().enumerate() {
-        if i > 0 {
-            right_w += 14.0;
-        }
-        right_w += (measure_text_width(&f.mono, key_px, key, 0.2) + 11.0).ceil()
+    let groups = footer_hint_groups(has_track, pwr_lbl);
+    let avail = info_right - 22.0;
+    let placed = fit_footer_hints(&groups, avail, |key, desc| {
+        (measure_text_width(&f.mono, key_px, key, 0.2) + 11.0).ceil()
             + 5.0
-            + measure_text_width(&f.regular, lbl_px, desc, 0.0);
-    }
-    let mut rx = info_right - right_w;
-    for (key, desc) in right_hints {
-        let kw = c.draw_keycap(rx, key_y, key_h, key, key_px);
-        rx += kw + 5.0;
-        let dw = c.draw_text(&f.regular, lbl_px, rx, lbl_y, desc, Rgba(158, 158, 168, 255));
-        rx += dw + 14.0;
+            + measure_text_width(&f.regular, lbl_px, desc, 0.0)
+    });
+
+    let mut hx = 22.0f32;
+    let mut first_group = true;
+    for group in &placed {
+        if group.is_empty() {
+            continue;
+        }
+        if !first_group {
+            // Thin vertical divider between groups
+            c.fill_rect(hx - 2.0, key_y + 4.0, 1.0, key_h - 8.0, Rgba(255, 255, 255, 30));
+            hx += FOOTER_GROUP_GAP - 4.0;
+        }
+        first_group = false;
+        for (key, desc) in group {
+            let kw = c.draw_keycap(hx, key_y, key_h, key, key_px);
+            hx += kw + 5.0;
+            let dw = c.draw_text(&f.regular, lbl_px, hx, lbl_y, desc, Rgba(176, 176, 186, 255));
+            hx += dw + FOOTER_HINT_GAP;
+        }
     }
 
     c.data
+}
+
+const FOOTER_HINT_GAP: f32 = 13.0;
+const FOOTER_GROUP_GAP: f32 = 18.0;
+
+/// `(key, label, priority)` — lower priority number = more important (kept first).
+type FooterHint = (&'static str, &'static str, u8);
+
+fn footer_hint_groups(has_track: bool, pwr_lbl: &'static str) -> Vec<Vec<FooterHint>> {
+    let station = vec![("Enter", "Tocar", 0), ("1-4", "Pôr no carro", 2), ("F", "Favoritos", 3)];
+    let mut player = vec![("F2", "Pausar", 1), ("Del", "Parar", 1), ("-/+", "Volume", 2)];
+    if has_track {
+        player.insert(0, ("PgUp/Dn", "Faixa", 1));
+        player.push(("Home/End", "±15s", 4));
+    }
+    let world = vec![("B", "Balada", 5), ("C", "Caixinha", 5)];
+    let system = vec![("F3", "Fechar", 0), ("F4", pwr_lbl, 4), ("F11", "Atualizar", 6)];
+    vec![station, player, world, system]
+}
+
+/// Drops the least important hints (highest priority number, rightmost first) until the
+/// whole row fits in `avail` pixels. Group order and in-group order are preserved.
+fn fit_footer_hints(
+    groups: &[Vec<FooterHint>],
+    avail: f32,
+    measure: impl Fn(&str, &str) -> f32,
+) -> Vec<Vec<(&'static str, &'static str)>> {
+    let mut keep: Vec<Vec<bool>> = groups.iter().map(|g| vec![true; g.len()]).collect();
+    let row_width = |keep: &Vec<Vec<bool>>| -> f32 {
+        let mut w = 0.0f32;
+        let mut groups_used = 0;
+        for (gi, g) in groups.iter().enumerate() {
+            let mut any = false;
+            for (hi, (k, d, _)) in g.iter().enumerate() {
+                if keep[gi][hi] {
+                    w += measure(k, d) + FOOTER_HINT_GAP;
+                    any = true;
+                }
+            }
+            if any {
+                groups_used += 1;
+            }
+        }
+        w + (groups_used.max(1) - 1) as f32 * FOOTER_GROUP_GAP
+    };
+    while row_width(&keep) > avail {
+        // Find the least important visible hint (ties: the rightmost one).
+        let mut worst: Option<(usize, usize, u8)> = None;
+        for (gi, g) in groups.iter().enumerate() {
+            for (hi, (_, _, p)) in g.iter().enumerate() {
+                if keep[gi][hi] && worst.map(|(_, _, wp)| *p >= wp).unwrap_or(true) {
+                    worst = Some((gi, hi, *p));
+                }
+            }
+        }
+        match worst {
+            Some((gi, hi, p)) if p > 0 => keep[gi][hi] = false,
+            _ => break, // only essential hints left: never drop those
+        }
+    }
+    groups
+        .iter()
+        .enumerate()
+        .map(|(gi, g)| {
+            g.iter()
+                .enumerate()
+                .filter(|(hi, _)| keep[gi][*hi])
+                .map(|(_, (k, d, _))| (*k, *d))
+                .collect()
+        })
+        .collect()
 }
 
 pub struct ToastRenderArgs<'a> {
@@ -1572,6 +1638,24 @@ pub fn render_slot_modal(args: &SlotModalRenderArgs<'_>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footer_hints_drop_least_important_instead_of_overlapping() {
+        let groups = footer_hint_groups(true, "Desligar");
+        let measure = |k: &str, d: &str| (k.chars().count() + d.chars().count()) as f32 * 8.0;
+        // Plenty of room: everything is kept.
+        let all = fit_footer_hints(&groups, 10_000.0, measure);
+        assert_eq!(all.iter().map(|g| g.len()).sum::<usize>(), 13);
+        // Tight room: essentials (priority 0) survive, F11 (priority 6) goes first.
+        let tight = fit_footer_hints(&groups, 420.0, measure);
+        let flat: Vec<&str> = tight.iter().flatten().map(|(k, _)| *k).collect();
+        assert!(flat.contains(&"Enter") && flat.contains(&"F3"));
+        assert!(!flat.contains(&"F11"));
+        // Impossible room: still never drops essentials, never panics.
+        let none = fit_footer_hints(&groups, 1.0, measure);
+        let flat: Vec<&str> = none.iter().flatten().map(|(k, _)| *k).collect();
+        assert_eq!(flat, vec!["Enter", "F3"]);
+    }
 
     #[test]
     fn renders_all_ui_surfaces_with_accents() {

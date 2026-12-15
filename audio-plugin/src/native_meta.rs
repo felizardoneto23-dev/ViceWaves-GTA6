@@ -184,6 +184,20 @@ static DYNAMIC_ARTIST_HASH: AtomicU32 = AtomicU32::new(0);
 static MUTE_STOCK_RADIO: AtomicBool = AtomicBool::new(false);
 static MUTE_WORLD_EMITTERS: AtomicBool = AtomicBool::new(false);
 
+/// Calibration telemetry: the frontend radio level (dB) the GAME itself wanted on its last
+/// `GetFrontendRadioVolumeDb` call (radio slider + Rockstar's own mix ducking), captured even
+/// while we return -100 dB to silence stock radio. `f32` bits; NaN = never observed.
+static GAME_RADIO_DB_BITS: AtomicU32 = AtomicU32::new(0x7FC0_0000);
+static GAME_RADIO_DB_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Latest game-requested frontend radio level in dB and a counter that increases on every
+/// observation (so callers can tell a stale value from a live one). Read-only telemetry.
+pub fn game_radio_db() -> (Option<f32>, u64) {
+    let v = f32::from_bits(GAME_RADIO_DB_BITS.load(Ordering::Relaxed));
+    let seq = GAME_RADIO_DB_SEQ.load(Ordering::Relaxed);
+    (if v.is_finite() { Some(v) } else { None }, seq)
+}
+
 static OBS_LO: AtomicU64 = AtomicU64::new(0);
 static OBS_HI: AtomicU64 = AtomicU64::new(0);
 static OBS_STATION_HASH: AtomicU32 = AtomicU32::new(0);
@@ -568,7 +582,7 @@ mod win64 {
     /// When ViceWaves owns the active radio slot (or plays via F3), returns `-100.0 dB`
     /// hardware silence so stock GTA VI stations NEVER bleed underneath our custom audio!
     unsafe extern "C" fn hook_radio_volume_db(radio_mgr: *const u8) -> f32 {
-        if MUTE_STOCK_RADIO.load(Ordering::Acquire) || radio_mgr.is_null() {
+        if radio_mgr.is_null() {
             return -100.0f32;
         }
         // Replicate the 10-byte null check from bytes 4..14 (`cmp qword [rcx+0x958], 0; jz -100dB`)
@@ -577,11 +591,21 @@ mod win64 {
             return -100.0f32;
         }
         let orig = ORIG_VOL_TRAMP.load(Ordering::Acquire);
-        if orig != 0 {
-            let f: GetRadioVolDbFn = std::mem::transmute(orig as usize);
-            return f(radio_mgr);
+        if orig == 0 {
+            return -100.0f32;
         }
-        -100.0f32
+        // Always ask the game what it wants (pure getter, same call it makes unmuted), and
+        // record it for calibration — then silence it if ViceWaves owns the radio.
+        let f: GetRadioVolDbFn = std::mem::transmute(orig as usize);
+        let want_db = f(radio_mgr);
+        if want_db.is_finite() {
+            GAME_RADIO_DB_BITS.store(want_db.to_bits(), Ordering::Relaxed);
+            GAME_RADIO_DB_SEQ.fetch_add(1, Ordering::Relaxed);
+        }
+        if MUTE_STOCK_RADIO.load(Ordering::Acquire) {
+            return -100.0f32;
+        }
+        want_db
     }
 
     /// Hooks ALL 16 radio & 3D world-emitter `SetVoiceVolumeDb` (`0x04E63040`) call/jmp sites.

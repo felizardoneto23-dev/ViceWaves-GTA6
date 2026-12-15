@@ -572,12 +572,19 @@ local function emit_cmd(payload: { [string]: any })
     end
     cmd_seq += 1
     payload.seq = cmd_seq
+    -- The plugin states in `vicewaves_bridge.luau` which channel it actually listens on:
+    --   uses_events == true  -> host event bus (ABI 1.3+); storage only as fallback on emit failure
+    --   uses_events == false -> plugin polls `.data/vicewaves.json` (ABI 1.1): storage is mandatory
+    --   nil (older plugin)   -> send on both, so no command is ever silently lost
+    local plugin_events = if bridge_info ~= nil then bridge_info.uses_events else nil
     local delivered = false
-    local ev = (vise :: any).events
-    if type(ev) == "table" and type(ev.emit) == "function" then
-        local ok_ev, ev_res = pcall(ev.emit, "vicewaves:cmd", payload)
-        if ok_ev and ev_res ~= false then
-            delivered = true
+    if plugin_events ~= false then
+        local ev = (vise :: any).events
+        if type(ev) == "table" and type(ev.emit) == "function" then
+            local ok_ev, ev_res = pcall(ev.emit, "vicewaves:cmd", payload)
+            if ok_ev and ev_res ~= false and plugin_events == true then
+                delivered = true
+            end
         end
     end
     if not delivered then
@@ -2335,19 +2342,24 @@ local function poll_game_state(dt: number)
                 0.80
             )
             local pan_scale = clamp((_d - 3.5) / 18.0, 0.14, 0.42)
-            spatial_gain = clamp(math.max(0.30, g_val) * 1.42, 0.30, 1.48)
+            -- Minimum-level floor fades out over the last 20% of the range, so walking out of
+            -- the zone is a smooth fade instead of a -7 dB step followed by a hard stop.
+            local edge_fade = clamp((c_range - _d) / math.max(1.0, c_range * 0.20), 0.0, 1.0)
+            local gain_floor = 0.30 * edge_fade
+            spatial_gain = clamp(math.max(gain_floor, g_val) * 1.42, 0.0, 1.48)
             spatial_pan = p_val * pan_scale
-            spatial_muffle = m_val * 0.75
+            -- Same room: only air absorption + crowd (~6 kHz at the far end), not a wall (~1.8 kHz).
+            spatial_muffle = m_val * 0.35
             spatial_reverb = base_rev
             if club_outside then
                 spatial_gain = math.max(0.14, g_val) * 0.52
                 spatial_pan = p_val * 0.72
-                spatial_muffle = clamp(spatial_muffle + 0.52, 0.48, 0.94)
+                spatial_muffle = clamp(m_val * 0.75 + 0.52, 0.48, 0.94)
                 spatial_reverb = 0.04
             elseif (matched_club.room_key or 0) ~= 0 and cur_room_key ~= 0 and cur_room_key ~= matched_club.room_key then
                 spatial_gain = math.max(0.18, g_val) * 0.70
                 spatial_pan = p_val * 0.65
-                spatial_muffle = clamp(spatial_muffle + 0.34, 0.34, 0.92)
+                spatial_muffle = clamp(m_val * 0.75 + 0.34, 0.34, 0.92)
                 spatial_reverb = base_rev * 0.45
             end
         else
@@ -2981,7 +2993,7 @@ local function draw_grid(vw: number, vh: number)
         vise.ui.draw_text(
             grid_x + math.floor(24 * scale),
             grid_y + math.floor(32 * scale),
-            "Conectando ao plugin plugins/vicewaves_audio.asi ...",
+            "Conectando ao motor de audio... se demorar, confira plugins/vicewaves_audio.asi",
             0.88,
             0.88,
             0.90,
@@ -2992,7 +3004,7 @@ local function draw_grid(vw: number, vh: number)
         vise.ui.draw_text(
             grid_x + math.floor(24 * scale),
             grid_y + math.floor(32 * scale),
-            "Nenhuma estacao encontrada nesta categoria (aperte Q/E ou F11).",
+            "Nenhuma estacao nesta categoria. Troque com Q/E ou aperte F11 para procurar de novo.",
             0.88,
             0.88,
             0.90,
@@ -3188,4 +3200,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("ViceWaves v0.4.1 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.4.2 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

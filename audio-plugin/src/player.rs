@@ -738,6 +738,57 @@ struct RadioClock {
 /// while Dialogue Ducking drops playback gracefully whenever characters or NPCs speak.
 const GTA_RADIO_MASTER_GAIN: f32 = 0.50;
 
+/// Sink volume for a user volume `0..1`: smoother perceptual curve (`powf(1.15)`), steady
+/// usable steps from 60% to 100%, scaled by the master headroom.
+#[doc(hidden)]
+pub fn effective_volume_for(volume: f32) -> f32 {
+    let user_curve = volume.clamp(0.0, 1.0).powf(1.15);
+    (user_curve * GTA_RADIO_MASTER_GAIN).clamp(0.0, 0.90)
+}
+
+/// Offline render through the exact in-game car-cabin chain (`SpatialSource` with no pan,
+/// no muffle, duck 1.0, DJ fades on) followed by the sink volume for `user_volume`.
+/// Returns interleaved stereo `f32` and the sample rate. Used by `examples/medir_loudness.rs`
+/// to measure what the player actually hears — not part of the in-game path.
+#[doc(hidden)]
+pub fn render_offline_car(
+    path: &std::path::Path,
+    max_secs: f64,
+    user_volume: f32,
+    is_voice: bool,
+) -> Result<(Vec<f32>, u32), String> {
+    let voice_gain = if is_voice {
+        measure_file_kms(path, 30.0).map(voice_static_gain)
+    } else {
+        None
+    };
+    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let dec = Decoder::new(BufReader::new(file)).map_err(|e| format!("{}: {e}", path.display()))?;
+    let dur = dec
+        .total_duration()
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(max_secs)
+        .max(1.0);
+    // Optional acoustic environment for measurements (e.g. nightclub): VW_MODE (0 car, 1 club,
+    // 2 small speaker), VW_GAIN (duck/distance gain), VW_REVERB, VW_MUFFLE, VW_PAN.
+    let envf = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let ctrl = Arc::new(SpatialControl::new());
+    ctrl.set_full(
+        envf("VW_PAN", 0.0),
+        envf("VW_MUFFLE", 0.0),
+        envf("VW_GAIN", 1.0),
+        envf("VW_MODE", 0.0) as u8,
+        envf("VW_REVERB", 0.0),
+    );
+    let src = SpatialSource::new(dec.convert_samples::<f32>(), ctrl, 0.0, dur, !is_voice)
+        .with_static_gain(voice_gain);
+    let sr = src.sample_rate();
+    let vol = effective_volume_for(user_volume);
+    let max_samples = (max_secs * sr as f64) as usize * 2;
+    let out: Vec<f32> = src.take(max_samples).map(|s| s * vol).collect();
+    Ok((out, sr))
+}
+
 /// Asymmetric gain envelope: faster smooth attack (`tau ~ 160 ms`) when ducking for voices/walls,
 /// and lush cinema release (`tau ~ 650 ms`) when swelling back up after dialogue ends.
 #[inline]
@@ -783,33 +834,91 @@ impl ClubComb {
     }
 }
 
-/// Tight stereo club hall acoustic reverb (`~0.42s RT60`), heap-allocated only when inside a nightclub.
+/// Schroeder all-pass diffuser (Freeverb style): smears each comb echo into many reflections.
+#[derive(Clone, Copy)]
+struct ClubAllpass {
+    buf: [f32; 640],
+    len: usize,
+    pos: usize,
+}
+
+impl ClubAllpass {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: [0.0; 640],
+            len: len.clamp(1, 640),
+            pos: 0,
+        }
+    }
+
+    #[inline]
+    fn tick(&mut self, input: f32) -> f32 {
+        const G: f32 = 0.5;
+        let delayed = self.buf[self.pos];
+        let out = delayed - input;
+        self.buf[self.pos] = (input + delayed * G).clamp(-4.0, 4.0);
+        self.pos += 1;
+        if self.pos >= self.len {
+            self.pos = 0;
+        }
+        out
+    }
+}
+
+/// Nightclub sub-bass extraction: 2-pole low-pass corner and mix amount.
+const CLUB_SUB_HZ: f32 = 110.0;
+const CLUB_SUB_MIX: f32 = 0.55;
+
+const CLUB_COMB_TUNING: [f32; 4] = [1116.0, 1188.0, 1277.0, 1356.0];
+const CLUB_ALLPASS_TUNING: [f32; 2] = [556.0, 441.0];
+/// Freeverb stereo spread (samples @44.1 kHz) so L and R tails decorrelate (wide room).
+const CLUB_STEREO_SPREAD: f32 = 23.0;
+/// Comb feedback for RT60 ≈ 0.7 s (medium dance club: 25-31 ms combs, g = 10^(-3·d/RT60)).
+const CLUB_COMB_FEEDBACK: f32 = 0.76;
+const CLUB_COMB_DAMP: f32 = 0.35;
+
+/// Stereo nightclub room reverb: 4 parallel damped combs + 2 series all-pass diffusers per side
+/// (Freeverb topology). The former 2-comb design produced ~4 discrete echoes in the first
+/// 100 ms (audible flutter); this yields a dense, smooth tail. Heap-allocated only in clubs.
 struct ClubReverb {
-    c_l1: ClubComb,
-    c_l2: ClubComb,
-    c_r1: ClubComb,
-    c_r2: ClubComb,
+    combs_l: [ClubComb; 4],
+    combs_r: [ClubComb; 4],
+    ap_l: [ClubAllpass; 2],
+    ap_r: [ClubAllpass; 2],
 }
 
 impl ClubReverb {
     fn new(sample_rate: u32) -> Box<Self> {
         let scale = (sample_rate.max(22_050) as f32 / 44_100.0).clamp(0.5, 1.15);
+        let len = |n: f32| (n * scale) as usize;
         Box::new(Self {
-            c_l1: ClubComb::new((1553.0 * scale) as usize),
-            c_l2: ClubComb::new((2179.0 * scale) as usize),
-            c_r1: ClubComb::new((1693.0 * scale) as usize),
-            c_r2: ClubComb::new((2341.0 * scale) as usize),
+            combs_l: CLUB_COMB_TUNING.map(|n| ClubComb::new(len(n))),
+            combs_r: CLUB_COMB_TUNING.map(|n| ClubComb::new(len(n + CLUB_STEREO_SPREAD))),
+            ap_l: CLUB_ALLPASS_TUNING.map(|n| ClubAllpass::new(len(n))),
+            ap_r: CLUB_ALLPASS_TUNING.map(|n| ClubAllpass::new(len(n + CLUB_STEREO_SPREAD))),
         })
     }
 
     #[inline]
     fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let mono = 0.5 * (l + r);
-        let wl = self.c_l1.tick(l * 0.65 + mono * 0.35, 0.54, 0.42)
-            + self.c_l2.tick(mono, 0.52, 0.46);
-        let wr = self.c_r1.tick(r * 0.65 + mono * 0.35, 0.54, 0.42)
-            + self.c_r2.tick(mono, 0.52, 0.46);
-        (wl * 0.36, wr * 0.36)
+        // Freeverb feeds a mono sum into both banks; the spread gives the stereo image.
+        // Input gain level-matched to the legacy reverb on program noise (test below).
+        let input = 0.5 * (l + r) * 0.096;
+        let mut wl = 0.0f32;
+        let mut wr = 0.0f32;
+        for c in &mut self.combs_l {
+            wl += c.tick(input, CLUB_COMB_FEEDBACK, CLUB_COMB_DAMP);
+        }
+        for c in &mut self.combs_r {
+            wr += c.tick(input, CLUB_COMB_FEEDBACK, CLUB_COMB_DAMP);
+        }
+        for a in &mut self.ap_l {
+            wl = a.tick(wl);
+        }
+        for a in &mut self.ap_r {
+            wr = a.tick(wr);
+        }
+        (wl, wr)
     }
 }
 
@@ -839,12 +948,18 @@ struct SpatialSource<S> {
     fm_r: f32,
     sub_l: f32,
     sub_r: f32,
+    sub1_l: f32,
+    sub1_r: f32,
     rms_sq: f32,
     norm_gain: f32,
+    /// K-weighting filters for the loudness detector (stage 1 shelf, stage 2 high-pass) per side.
+    kw_l: [Biquad; 2],
+    kw_r: [Biquad; 2],
+    /// Pre-measured static gain (short voice clips): AGC frozen at this value.
+    static_gain: bool,
     silent_frames: u32,
     club_reverb: Option<Box<ClubReverb>>,
     pending_right: Option<f32>,
-    ch_cursor: u16,
 }
 
 impl<S: Source<Item = f32>> SpatialSource<S> {
@@ -856,7 +971,8 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
         smooth_fade: bool,
     ) -> Self {
         let in_ch = inner.channels().max(1);
-        let out_ch = if in_ch == 1 { 2 } else { in_ch };
+        // Output is always stereo: mono is widened, multichannel is folded down (ITU).
+        let out_ch = 2;
         let sr = inner.sample_rate();
         let (p0, m0, g0, _mode0, rev0) = ctrl.load_full();
         ctrl.set_pos(start_offset_secs);
@@ -884,12 +1000,16 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             fm_r: 0.0,
             sub_l: 0.0,
             sub_r: 0.0,
-            rms_sq: 0.048,
+            sub1_l: 0.0,
+            sub1_r: 0.0,
+            rms_sq: AGC_TARGET_KMS,
             norm_gain: 0.88,
+            kw_l: [Biquad::k_shelf(sr), Biquad::k_highpass(sr)],
+            kw_r: [Biquad::k_shelf(sr), Biquad::k_highpass(sr)],
+            static_gain: false,
             silent_frames: 0,
             club_reverb: None,
             pending_right: None,
-            ch_cursor: 0,
         }
     }
 }
@@ -898,6 +1018,229 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
 fn smoothstep01(x: f32) -> f32 {
     let t = x.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Direct-form-I biquad (used for the ITU-R BS.1770 K-weighting of the loudness detector).
+#[derive(Clone, Copy, Debug, Default)]
+struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    x1: f32,
+    x2: f32,
+    y1: f32,
+    y2: f32,
+}
+
+impl Biquad {
+    #[inline]
+    fn tick(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
+        self.x2 = self.x1;
+        self.x1 = x;
+        self.y2 = self.y1;
+        self.y1 = if y.is_finite() { y } else { 0.0 };
+        self.y1
+    }
+
+    /// BS.1770-4 stage 1: high-shelf (+4 dB above ~1.7 kHz, head acoustic model).
+    fn k_shelf(sample_rate: u32) -> Self {
+        let fs = sample_rate.max(8_000) as f64;
+        let (f0, g, q) = (1681.974450955533, 3.999843853973347, 0.7071752369554196);
+        let k = (std::f64::consts::PI * f0 / fs).tan();
+        let vh = 10f64.powf(g / 20.0);
+        let vb = vh.powf(0.4996667741545416);
+        let a0 = 1.0 + k / q + k * k;
+        Self {
+            b0: ((vh + vb * k / q + k * k) / a0) as f32,
+            b1: (2.0 * (k * k - vh) / a0) as f32,
+            b2: ((vh - vb * k / q + k * k) / a0) as f32,
+            a1: (2.0 * (k * k - 1.0) / a0) as f32,
+            a2: ((1.0 - k / q + k * k) / a0) as f32,
+            ..Default::default()
+        }
+    }
+
+    /// BS.1770-4 stage 2: RLB high-pass (~38 Hz).
+    fn k_highpass(sample_rate: u32) -> Self {
+        let fs = sample_rate.max(8_000) as f64;
+        let (f0, q) = (38.13547087602444, 0.5003270373238773);
+        let k = (std::f64::consts::PI * f0 / fs).tan();
+        let a0 = 1.0 + k / q + k * k;
+        Self {
+            b0: 1.0,
+            b1: -2.0,
+            b2: 1.0,
+            a1: (2.0 * (k * k - 1.0) / a0) as f32,
+            a2: ((1.0 - k / q + k * k) / a0) as f32,
+            ..Default::default()
+        }
+    }
+}
+
+/// K-weighted short-term loudness target for the broadcast AGC (mean-square of the K-weighted
+/// signal, i.e. what LUFS measures). Calibrated so the average music output matches v0.4.1.
+const AGC_TARGET_KMS: f32 = 0.0953;
+/// Below this K-weighted mean-square (≈ -40 LUFS-ish before gain) the AGC freezes instead of
+/// pumping quiet intros / fade-outs / room tone up.
+const AGC_GATE_KMS: f32 = 0.000_10;
+const AGC_MIN_GAIN: f32 = 0.30;
+/// +7.6 dB: enough for very dynamic masters (e.g. -24 LUFS ballads) to sit with the rest.
+const AGC_MAX_GAIN: f32 = 2.40;
+
+/// DJ voice / vinheta level relative to the music (dB). 0 = same loudness (EBU R128 practice);
+/// +1 dB keeps the announcer intelligible over car-cabin noise without sounding "stuck on top".
+const VOICE_BIAS_DB: f32 = 1.0;
+
+/// Where music actually settles relative to the AGC's nominal target. The detector attacks
+/// fast and releases slowly (peak-leaning), so music integrates ~5.1 LU *below* the target.
+/// Measured with `examples/medir_loudness.rs` over 33 tracks of all 11 stations
+/// (output -22.0 LUFS vs nominal -16.9 LUFS at volume 100%). Re-measure if the AGC changes.
+const AGC_EQUILIBRIUM_OFFSET_DB: f32 = -5.1;
+
+/// ITU-R BS.1770-4 gated integrated loudness of the first `max_secs` of a file, returned as the
+/// gated mean-square of the K-weighted signal (sum over channels). `None` if undecodable/silent.
+fn integrated_kms(samples: impl Iterator<Item = f32>, channels: u16, sample_rate: u32) -> Option<f32> {
+    let ch = channels.max(1) as usize;
+    let mut filters: Vec<[Biquad; 2]> = (0..ch.min(2))
+        .map(|_| [Biquad::k_shelf(sample_rate), Biquad::k_highpass(sample_rate)])
+        .collect();
+    let last_filter = filters.len() - 1;
+    // 400 ms blocks with 75% overlap -> 100 ms hop.
+    let hop = (sample_rate as usize / 10).max(1);
+    let mut hop_energy: Vec<f64> = Vec::new();
+    let (mut acc, mut n, mut c) = (0.0f64, 0usize, 0usize);
+    for s in samples {
+        if c < 2 {
+            let f = &mut filters[c.min(last_filter)];
+            let s1 = f[0].tick(s);
+            let y = f[1].tick(s1);
+            acc += (y as f64) * (y as f64);
+        }
+        c += 1;
+        if c == ch {
+            c = 0;
+            n += 1;
+            if n == hop {
+                hop_energy.push(acc / hop as f64);
+                acc = 0.0;
+                n = 0;
+            }
+        }
+    }
+    if ch == 1 {
+        // Mono is reproduced on both speakers: BS.1770 counts it once per channel.
+        for e in &mut hop_energy {
+            *e *= 2.0;
+        }
+    }
+    let blocks: Vec<f64> = hop_energy.windows(4).map(|w| w.iter().sum::<f64>() / 4.0).collect();
+    let lufs = |ms: f64| -0.691 + 10.0 * ms.max(1e-12).log10();
+    let abs_gated: Vec<f64> = blocks.into_iter().filter(|&ms| lufs(ms) > -70.0).collect();
+    if abs_gated.is_empty() {
+        return None;
+    }
+    let mean_abs = abs_gated.iter().sum::<f64>() / abs_gated.len() as f64;
+    let rel_gate = lufs(mean_abs) - 10.0;
+    let rel: Vec<f64> = abs_gated.into_iter().filter(|&ms| lufs(ms) > rel_gate).collect();
+    if rel.is_empty() {
+        return None;
+    }
+    Some((rel.iter().sum::<f64>() / rel.len() as f64) as f32)
+}
+
+/// Static gain that puts a short clip (vinheta / DJ voice) at the music loudness target
+/// plus [`VOICE_BIAS_DB`]. Short clips can't use the slow AGC: it never reaches its target.
+fn voice_static_gain(kms: f32) -> f32 {
+    let bias = 10f32.powf((VOICE_BIAS_DB + AGC_EQUILIBRIUM_OFFSET_DB) / 20.0);
+    ((AGC_TARGET_KMS / kms.max(1e-9)).sqrt() * bias).clamp(AGC_MIN_GAIN, AGC_MAX_GAIN)
+}
+
+fn measure_file_kms(path: &std::path::Path, max_secs: f64) -> Option<f32> {
+    let file = File::open(path).ok()?;
+    let dec = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Decoder::new(BufReader::new(file)).ok()
+    }))
+    .ok()
+    .flatten()?;
+    let (ch, sr) = (dec.channels(), dec.sample_rate());
+    let max = (max_secs * sr as f64) as usize * ch as usize;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        integrated_kms(dec.convert_samples::<f32>().take(max), ch, sr)
+    }))
+    .ok()
+    .flatten()
+}
+
+/// Soft-knee peak limiter: bit-transparent below `LIMITER_KNEE`, smooth `tanh` shoulder above,
+/// never exceeds `1.0`. Replaces the former always-on `tanh` (which colored every sample:
+/// `tanh(0.5) = 0.46`) and the hard `clamp(±0.99)` (which clipped squarely when duck gain > 1).
+const LIMITER_KNEE: f32 = 0.80;
+
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let a = x.abs();
+    if a <= LIMITER_KNEE {
+        return x;
+    }
+    let head = 1.0 - LIMITER_KNEE;
+    let y = LIMITER_KNEE + head * ((a - LIMITER_KNEE) / head).tanh();
+    y.copysign(x)
+}
+
+/// One-pole low-pass coefficient for a cutoff in Hz at the source's own sample rate
+/// (so 44.1 kHz and 48 kHz files get the same tone).
+#[inline]
+fn one_pole_alpha(fc_hz: f32, sample_rate: u32) -> f32 {
+    let sr = sample_rate.max(8_000) as f32;
+    (1.0 - (-core::f32::consts::TAU * fc_hz / sr).exp()).clamp(0.01, 1.0)
+}
+
+/// ITU-R BS.775 style fold-down of a multichannel frame to stereo (LFE dropped, centre and
+/// surrounds at -3 dB), normalised so a full-scale centre-only signal stays ≤ 1.0.
+/// Assumes the WAVE/Symphonia channel order: FL FR FC LFE BL BR SL SR.
+fn downmix_to_stereo(frame: &[f32]) -> (f32, f32) {
+    const M3: f32 = core::f32::consts::FRAC_1_SQRT_2;
+    let g = |i: usize| frame.get(i).copied().unwrap_or(0.0);
+    let (l, r, norm) = match frame.len() {
+        0 => return (0.0, 0.0),
+        1 => return (g(0), g(0)),
+        2 => return (g(0), g(1)),
+        // L R C
+        3 => (g(0) + M3 * g(2), g(1) + M3 * g(2), 1.0 + M3),
+        // quad: FL FR BL BR
+        4 => (g(0) + M3 * g(2), g(1) + M3 * g(3), 1.0 + M3),
+        // 5.0: FL FR FC BL BR
+        5 => (
+            g(0) + M3 * g(2) + M3 * g(3),
+            g(1) + M3 * g(2) + M3 * g(4),
+            1.0 + 2.0 * M3,
+        ),
+        // 5.1: FL FR FC LFE BL BR
+        6 => (
+            g(0) + M3 * g(2) + M3 * g(4),
+            g(1) + M3 * g(2) + M3 * g(5),
+            1.0 + 2.0 * M3,
+        ),
+        // 6.1: FL FR FC LFE BC SL SR
+        7 => (
+            g(0) + M3 * g(2) + 0.5 * g(4) + M3 * g(5),
+            g(1) + M3 * g(2) + 0.5 * g(4) + M3 * g(6),
+            1.0 + 2.0 * M3 + 0.5,
+        ),
+        // 7.1 and wider: FL FR FC LFE BL BR SL SR (extra channels ignored)
+        _ => (
+            g(0) + M3 * g(2) + M3 * g(4) + M3 * g(6),
+            g(1) + M3 * g(2) + M3 * g(5) + M3 * g(7),
+            1.0 + 3.0 * M3,
+        ),
+    };
+    (l / norm, r / norm)
 }
 
 #[inline]
@@ -910,6 +1253,15 @@ fn muffle_to_lpf_alpha(muf: f32, sample_rate: u32) -> f32 {
 }
 
 impl<S: Source<Item = f32>> SpatialSource<S> {
+    /// Freezes the loudness normalizer at a pre-measured gain (see [`voice_static_gain`]).
+    fn with_static_gain(mut self, gain: Option<f32>) -> Self {
+        if let Some(g) = gain.filter(|g| g.is_finite() && *g > 0.0) {
+            self.norm_gain = g;
+            self.static_gain = true;
+        }
+        self
+    }
+
     #[inline]
     fn next_inner_sample(&mut self) -> Option<f32> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.inner.next()))
@@ -924,24 +1276,6 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
     fn next(&mut self) -> Option<f32> {
         if let Some(r) = self.pending_right.take() {
             return Some(r);
-        }
-
-        if self.in_channels >= 3 {
-            let s = self.next_inner_sample()?;
-            if self.ch_cursor == 0 {
-                if (self.frames_played & 63) == 0 {
-                    self.ctrl.bump_heartbeat();
-                }
-                let target_gain = self.ctrl.load().2;
-                self.smooth_gain = smooth_gain_step(self.smooth_gain, target_gain, self.sample_rate);
-                let local_secs = self.frames_played as f64 / self.sample_rate.max(1) as f64;
-                self.frames_played += 1;
-                if (self.frames_played & 1023) == 0 {
-                    self.ctrl.set_pos(self.start_offset_secs + local_secs);
-                }
-            }
-            self.ch_cursor = (self.ch_cursor + 1) % self.in_channels;
-            return Some((s * self.smooth_gain).clamp(-0.99, 0.99));
         }
 
         let local_secs = self.frames_played as f64 / self.sample_rate.max(1) as f64;
@@ -982,10 +1316,23 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         let (raw_l, raw_r) = if self.in_channels == 1 {
             let m = self.next_inner_sample()?;
             (m, m)
-        } else {
+        } else if self.in_channels == 2 {
             let l = self.next_inner_sample()?;
             let r = self.next_inner_sample().unwrap_or(l);
             (l, r)
+        } else {
+            // Multichannel (5.1/7.1 AAC/FLAC/WAV): fold down to stereo so the centre (vocals)
+            // is kept and the whole DSP chain (fades, AGC, 3D, muffle) applies as well.
+            let mut frame = [0.0f32; 8];
+            let n = (self.in_channels as usize).min(frame.len());
+            frame[0] = self.next_inner_sample()?;
+            for slot in frame.iter_mut().take(n).skip(1) {
+                *slot = self.next_inner_sample().unwrap_or(0.0);
+            }
+            for _ in n..(self.in_channels as usize) {
+                let _ = self.next_inner_sample();
+            }
+            downmix_to_stereo(&frame[..n])
         };
 
         if (self.frames_played & 63) == 0 {
@@ -1023,11 +1370,14 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         //    * Mode 0 (CarCabin): 35 Hz HPF + ~14 kHz FM receiver contour
         //    * Mode 1 (ClubPA):   28 Hz HPF + wide crisp highs + 115 Hz sub-bass extraction
         //    * Mode 2 (Speaker):  115 Hz HPF for realistic small speaker dispersion
-        let (hp_num, hf_alpha) = match target_mode {
-            1 => (176.0, 0.88),
-            2 => (722.0, 0.82),
-            _ => (220.0, 0.78),
+        // HF contour cutoffs are now real Hz at the file's own sample rate (the former fixed
+        // alphas 0.78/0.88/0.82 meant ~10.6 kHz in the car at 44.1 kHz — audibly dull).
+        let (hp_num, hf_cut_hz) = match target_mode {
+            1 => (176.0, 18_500.0),
+            2 => (722.0, 9_000.0),
+            _ => (220.0, 16_500.0),
         };
+        let hf_alpha = one_pole_alpha(hf_cut_hz, self.sample_rate);
         let hp_coeff = (hp_num / sr_f).clamp(0.002, 0.06);
         self.hp_l += hp_coeff * (raw_l - self.hp_l);
         self.hp_r += hp_coeff * (raw_r - self.hp_r);
@@ -1038,38 +1388,52 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         self.fm_r += hf_alpha * (clean_r - self.fm_r);
 
         if target_mode == 1 {
-            let sub_alpha = (core::f32::consts::TAU * 115.0 / sr_f).clamp(0.005, 0.06);
-            self.sub_l += sub_alpha * (clean_l - self.sub_l);
-            self.sub_r += sub_alpha * (clean_r - self.sub_r);
+            // Two cascaded one-poles (12 dB/oct) at 110 Hz: same chest thump at 50 Hz as the
+            // old single pole @115 Hz, but ~9 dB less 200-500 Hz "mud" leaking into the mix.
+            let sub_alpha = one_pole_alpha(CLUB_SUB_HZ, self.sample_rate);
+            self.sub1_l += sub_alpha * (clean_l - self.sub1_l);
+            self.sub1_r += sub_alpha * (clean_r - self.sub1_r);
+            self.sub_l += sub_alpha * (self.sub1_l - self.sub_l);
+            self.sub_r += sub_alpha * (self.sub1_r - self.sub_r);
         }
 
-        // 2. True Broadcast Loudness Normalizer (wide -12.4 dB..+3.8 dB range + fast peak taming)
-        let energy = 0.5 * (self.fm_l * self.fm_l + self.fm_r * self.fm_r);
+        // 2. Broadcast loudness normalizer with an ITU-R BS.1770 K-weighted detector, so it
+        //    levels by *perceived* loudness (what LUFS measures) instead of raw energy: speech
+        //    and music, bass-heavy and acoustic tracks now land at the same perceived level.
+        let kl0 = self.kw_l[0].tick(self.fm_l);
+        let kl = self.kw_l[1].tick(kl0);
+        let kr0 = self.kw_r[0].tick(self.fm_r);
+        let kr = self.kw_r[1].tick(kr0);
+        let energy = kl * kl + kr * kr; // BS.1770 sums channel mean-squares
         let rms_alpha = if energy > self.rms_sq { 0.0006 } else { 0.00008 };
         self.rms_sq += rms_alpha * (energy - self.rms_sq);
-        let rms = self.rms_sq.sqrt().max(0.02);
-        let agc_target = if rms > 0.028 {
-            (0.22 / rms).clamp(0.32, 1.65)
+        let agc_target = if self.rms_sq > AGC_GATE_KMS {
+            (AGC_TARGET_KMS / self.rms_sq).sqrt().clamp(AGC_MIN_GAIN, AGC_MAX_GAIN)
         } else {
-            1.0
+            // Gated (near-silence): freeze the gain instead of pumping room tone up.
+            self.norm_gain
         };
+        // Gain-down ~10 ms (peak safety), gain-up ~1.8 s: quiet breakdowns no longer get
+        // inflated within 0.2 s and then slammed into the limiter when the beat returns (pumping).
         let gain_alpha = if agc_target < self.norm_gain {
-            0.0022
+            (1.0 / (0.010 * sr_f)).clamp(0.0005, 0.005)
         } else {
-            0.00010
+            (1.0 / (1.8 * sr_f)).clamp(0.000_005, 0.000_05)
         };
-        self.norm_gain += gain_alpha * (agc_target - self.norm_gain);
+        if !self.static_gain {
+            self.norm_gain += gain_alpha * (agc_target - self.norm_gain);
+        }
 
-        let mut norm_l = (self.fm_l * self.norm_gain).tanh() * fade_gain;
-        let mut norm_r = (self.fm_r * self.norm_gain).tanh() * fade_gain;
+        let mut norm_l = soft_limit(self.fm_l * self.norm_gain) * fade_gain;
+        let mut norm_r = soft_limit(self.fm_r * self.norm_gain) * fade_gain;
         let norm_sub_l = self.sub_l * self.norm_gain * fade_gain;
         let norm_sub_r = self.sub_r * self.norm_gain * fade_gain;
 
         // Nightclub PA System shaping: punchy sub-bass chest thump + stereo hall reverb
         if target_mode == 1 {
             let floor_sub = (1.0 - self.smooth_muffle * 0.75).clamp(0.25, 1.0);
-            norm_l = ((norm_l * 1.12) + norm_sub_l * (0.50 * floor_sub)).tanh();
-            norm_r = ((norm_r * 1.12) + norm_sub_r * (0.50 * floor_sub)).tanh();
+            norm_l = soft_limit((norm_l * 1.12) + norm_sub_l * (CLUB_SUB_MIX * floor_sub));
+            norm_r = soft_limit((norm_r * 1.12) + norm_sub_r * (CLUB_SUB_MIX * floor_sub));
 
             let rev_mix = (self.smooth_reverb * (1.0 - self.smooth_muffle * 0.78)).clamp(0.0, 0.42);
             if rev_mix > 0.004 {
@@ -1077,8 +1441,8 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                     .club_reverb
                     .get_or_insert_with(|| ClubReverb::new(self.sample_rate));
                 let (wet_l, wet_r) = reverb.process(norm_l, norm_r);
-                norm_l = (norm_l * (1.0 - rev_mix * 0.22) + wet_l * rev_mix).clamp(-0.99, 0.99);
-                norm_r = (norm_r * (1.0 - rev_mix * 0.22) + wet_r * rev_mix).clamp(-0.99, 0.99);
+                norm_l = soft_limit(norm_l * (1.0 - rev_mix * 0.22) + wet_l * rev_mix);
+                norm_r = soft_limit(norm_r * (1.0 - rev_mix * 0.22) + wet_r * rev_mix);
             }
         }
 
@@ -1088,8 +1452,8 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             self.lp_r = norm_r;
             self.alpha_l = 1.0;
             self.alpha_r = 1.0;
-            let out_l = (norm_l * self.smooth_gain).clamp(-0.99, 0.99);
-            let out_r = (norm_r * self.smooth_gain).clamp(-0.99, 0.99);
+            let out_l = soft_limit(norm_l * self.smooth_gain);
+            let out_r = soft_limit(norm_r * self.smooth_gain);
             self.pending_right = Some(out_r);
             return Some(out_l);
         }
@@ -1130,8 +1494,8 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         let src_l = filtered_l * (1.0 - spatial_blend) + mono_mix * spatial_blend;
         let src_r = filtered_r * (1.0 - spatial_blend) + mono_mix * spatial_blend;
 
-        let out_l = (src_l * gain_l * self.smooth_gain).clamp(-0.99, 0.99);
-        let out_r = (src_r * gain_r * self.smooth_gain).clamp(-0.99, 0.99);
+        let out_l = soft_limit(src_l * gain_l * self.smooth_gain);
+        let out_r = soft_limit(src_r * gain_r * self.smooth_gain);
         self.pending_right = Some(out_r);
         Some(out_l)
     }
@@ -1485,6 +1849,8 @@ struct EngineState {
     vinheta_handover_started: bool,
     state_save_dirty: bool,
     last_state_save_at: Instant,
+    /// Pre-measured static gain per voice clip path (`None` = could not measure -> AGC).
+    voice_gain_cache: HashMap<PathBuf, Option<f32>>,
 }
 
 impl EngineState {
@@ -1586,6 +1952,7 @@ impl EngineState {
             vinheta_handover_started: false,
             state_save_dirty: false,
             last_state_save_at: Instant::now(),
+            voice_gain_cache: HashMap::new(),
         };
         engine.rebuild_radio_clocks();
         engine
@@ -1810,6 +2177,19 @@ impl EngineState {
         }
     }
 
+    /// Static loudness gain for a DJ voice clip, measured once (BS.1770, first 30 s) and cached.
+    fn voice_gain_for(&mut self, path: &std::path::Path) -> Option<f32> {
+        if let Some(g) = self.voice_gain_cache.get(path) {
+            return *g;
+        }
+        let g = measure_file_kms(path, 30.0).map(voice_static_gain);
+        if self.voice_gain_cache.len() > 512 {
+            self.voice_gain_cache.clear();
+        }
+        self.voice_gain_cache.insert(path.to_path_buf(), g);
+        g
+    }
+
     fn open_decoder_safe(path: &std::path::Path) -> Result<Decoder<BufReader<File>>, String> {
         let file = File::open(path).map_err(|e| format!("Não abriu {}: {e}", path.display()))?;
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1853,6 +2233,10 @@ impl EngineState {
             return false;
         }
         if self.sink.is_none() || self.sink.as_ref().map(|s| s.is_paused()).unwrap_or(true) {
+            // Paused / no music sink: the callback is legitimately silent. Keep the stall timer
+            // fresh so un-pausing (menu, leaving/entering a car via `SetDuck`) is never mistaken
+            // for a WASAPI stall that tears down and rebuilds the output device.
+            self.last_heartbeat_at = Instant::now();
             return false;
         }
         if self.last_heartbeat_at.elapsed() < Duration::from_secs(4) {
@@ -1893,9 +2277,7 @@ impl EngineState {
     }
 
     fn effective_volume(&self) -> f32 {
-        // Smoother perceptual curve (`powf(1.15)`): steady usable volume steps from 60% to 100%.
-        let user_curve = self.volume.clamp(0.0, 1.0).powf(1.15);
-        (user_curve * GTA_RADIO_MASTER_GAIN).clamp(0.0, 0.90)
+        effective_volume_for(self.volume)
     }
 
     fn apply_volume(&self) {
@@ -1919,7 +2301,9 @@ impl EngineState {
         self.vinheta_spatial.set_full(
             self.last_pan,
             self.last_muffle,
-            (self.duck * 1.12).clamp(0.0, 1.65),
+            // No extra voice boost here: the +1 dB voice bias is already in the pre-measured
+            // static gain (`VOICE_BIAS_DB`). The old `* 1.12` would double it in game.
+            self.duck.clamp(0.0, 1.65),
             self.last_acoustic_mode,
             self.last_reverb,
         );
@@ -1986,13 +2370,15 @@ impl EngineState {
             }
         };
 
+        let voice_gain = self.voice_gain_for(&clip.track.path);
         let spatial_v = SpatialSource::new(
             decoder.convert_samples::<f32>(),
             Arc::clone(&self.vinheta_spatial),
             0.0,
             known_dur,
             false,
-        );
+        )
+        .with_static_gain(voice_gain);
         v_sink.append(spatial_v);
         v_sink.set_volume(self.effective_volume());
         if self.user_paused || self.auto_paused {
@@ -2320,13 +2706,19 @@ impl EngineState {
         if with_click {
             new_sink.append(TuningClickSource::new(Arc::clone(&self.spatial)));
         }
+        let voice_gain = if is_vinheta {
+            self.voice_gain_for(&track.path)
+        } else {
+            None
+        };
         let spatial_decoder = SpatialSource::new(
             decoder.convert_samples::<f32>(),
             Arc::clone(&self.spatial),
             actual_offset,
             known_dur,
             smooth_fade && !is_vinheta,
-        );
+        )
+        .with_static_gain(voice_gain);
         new_sink.append(spatial_decoder);
         new_sink.set_volume(self.effective_volume());
         if self.user_paused || self.auto_paused {
@@ -3910,6 +4302,110 @@ mod tests {
         }
     }
 
+    /// The pre-0.4.2 2-comb club reverb, kept only as a reference for level matching.
+    struct LegacyClubReverb {
+        c: [ClubComb; 4],
+    }
+
+    impl LegacyClubReverb {
+        fn new() -> Self {
+            Self {
+                c: [ClubComb::new(1553), ClubComb::new(2179), ClubComb::new(1693), ClubComb::new(2341)],
+            }
+        }
+        fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+            let mono = 0.5 * (l + r);
+            let wl = self.c[0].tick(l * 0.65 + mono * 0.35, 0.54, 0.42) + self.c[1].tick(mono, 0.52, 0.46);
+            let wr = self.c[2].tick(r * 0.65 + mono * 0.35, 0.54, 0.42) + self.c[3].tick(mono, 0.52, 0.46);
+            (wl * 0.36, wr * 0.36)
+        }
+    }
+
+    /// Deterministic white noise in [-0.5, 0.5].
+    fn noise(seed: &mut u32) -> f32 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 17;
+        *seed ^= *seed << 5;
+        (*seed as f32 / u32::MAX as f32) - 0.5
+    }
+
+    #[test]
+    fn club_reverb_keeps_level_but_is_dense_not_fluttery() {
+        let sr = 44_100;
+        // 1) Same wet level as the legacy reverb on program-like noise (±1.5 dB).
+        let (mut new, mut old) = (ClubReverb::new(sr), LegacyClubReverb::new());
+        let (mut e_new, mut e_old, mut seed) = (0.0f64, 0.0f64, 7u32);
+        for i in 0..(sr as usize * 4) {
+            let x = noise(&mut seed);
+            let (a, b) = new.process(x, x);
+            let (c, d) = old.process(x, x);
+            if i > sr as usize {
+                e_new += (a * a + b * b) as f64;
+                e_old += (c * c + d * d) as f64;
+            }
+        }
+        let diff_db = 10.0 * (e_new / e_old).log10();
+        assert!(diff_db.abs() < 1.5, "wet level changed by {diff_db:.2} dB");
+
+        // 2) Echo density: distinct reflections in the first 100 ms of the impulse response.
+        let count_taps = |ir: &[f32]| {
+            let peak = ir.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            ir.iter().filter(|v| v.abs() > peak * 0.01).count()
+        };
+        let n100 = sr as usize / 10;
+        let mut new = ClubReverb::new(sr);
+        let mut old = LegacyClubReverb::new();
+        let ir_new: Vec<f32> = (0..n100).map(|i| new.process(if i == 0 { 1.0 } else { 0.0 }, 0.0).0).collect();
+        let ir_old: Vec<f32> = (0..n100).map(|i| old.process(if i == 0 { 1.0 } else { 0.0 }, 0.0).0).collect();
+        let (t_new, t_old) = (count_taps(&ir_new), count_taps(&ir_old));
+        assert!(t_new > 20 * t_old.max(1), "echo density new={t_new} old={t_old}");
+
+        // 3) Tail decays (stable): energy in 2nd second << 1st second after a burst.
+        let mut rev = ClubReverb::new(sr);
+        for _ in 0..4410 {
+            rev.process(noise(&mut seed), noise(&mut seed));
+        }
+        let mut e1 = 0.0f64;
+        let mut e2 = 0.0f64;
+        for i in 0..(sr as usize * 2) {
+            let (a, b) = rev.process(0.0, 0.0);
+            assert!(a.is_finite() && b.is_finite());
+            if i < sr as usize { e1 += (a * a) as f64 } else { e2 += (a * a) as f64 }
+        }
+        assert!(e2 < e1 * 0.01, "tail must decay ≥20 dB in 1 s (RT60 ≈ 0.7 s)");
+    }
+
+    #[test]
+    fn club_sub_keeps_thump_but_cuts_low_mid_mud() {
+        let sr = 48_000u32;
+        // Old: one-pole @115 Hz, mix 0.50. New: two one-poles @CLUB_SUB_HZ, mix CLUB_SUB_MIX.
+        let gain = |f: f32, two_pole: bool| {
+            let (fc, mix) = if two_pole { (CLUB_SUB_HZ, CLUB_SUB_MIX) } else { (115.0, 0.50) };
+            let a = if two_pole {
+                one_pole_alpha(fc, sr)
+            } else {
+                (core::f32::consts::TAU * 115.0 / sr as f32).clamp(0.005, 0.06)
+            };
+            let (mut s1, mut s2, mut e) = (0.0f32, 0.0f32, 0.0f64);
+            let n = sr as usize;
+            for i in 0..n {
+                let x = (core::f32::consts::TAU * f * i as f32 / sr as f32).sin();
+                s1 += a * (x - s1);
+                s2 += a * (s1 - s2);
+                let y = if two_pole { s2 } else { s1 } * mix;
+                if i > n / 2 {
+                    e += (y * y) as f64;
+                }
+            }
+            (e / (n / 2) as f64 * 2.0).sqrt() as f32
+        };
+        let db = |x: f32| 20.0 * x.log10();
+        // Chest thump at 50 Hz within 1 dB of the old sound.
+        assert!((db(gain(50.0, true)) - db(gain(50.0, false))).abs() < 1.0);
+        // At least 6 dB less leakage at 300 Hz (low-mid "mud").
+        assert!(db(gain(300.0, true)) < db(gain(300.0, false)) - 6.0);
+    }
+
     #[test]
     fn smooth_gain_envelope_attacks_faster_than_release() {
         let sr = 44_100;
@@ -4194,6 +4690,183 @@ mod tests {
         }
         fn total_duration(&self) -> Option<Duration> {
             None
+        }
+    }
+
+    /// Steady-state gain (dB) of the BS.1770 K-weighting at `freq` for a 48 kHz sine.
+    fn k_weight_gain_db(freq: f32) -> f32 {
+        let sr = 48_000u32;
+        let mut f = [Biquad::k_shelf(sr), Biquad::k_highpass(sr)];
+        let n = 48_000 * 2;
+        let (mut e_in, mut e_out) = (0.0f64, 0.0f64);
+        for i in 0..n {
+            let x = (core::f32::consts::TAU * freq * i as f32 / sr as f32).sin();
+            let s1 = f[0].tick(x);
+            let y = f[1].tick(s1);
+            if i > n / 2 {
+                e_in += (x * x) as f64;
+                e_out += (y * y) as f64;
+            }
+        }
+        (10.0 * (e_out / e_in).log10()) as f32
+    }
+
+    #[test]
+    fn k_weighting_matches_itu_bs1770_reference_curve() {
+        // Response of the official ITU-R BS.1770-4 48 kHz coefficients (computed with
+        // scipy.signal.freqz): 20 Hz -13.275, 100 Hz -1.133, 1 kHz +0.698, 10 kHz +4.042 dB.
+        for (f, want) in [(20.0, -13.275), (100.0, -1.133), (1_000.0, 0.698), (10_000.0, 4.042)] {
+            let got = k_weight_gain_db(f);
+            assert!((got - want).abs() < 0.15, "{f} Hz: got {got:.3} dB, want {want} dB");
+        }
+    }
+
+    fn kms_to_lufs(ms: f32) -> f32 {
+        -0.691 + 10.0 * ms.log10()
+    }
+
+    #[test]
+    fn integrated_loudness_matches_bs1770_calibration_tone() {
+        // BS.1770-4: a 0 dBFS 1 kHz sine on ONE channel reads -3.01 LKFS.
+        let sr = 48_000u32;
+        let n = sr as usize * 5;
+        let one_ch = (0..n).flat_map(|i| {
+            let s = (core::f32::consts::TAU * 1_000.0 * i as f32 / sr as f32).sin();
+            [s, 0.0]
+        });
+        let l = kms_to_lufs(integrated_kms(one_ch, 2, sr).unwrap());
+        assert!((l + 3.01).abs() < 0.05, "got {l:.3} LKFS");
+        // Same tone -20 dB on both channels: -3.01 + 3.01 - 20 = -20.0 LKFS.
+        let both = (0..n).flat_map(|i| {
+            let s = 0.1 * (core::f32::consts::TAU * 1_000.0 * i as f32 / sr as f32).sin();
+            [s, s]
+        });
+        let l = kms_to_lufs(integrated_kms(both, 2, sr).unwrap());
+        assert!((l + 20.0).abs() < 0.05, "got {l:.3} LKFS");
+        // Digital silence is gated out entirely.
+        assert!(integrated_kms(std::iter::repeat(0.0).take(n * 2), 2, sr).is_none());
+    }
+
+    #[test]
+    fn voice_gain_puts_clip_at_music_target_plus_bias() {
+        let kms = AGC_TARGET_KMS * 0.25; // clip 6 dB below target
+        let g = voice_static_gain(kms);
+        let want = 2.0 * 10f32.powf((VOICE_BIAS_DB + AGC_EQUILIBRIUM_OFFSET_DB) / 20.0);
+        assert!((g - want).abs() < 1e-4);
+        assert!(voice_static_gain(1e-12) <= AGC_MAX_GAIN, "never unbounded boost");
+    }
+
+    #[test]
+    fn k_weighting_coefficients_equal_itu_table_at_48k() {
+        let s = Biquad::k_shelf(48_000);
+        let h = Biquad::k_highpass(48_000);
+        let close = |a: f32, b: f64| (a as f64 - b).abs() < 1e-5;
+        assert!(close(s.b0, 1.53512485958697) && close(s.b1, -2.69169618940638));
+        assert!(close(s.b2, 1.19839281085285));
+        assert!(close(s.a1, -1.69065929318241) && close(s.a2, 0.73248077421585));
+        assert!(close(h.a1, -1.99004745483398) && close(h.a2, 0.99007225036621));
+    }
+
+    #[test]
+    fn soft_limit_is_transparent_below_knee_and_bounded_above() {
+        for &x in &[0.0f32, 0.1, -0.3, 0.5, -0.79, 0.8] {
+            assert_eq!(soft_limit(x), x, "must not color {x}");
+        }
+        let mut prev = soft_limit(0.8);
+        for i in 1..=400 {
+            let x = 0.8 + i as f32 * 0.01; // up to 4.8 (≈ +15.6 dB over full scale)
+            let y = soft_limit(x);
+            assert!(y > prev - 1e-7, "monotonic");
+            assert!(y <= 1.0, "never exceeds full scale");
+            assert_eq!(soft_limit(-x), -y, "symmetric");
+            prev = y;
+        }
+        assert_eq!(soft_limit(f32::NAN), 0.0);
+        assert_eq!(soft_limit(f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn downmix_keeps_centre_drops_lfe_and_never_exceeds_full_scale() {
+        // 5.1 centre-only (vocal) must be heard equally on both sides.
+        let (l, r) = downmix_to_stereo(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        assert!(l > 0.25 && (l - r).abs() < 1e-6);
+        // LFE alone is dropped (ITU fold-down).
+        assert_eq!(downmix_to_stereo(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]), (0.0, 0.0));
+        // Every channel at full scale stays within ±1.0 on all supported layouts.
+        for n in 3..=8 {
+            let frame = vec![1.0f32; n];
+            let (l, r) = downmix_to_stereo(&frame);
+            assert!(l <= 1.0 + 1e-6 && r <= 1.0 + 1e-6, "{n} ch overflow: {l} {r}");
+        }
+        assert_eq!(downmix_to_stereo(&[0.3, -0.2]), (0.3, -0.2));
+        assert_eq!(downmix_to_stereo(&[0.4]), (0.4, 0.4));
+    }
+
+    #[test]
+    fn car_contour_cutoff_is_sample_rate_independent() {
+        // Same cutoff (16.5 kHz) must give the same -3 dB point at 44.1 and 48 kHz.
+        let fc_from = |sr: u32| {
+            let a = one_pole_alpha(16_500.0, sr);
+            -(1.0 - a).ln() * sr as f32 / core::f32::consts::TAU
+        };
+        assert!((fc_from(44_100) - 16_500.0).abs() < 1.0);
+        assert!((fc_from(48_000) - 16_500.0).abs() < 1.0);
+    }
+
+    struct ConstMultichannel {
+        frame: Vec<f32>,
+        idx: usize,
+        left: usize,
+    }
+
+    impl Iterator for ConstMultichannel {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            if self.left == 0 {
+                return None;
+            }
+            self.left -= 1;
+            // 1 kHz square wave at 48 kHz (DC would be removed by the 35 Hz high-pass).
+            let frame_no = self.left / self.frame.len();
+            let sign = if (frame_no / 24) % 2 == 0 { 1.0 } else { -1.0 };
+            let v = self.frame[self.idx] * sign;
+            self.idx = (self.idx + 1) % self.frame.len();
+            Some(v)
+        }
+    }
+
+    impl Source for ConstMultichannel {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> u16 {
+            self.frame.len() as u16
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn spatial_source_outputs_stereo_with_centre_from_5_1_file() {
+        let ctrl = Arc::new(SpatialControl::new());
+        let src = ConstMultichannel {
+            frame: vec![0.0, 0.0, 0.5, 0.0, 0.0, 0.0],
+            idx: 0,
+            left: 6 * 48_000,
+        };
+        let mut sp = SpatialSource::new(src, ctrl, 0.0, 100.0, false);
+        assert_eq!(sp.channels(), 2);
+        let out: Vec<f32> = sp.by_ref().collect();
+        assert_eq!(out.len(), 2 * 48_000, "one stereo frame per 5.1 frame");
+        let half = &out[out.len() / 2..];
+        let peak_l = half.iter().step_by(2).fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak_l > 0.05, "centre (vocal) channel must be audible, peak={peak_l}");
+        for pair in half.chunks(2) {
+            assert!((pair[0] - pair[1]).abs() < 1e-5, "centre must be phantom-centred");
         }
     }
 

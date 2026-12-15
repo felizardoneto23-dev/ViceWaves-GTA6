@@ -300,7 +300,7 @@ pub fn publish_state(snap: &PlaybackSnapshot) {
     }
 }
 
-pub fn write_bridge_module(scripts_dir: &Path) -> std::io::Result<()> {
+pub fn write_bridge_module(scripts_dir: &Path, uses_events: bool) -> std::io::Result<()> {
     let lib_dir = scripts_dir.join("lib");
     fs::create_dir_all(&lib_dir)?;
     let target = lib_dir.join("vicewaves_bridge.luau");
@@ -323,6 +323,7 @@ pub fn write_bridge_module(scripts_dir: &Path) -> std::io::Result<()> {
              footer_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
              toast_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
              modal_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
+             uses_events = {},\n\
          }}\n",
         HEADER_BUF.addr_hex(),
         BUF0[0].addr_hex(),
@@ -347,6 +348,7 @@ pub fn write_bridge_module(scripts_dir: &Path) -> std::io::Result<()> {
         MODAL_UI_SLOT.addr_hex(),
         MODAL_W,
         MODAL_H,
+        uses_events,
     );
     fs::write(target, content)
 }
