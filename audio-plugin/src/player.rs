@@ -251,140 +251,13 @@ fn resolve_track_query_candidates(
     None
 }
 
-/// Builds a broadcast-style no-repeat permutation of `items` `(track_idx, &TrackInfo)`:
-/// - Separates tracks from the same primary artist by up to 4 other artists (`max_gap = min(artists-1, 4)`).
-/// - Spreads multi-track artists evenly via quadratic remaining-count weighting.
+/// Builds a broadcast-style no-repeat permutation of `tracks`:
+/// - Separates tracks from the same primary artist across up to 10 other artists, dynamically
+///   clamped to each artist's sustainable stride so high-count artists never clump at the tail.
+/// - Schedules every artist evenly across the full cycle instead of front-loading high-count artists.
+/// - Preserves `hits/` ("Primeira Fileira") focus (`2 hits : 1 deep cut`) while jointly tracking
+///   artist cooldowns across both pools so the same artist never collides across `hits/` and main.
 /// - Avoids repeating the previous cycle's tail artists or tracks at the start of the new cycle.
-fn build_artist_spread_order(
-    items: &[(usize, &TrackInfo)],
-    rng: &mut u64,
-    avoid_tail_artists: &[String],
-    avoid_tail_tracks: &[usize],
-) -> Vec<usize> {
-    let n = items.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    if n == 1 {
-        return vec![items[0].0];
-    }
-
-    let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for &(orig_idx, tr) in items {
-        let key = primary_artist_key(&tr.artist, orig_idx);
-        grouped.entry(key).or_default().push(orig_idx);
-    }
-
-    struct ArtistGroup {
-        key: String,
-        indices: Vec<usize>,
-    }
-
-    let mut groups: Vec<ArtistGroup> = grouped
-        .into_iter()
-        .map(|(key, mut indices)| {
-            if indices.len() > 1 {
-                for i in (1..indices.len()).rev() {
-                    let j = (xorshift64(rng) as usize) % (i + 1);
-                    indices.swap(i, j);
-                }
-            }
-            ArtistGroup { key, indices }
-        })
-        .collect();
-
-    let max_gap = groups.len().saturating_sub(1).min(4);
-    let avoid_window = (n / 4).min(8);
-    let avoid_set: HashSet<usize> = avoid_tail_tracks.iter().copied().collect();
-
-    let mut recent_artists: Vec<String> = Vec::with_capacity(n + max_gap);
-    let tail_keep = avoid_tail_artists.len().min(max_gap);
-    if tail_keep > 0 {
-        recent_artists.extend_from_slice(&avoid_tail_artists[avoid_tail_artists.len() - tail_keep..]);
-    }
-
-    let mut order = Vec::with_capacity(n);
-    for pos in 0..n {
-        let mut chosen_group: Option<usize> = None;
-        for gap in (0..=max_gap).rev() {
-            let tail_start = recent_artists.len().saturating_sub(gap);
-            let window = &recent_artists[tail_start..];
-
-            let mut eligible: Vec<usize> = groups
-                .iter()
-                .enumerate()
-                .filter(|(_, g)| !g.indices.is_empty() && !window.iter().any(|r| r == &g.key))
-                .map(|(gi, _)| gi)
-                .collect();
-
-            if eligible.is_empty() {
-                continue;
-            }
-
-            if pos < avoid_window && !avoid_set.is_empty() {
-                let no_repeat: Vec<usize> = eligible
-                    .iter()
-                    .copied()
-                    .filter(|&gi| {
-                        groups[gi]
-                            .indices
-                            .last()
-                            .map(|tid| !avoid_set.contains(tid))
-                            .unwrap_or(false)
-                    })
-                    .collect();
-                if !no_repeat.is_empty() {
-                    eligible = no_repeat;
-                }
-            }
-
-            let total_w: u64 = eligible
-                .iter()
-                .map(|&gi| {
-                    let rem = groups[gi].indices.len() as u64;
-                    rem.saturating_mul(rem)
-                })
-                .sum();
-
-            let picked = if total_w > 0 {
-                let mut roll = xorshift64(rng) % total_w;
-                let mut sel = eligible[0];
-                for &gi in &eligible {
-                    let rem = groups[gi].indices.len() as u64;
-                    let w = rem.saturating_mul(rem);
-                    if roll < w {
-                        sel = gi;
-                        break;
-                    }
-                    roll -= w;
-                }
-                sel
-            } else {
-                eligible[(xorshift64(rng) as usize) % eligible.len()]
-            };
-
-            chosen_group = Some(picked);
-            break;
-        }
-
-        let gi = chosen_group.unwrap_or_else(|| {
-            groups
-                .iter()
-                .position(|g| !g.indices.is_empty())
-                .unwrap_or(0)
-        });
-        if let Some(track_idx) = groups[gi].indices.pop() {
-            order.push(track_idx);
-            recent_artists.push(groups[gi].key.clone());
-        }
-    }
-
-    order
-}
-
-/// Builds a DJ rotation that keeps `hits/` ("Primeira Fileira") tracks in front-row focus
-/// (always opening on hits and interleaving ~2 hits : 1 deep cut) while preserving exact
-/// full-station permutation and anti-repeat artist spacing.
 fn build_smart_radio_order(
     tracks: &[TrackInfo],
     rng: &mut u64,
@@ -396,49 +269,248 @@ fn build_smart_radio_order(
         return (0..n).collect();
     }
 
-    let hit_items: Vec<(usize, &TrackInfo)> = tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.is_hit)
-        .collect();
-    let other_items: Vec<(usize, &TrackInfo)> = tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| !t.is_hit)
-        .collect();
-
-    if hit_items.is_empty() {
-        return build_artist_spread_order(&other_items, rng, avoid_tail_artists, avoid_tail_tracks);
-    }
-    if other_items.is_empty() {
-        return build_artist_spread_order(&hit_items, rng, avoid_tail_artists, avoid_tail_tracks);
+    struct ArtistGroup {
+        key: String,
+        hits: Vec<usize>,
+        others: Vec<usize>,
+        total: usize,
+        phase_num: u64, // 0..1000 fractional phase within artist's period
+        last_pos: isize,
     }
 
-    let hit_order =
-        build_artist_spread_order(&hit_items, rng, avoid_tail_artists, avoid_tail_tracks);
-    let other_order =
-        build_artist_spread_order(&other_items, rng, avoid_tail_artists, avoid_tail_tracks);
+    let mut grouped: BTreeMap<String, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+    for (idx, tr) in tracks.iter().enumerate() {
+        let key = primary_artist_key(&tr.artist, idx);
+        let entry = grouped.entry(key).or_default();
+        if tr.is_hit {
+            entry.0.push(idx);
+        } else {
+            entry.1.push(idx);
+        }
+    }
 
-    let mut out = Vec::with_capacity(n);
-    let mut hi = 0usize;
-    let mut oi = 0usize;
-    while hi < hit_order.len() || oi < other_order.len() {
-        for _ in 0..2 {
-            if hi < hit_order.len() {
-                out.push(hit_order[hi]);
-                hi += 1;
+    let mut groups: Vec<ArtistGroup> = grouped
+        .into_iter()
+        .map(|(key, (mut hits, mut others))| {
+            for pool in [&mut hits, &mut others] {
+                if pool.len() > 1 {
+                    for i in (1..pool.len()).rev() {
+                        let j = (xorshift64(rng) as usize) % (i + 1);
+                        pool.swap(i, j);
+                    }
+                }
+            }
+            let total = hits.len() + others.len();
+            let phase_num = if total == 1 {
+                xorshift64(rng) % 1000
+            } else {
+                200 + (xorshift64(rng) % 600)
+            };
+            ArtistGroup {
+                key,
+                hits,
+                others,
+                total,
+                phase_num,
+                last_pos: -1000,
+            }
+        })
+        .collect();
+
+    if !avoid_tail_artists.is_empty() {
+        let tail_len = avoid_tail_artists.len();
+        for (i, akey) in avoid_tail_artists.iter().enumerate() {
+            let neg_pos = (i as isize) - (tail_len as isize);
+            if let Some(g) = groups.iter_mut().find(|g| &g.key == akey) {
+                if neg_pos > g.last_pos {
+                    g.last_pos = neg_pos;
+                }
             }
         }
-        if oi < other_order.len() {
-            out.push(other_order[oi]);
-            oi += 1;
+    }
+
+    let total_hits: usize = groups.iter().map(|g| g.hits.len()).sum();
+    let total_others: usize = groups.iter().map(|g| g.others.len()).sum();
+    let mut slot_is_hit = Vec::with_capacity(n);
+    {
+        let mut rh = total_hits;
+        let mut ro = total_others;
+        while rh > 0 || ro > 0 {
+            for _ in 0..2 {
+                if rh > 0 {
+                    slot_is_hit.push(true);
+                    rh -= 1;
+                }
+            }
+            if ro > 0 {
+                slot_is_hit.push(false);
+                ro -= 1;
+            }
         }
     }
-    out
+
+    let global_cap = groups.len().saturating_sub(1).min(10);
+    let avoid_window = (n / 4).min(8);
+    let avoid_set: HashSet<usize> = avoid_tail_tracks.iter().copied().collect();
+
+    let mut rem_h_slots = total_hits;
+    let mut rem_o_slots = total_others;
+    let mut order = Vec::with_capacity(n);
+
+    for (pos, &want_hit) in slot_is_hit.iter().enumerate() {
+        let remaining_slots = n - pos;
+        let pool_slots = if want_hit { rem_h_slots } else { rem_o_slots };
+        let next_want_hit = slot_is_hit.get(pos + 1).copied();
+        let next_pool_slots = match next_want_hit {
+            Some(true) => if want_hit { rem_h_slots.saturating_sub(1) } else { rem_h_slots },
+            Some(false) => if want_hit { rem_o_slots } else { rem_o_slots.saturating_sub(1) },
+            None => 0,
+        };
+
+        let mut chosen_gi: Option<usize> = None;
+        for strict in (0..=global_cap).rev() {
+            let mut elig: Vec<usize> = groups
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| {
+                    let rem_pool = if want_hit { g.hits.len() } else { g.others.len() };
+                    if rem_pool == 0 {
+                        return false;
+                    }
+                    let rem_all = g.hits.len() + g.others.len();
+                    let artist_cap = (n / g.total).saturating_sub(1);
+                    let rem_cap = if rem_all > 1 {
+                        (remaining_slots.saturating_sub(1)) / rem_all
+                    } else {
+                        global_cap
+                    };
+                    let pool_cap = if rem_pool > 1 {
+                        (pool_slots.saturating_sub(1)) / rem_pool
+                    } else {
+                        global_cap
+                    };
+                    let req_gap = strict.min(artist_cap).min(rem_cap).min(pool_cap);
+                    (pos as isize) - g.last_pos > (req_gap as isize)
+                })
+                .map(|(gi, _)| gi)
+                .collect();
+
+            if elig.is_empty() {
+                continue;
+            }
+
+            if pos < avoid_window && !avoid_set.is_empty() {
+                let no_repeat: Vec<usize> = elig
+                    .iter()
+                    .copied()
+                    .filter(|&gi| {
+                        let pool = if want_hit { &groups[gi].hits } else { &groups[gi].others };
+                        pool.last().map(|tid| !avoid_set.contains(tid)).unwrap_or(false)
+                    })
+                    .collect();
+                if !no_repeat.is_empty() {
+                    elig = no_repeat;
+                }
+            }
+
+            // Avoid picking an artist whose sole remaining track in the NEXT slot's pool
+            // would immediately force a back-to-back repeat at `pos + 1`.
+            if let Some(n_hit) = next_want_hit {
+                if next_pool_slots == 1 && elig.len() > 1 {
+                    let safe_next: Vec<usize> = elig
+                        .iter()
+                        .copied()
+                        .filter(|&gi| {
+                            let rem_in_next = if n_hit {
+                                groups[gi].hits.len().saturating_sub(usize::from(want_hit))
+                            } else {
+                                groups[gi].others.len().saturating_sub(usize::from(!want_hit))
+                            };
+                            rem_in_next == 0
+                        })
+                        .collect();
+                    if !safe_next.is_empty() {
+                        elig = safe_next;
+                    }
+                }
+            }
+
+            let urgent: Vec<usize> = elig
+                .iter()
+                .copied()
+                .filter(|&gi| {
+                    let g = &groups[gi];
+                    let rem_pool = if want_hit { g.hits.len() } else { g.others.len() };
+                    let rem_all = g.hits.len() + g.others.len();
+                    let stride = (n / g.total).saturating_sub(1).max(2);
+                    (rem_pool >= 2 && (rem_pool - 1) * 2 + 1 >= pool_slots)
+                        || (rem_all >= 2 && (rem_all - 1) * stride + 1 >= remaining_slots)
+                })
+                .collect();
+            let candidates = if urgent.is_empty() { &elig } else { &urgent };
+
+            let mut best_gi = candidates[0];
+            let mut best_score = i64::MIN;
+            let mut best_rem = 0usize;
+            let mut best_tie = 0u64;
+            for &gi in candidates {
+                let g = &groups[gi];
+                let rem_all = g.hits.len() + g.others.len();
+                let played = g.total - rem_all;
+                // Scaled integer behindness: (pos / n) - ((played + phase) / total)
+                // Multiply both sides by (n * total * 1000) to avoid floats completely.
+                let lhs = (pos as i64) * (g.total as i64) * 1000;
+                let rhs = ((played as i64) * 1000 + (g.phase_num as i64)) * (n as i64);
+                let behindness = lhs - rhs;
+                let tie = xorshift64(rng);
+                if behindness > best_score
+                    || (behindness == best_score
+                        && (rem_all > best_rem || (rem_all == best_rem && tie > best_tie)))
+                {
+                    best_score = behindness;
+                    best_rem = rem_all;
+                    best_tie = tie;
+                    best_gi = gi;
+                }
+            }
+
+            chosen_gi = Some(best_gi);
+            break;
+        }
+
+        let gi = chosen_gi.unwrap_or_else(|| {
+            groups
+                .iter()
+                .position(|g| {
+                    if want_hit {
+                        !g.hits.is_empty()
+                    } else {
+                        !g.others.is_empty()
+                    }
+                })
+                .unwrap_or(0)
+        });
+        let tid_opt = if want_hit {
+            groups[gi].hits.pop()
+        } else {
+            groups[gi].others.pop()
+        };
+        if let Some(track_idx) = tid_opt {
+            order.push(track_idx);
+            groups[gi].last_pos = pos as isize;
+        }
+        if want_hit {
+            rem_h_slots = rem_h_slots.saturating_sub(1);
+        } else {
+            rem_o_slots = rem_o_slots.saturating_sub(1);
+        }
+    }
+
+    order
 }
 
 fn extract_tail_history(tracks: &[TrackInfo], order: &[usize]) -> (Vec<String>, Vec<usize>) {
-    let artist_tail_len = order.len().min(4);
+    let artist_tail_len = order.len().min(8);
     let track_tail_len = (order.len() / 4).min(8);
     let avoid_artists = order[order.len().saturating_sub(artist_tail_len)..]
         .iter()
@@ -1674,6 +1746,10 @@ impl Source for TuningClickSource {
 pub enum PlayerCmd {
     Sync,
     Rescan,
+    /// O Luau pede o tamanho antigo (1) quando o VISE recusa a imagem grande (2x) do F3.
+    SetUiScale {
+        scale: u32,
+    },
     Select {
         station: String,
         #[serde(default)]
@@ -1946,6 +2022,9 @@ impl EngineState {
     fn new(scripts_dir: PathBuf, stations_dir: PathBuf) -> Self {
         crate::stations::unpack_dropped_packs(&stations_dir);
         crate::stations::sync_clubs_json(&scripts_dir, &stations_dir);
+        if scripts_dir.join(".data").join(UI_1X_MARKER).exists() {
+            crate::ui_render::set_ui_ss(1);
+        }
         let persisted = load_persisted_state(&stations_dir);
         let volume = persisted.volume.unwrap_or(0.75).clamp(0.0, 1.0);
         let mut stations = scan_stations(&stations_dir);
@@ -3772,6 +3851,26 @@ impl EngineState {
         match cmd {
             PlayerCmd::Shutdown => return false,
             PlayerCmd::Sync => {}
+            PlayerCmd::SetUiScale { scale } => {
+                let scale = scale.clamp(1, crate::ui_render::UI_SS_MAX);
+                if scale != crate::ui_render::ui_ss() {
+                    crate::ui_render::set_ui_ss(scale);
+                    let marker = self.scripts_dir.join(".data").join(UI_1X_MARKER);
+                    if scale == 1 {
+                        // Lembra a reserva: nas proximas aberturas ja nasce no tamanho que o VISE aceita.
+                        let _ = std::fs::create_dir_all(self.scripts_dir.join(".data"));
+                        if let Err(e) = std::fs::write(&marker, b"1") {
+                            self.last_error = Some(format!("Nao salvei a reserva do F3 (1x): {e}"));
+                        }
+                    } else {
+                        let _ = std::fs::remove_file(&marker); // pode nao existir
+                    }
+                    // Redesenha topo e rodape no novo tamanho.
+                    self.last_header_key.clear();
+                    self.last_footer_key.clear();
+                    self.mark_state_dirty();
+                }
+            }
             PlayerCmd::Rescan => {
                 let unpacked = self.rescan();
                 let msg = if unpacked > 0 {
@@ -4343,6 +4442,9 @@ fn audio_thread_main(
 }
 
 /// Quanto do inicio do MP3 e lido para procurar quadros ao reabrir um arquivo cortado no meio.
+/// Arquivo que marca "o VISE recusou a imagem 2x do F3": nasce no tamanho antigo (1x).
+const UI_1X_MARKER: &str = "vicewaves_ui_1x.txt";
+
 const MP3_RESYNC_SCAN_BYTES: usize = 512 * 1024;
 /// Quantas faixas seguintes tentar quando a escolhida nao abre (evita laco com pasta toda quebrada).
 const MAX_UNPLAYABLE_SKIPS: usize = 6;
@@ -4549,6 +4651,64 @@ mod tests {
         assert!(failures.is_empty(), "{} arquivo(s) nao tocam", failures.len());
     }
 
+    /// Diagnostico (`VW_LIB=<pasta das estacoes> cargo test --release order_quality -- --ignored --nocapture`):
+    /// roda o embaralhamento em cada estacao real e mede a separacao entre repeticoes do mesmo artista.
+    #[test]
+    #[ignore]
+    fn order_quality_on_real_library() {
+        let root = std::env::var("VW_LIB").expect("defina VW_LIB");
+        let stations = crate::stations::scan_stations(std::path::Path::new(&root));
+        for st in &stations {
+            let tracks = &st.tracks;
+            if tracks.len() < 2 {
+                continue;
+            }
+            let mut worst_gap = usize::MAX;
+            let mut back_to_back = 0usize;
+            let mut worst_open = 0usize;
+            let mut cyc_gap_sum = 0usize;
+            let mut cyc_gap_cnt = 0usize;
+            for seed in 1u64..=200 {
+                let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let order = build_smart_radio_order(tracks, &mut rng, &[], &[]);
+                assert_eq!(order.len(), tracks.len());
+                let mut last: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+                let mut open: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+                for (pos, &tid) in order.iter().enumerate() {
+                    let key = primary_artist_key(&tracks[tid].artist, tid);
+                    if pos < 20 {
+                        *open.entry(key.clone()).or_insert(0) += 1;
+                    }
+                    if let Some(prev) = last.insert(key, pos) {
+                        let gap = pos - prev;
+                        worst_gap = worst_gap.min(gap);
+                        cyc_gap_sum += gap;
+                        cyc_gap_cnt += 1;
+                        if gap == 1 {
+                            back_to_back += 1;
+                        }
+                    }
+                }
+                worst_open = worst_open.max(open.values().copied().max().unwrap_or(0));
+            }
+            let artists: std::collections::HashSet<String> = tracks
+                .iter()
+                .enumerate()
+                .map(|(i, t)| primary_artist_key(&t.artist, i))
+                .collect();
+            println!(
+                "{:<24} {:>3} faixas {:>3} artistas | menor distancia {:>2} | colados {} | distancia media {:.1} | max do mesmo artista nas 20 primeiras {}",
+                st.id,
+                tracks.len(),
+                artists.len(),
+                worst_gap,
+                back_to_back,
+                cyc_gap_sum as f64 / cyc_gap_cnt.max(1) as f64,
+                worst_open
+            );
+        }
+    }
+
     fn mk_track(artist: &str, title: &str) -> TrackInfo {
         TrackInfo {
             path: PathBuf::from(format!("{artist} - {title}.mp3")),
@@ -4683,6 +4843,63 @@ mod tests {
         assert!(tracks[order[3]].is_hit);
         assert!(tracks[order[4]].is_hit);
         assert!(!tracks[order[5]].is_hit);
+    }
+
+    #[test]
+    fn smart_order_gives_high_artist_variety_in_opening_window() {
+        let tracks = build_cdr_fixture();
+        for seed in 1u64..=25 {
+            let mut rng = seed.wrapping_mul(0x517C_C1B7_2722_0A95);
+            let order = build_smart_radio_order(&tracks, &mut rng, &[], &[]);
+            let mut seen: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            for &tid in &order[..15] {
+                let key = primary_artist_key(&tracks[tid].artist, tid);
+                *seen.entry(key).or_insert(0) += 1;
+            }
+            let max_per_artist = seen.values().copied().max().unwrap_or(0);
+            assert!(
+                seen.len() >= 11,
+                "seed={seed}: expected >= 11 unique artists in first 15 tracks, got {}",
+                seen.len()
+            );
+            assert!(
+                max_per_artist <= 3,
+                "seed={seed}: expected <= 3 tracks from same artist in first 15 tracks, got {max_per_artist}"
+            );
+        }
+    }
+
+    #[test]
+    fn smart_order_avoids_cross_pool_hit_and_other_artist_collisions() {
+        let mut tracks = Vec::new();
+        for i in 0..3 {
+            tracks.push(mk_hit_track("Linkin Park", &format!("LP Hit {i}")));
+            tracks.push(mk_track("Linkin Park", &format!("LP Deep {i}")));
+        }
+        for i in 0..10 {
+            tracks.push(mk_hit_track(&format!("HitOther {i}"), &format!("HO {i}")));
+            tracks.push(mk_track(&format!("DeepOther {i}"), &format!("DO {i}")));
+        }
+        for seed in 1u64..=25 {
+            let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let order = build_smart_radio_order(&tracks, &mut rng, &[], &[]);
+            assert_eq!(order.len(), tracks.len());
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..tracks.len()).collect::<Vec<_>>());
+            assert!(tracks[order[0]].is_hit);
+            assert!(tracks[order[1]].is_hit);
+            assert!(!tracks[order[2]].is_hit);
+
+            for w in order.windows(2) {
+                let k0 = primary_artist_key(&tracks[w[0]].artist, w[0]);
+                let k1 = primary_artist_key(&tracks[w[1]].artist, w[1]);
+                if k0 == "linkin park" && k1 == "linkin park" {
+                    panic!("seed={seed}: back-to-back linkin park play across hits/other pools");
+                }
+            }
+        }
     }
 
     #[test]

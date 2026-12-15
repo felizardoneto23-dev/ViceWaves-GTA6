@@ -100,6 +100,7 @@ type PlaybackState = {
     header_gen: number,
     footer_gen: number,
     toast_gen: number,
+    ui_scale: number,
     modal_gen: number,
     playing: boolean,
     paused: boolean,
@@ -155,6 +156,7 @@ local state: PlaybackState = {
     header_gen = 0,
     footer_gen = 0,
     toast_gen = 0,
+    ui_scale = 1,
     modal_gen = 0,
     playing = false,
     paused = false,
@@ -661,6 +663,16 @@ end
 -- Uploads at most 1 surface per tick (0 stalls, 0 synchronous DX12 waits).
 -- ---------------------------------------------------------------------------
 
+local ui_fallback_requested = false
+
+-- Pede ao plugin o tamanho antigo (1x) das imagens do F3. So faz sentido uma vez e so se estamos em 2x.
+local function request_ui_fallback()
+    if state.ui_scale > 1 and not ui_fallback_requested then
+        ui_fallback_requested = true
+        emit_cmd({ action = "set_ui_scale", scale = 1 })
+    end
+end
+
 local function upload_rgba_surface(
     existing: CanvasSlot?,
     addr_hex: any,
@@ -668,7 +680,7 @@ local function upload_rgba_surface(
     h: number,
     target_gen: number
 ): CanvasSlot?
-    if type(addr_hex) ~= "string" or w < 16 or h < 16 or w > 1024 or h > 1024 then
+    if type(addr_hex) ~= "string" or w < 16 or h < 16 or w > 2048 or h > 2048 then
         return existing
     end
     local base = tonumber(addr_hex)
@@ -693,15 +705,25 @@ local function upload_rgba_surface(
         off += n
     end
 
-    local cid: number? = if existing ~= nil and existing.w == w and existing.h == h
-        then existing.id
-        else vise.ui.canvas_create(w, h)
+    local fresh = not (existing ~= nil and existing.w == w and existing.h == h)
+    if fresh and existing ~= nil then
+        -- tamanho mudou (reserva 2x -> 1x): libera o canvas velho antes (o VISE limita a 16)
+        pcall(vise.ui.canvas_destroy, existing.id)
+        existing = nil
+    end
+    local cid: number? = if not fresh then (existing :: CanvasSlot).id else vise.ui.canvas_create(w, h)
     if cid == nil then
+        -- O VISE recusou a imagem grande: volta ao tamanho antigo (1x) em vez de ficar sem topo/rodape.
+        request_ui_fallback()
         return existing
     end
 
     if vise.ui.canvas_update(cid, pixels, w * 4) then
         return { id = cid, gen = target_gen, w = w, h = h }
+    end
+    if fresh then
+        pcall(vise.ui.canvas_destroy, cid)
+        request_ui_fallback()
     end
     return existing
 end
@@ -718,8 +740,8 @@ local function sync_one_ui_surface()
             header_canvas = upload_rgba_surface(
                 header_canvas,
                 hdr_info.addr,
-                math.floor(hdr_info.w or 1024),
-                math.floor(hdr_info.h or 114),
+                math.floor((hdr_info.w or 1024) * state.ui_scale),
+                math.floor((hdr_info.h or 114) * state.ui_scale),
                 state.header_gen
             )
             return
@@ -733,8 +755,8 @@ local function sync_one_ui_surface()
             footer_canvas = upload_rgba_surface(
                 footer_canvas,
                 ftr_info.addr,
-                math.floor(ftr_info.w or 1024),
-                math.floor(ftr_info.h or 116),
+                math.floor((ftr_info.w or 1024) * state.ui_scale),
+                math.floor((ftr_info.h or 116) * state.ui_scale),
                 state.footer_gen
             )
             return
@@ -748,8 +770,8 @@ local function sync_one_ui_surface()
             toast_canvas = upload_rgba_surface(
                 toast_canvas,
                 tst_info.addr,
-                math.floor(tst_info.w or 400),
-                math.floor(tst_info.h or 72),
+                math.floor((tst_info.w or 400) * state.ui_scale),
+                math.floor((tst_info.h or 72) * state.ui_scale),
                 state.toast_gen
             )
             return
@@ -855,6 +877,7 @@ local function apply_wire_state(raw: string)
     state.footer_gen = tonumber(kv["FG"] or "") or state.footer_gen
     local new_toast_gen = tonumber(kv["NG"] or "") or state.toast_gen
     state.toast_gen = new_toast_gen
+    state.ui_scale = math.clamp(math.floor(tonumber(kv["US"] or "") or 1), 1, 2)
     state.modal_gen = tonumber(kv["MG"] or "") or state.modal_gen
     state.playing = kv["P"] == "1"
     state.paused = kv["U"] == "1"
@@ -2981,8 +3004,8 @@ local function draw_toast(vw: number, vh: number)
     end
     local alpha = clamp(toast_timer / 0.5, 0.0, 1.0)
     local scale = clamp(vh / 1080.0, 0.85, 1.45)
-    local w = math.floor(toast_canvas.w * scale)
-    local h = math.floor(toast_canvas.h * scale)
+    local w = math.floor(toast_canvas.w / state.ui_scale * scale)
+    local h = math.floor(toast_canvas.h / state.ui_scale * scale)
     local x = vw - w - math.floor(28 * scale)
     local y = math.floor(28 * scale)
     vise.ui.canvas_draw(toast_canvas.id, x, y, w, h, 1, 1, 1, alpha)
@@ -3146,6 +3169,52 @@ local function log_tick_err(stage: string, err: any)
     end
 end
 
+-- ---------------------------------------------------------------------------
+-- Pausa do jogo enquanto o F3 esta aberto
+-- O mundo desacelera para 1% (SET_TIME_SCALE 0 trava o jogo: o proprio VISE documenta o piso de
+-- 0.01) e os controles de acao ficam desligados, para cliques e teclas do F3 nao baterem no jogo.
+-- So mexemos no que ligamos: fechou o F3 (ou o mod descarregou), volta a 1.0.
+-- ---------------------------------------------------------------------------
+local GAME_PAUSE_SCALE = 0.01
+local game_paused_by_us = false
+
+-- Controles de acao do jogo (hashes do build 1.0.2.1, os mesmos que o kit de UI do VISE bloqueia).
+local PAUSE_BLOCK_CONTROLS: { number } = {
+    0x4CF871D0, 0x972F8D1E, 0xAC4BD4F1, -- celular, roda de personagem, roda de menu
+    0x07CE1E61, 0xF84FA74F, 0xB2F377E8, 0xE30CD707, -- atacar, mirar, corpo a corpo, recarregar
+    0x9469BE68, 0xD0842EDF, 0xF78D7337, 0xCEE12B50, -- sacar arma, trocar arma, habilidade
+    0xD9D0E1C0, 0x8FFC75D6, 0xDE794E3E, 0xDB096B85, 0x06052D11, -- pular, correr, cobertura, agachar, mergulho
+    0xCEFD9220, 0xFEFAB9B4, 0x63A0D258, 0x65D24C98, 0x889A626F, -- entrar/sair do carro, buzina, freio de mao, arma do veiculo
+    0x7DCA9C75, 0xB73BCA77, 0xF19BE385, 0xF6BB7378, 0x424BD2D2, -- falar, contexto, interagir
+}
+
+local function set_game_time_scale(scale: number): boolean
+    if not vise.native.available() then
+        return false
+    end
+    return pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", scale)
+end
+
+local function sync_game_pause()
+    if not vise.native.available() then
+        return
+    end
+    if grid_open then
+        if not game_paused_by_us then
+            if set_game_time_scale(GAME_PAUSE_SCALE) then
+                game_paused_by_us = true
+            end
+        end
+        for _, h in ipairs(PAUSE_BLOCK_CONTROLS) do
+            pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, h, false)
+        end
+    elseif game_paused_by_us then
+        if set_game_time_scale(1.0) then
+            game_paused_by_us = false
+        end
+    end
+end
+
 vise.on_tick(function(dt: number)
     ui_pulse_time += dt
     if toast_timer > 0 then
@@ -3159,6 +3228,11 @@ vise.on_tick(function(dt: number)
     local ok_in, err_in = pcall(handle_input)
     if not ok_in then
         log_tick_err("input", err_in)
+    end
+
+    local ok_gp, err_gp = pcall(sync_game_pause)
+    if not ok_gp then
+        log_tick_err("game_pause", err_gp)
     end
 
     local ok_br, err_br = pcall(poll_memory_bridge)
@@ -3186,6 +3260,11 @@ vise.on_tick(function(dt: number)
 end)
 
 vise.on_unload(function(reason: string)
+    if game_paused_by_us then
+        -- nunca deixa o jogo em camera lenta se o mod descarregar com o F3 aberto
+        set_game_time_scale(1.0)
+        game_paused_by_us = false
+    end
     if header_canvas ~= nil then
         pcall(vise.ui.canvas_destroy, header_canvas.id)
         header_canvas = nil

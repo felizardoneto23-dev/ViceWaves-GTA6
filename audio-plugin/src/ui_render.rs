@@ -9,6 +9,7 @@
 use crate::stations::StationMode;
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use image::RgbaImage;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 pub const TILE_DIM: u32 = 236;
@@ -101,18 +102,66 @@ pub fn format_time(secs: f64) -> String {
     }
 }
 
+/// Maior fator de supersampling das superficies do F3 (cabecalho, rodape, aviso).
+/// O jogo estica a imagem para a tela (1,33x em 1440p, 2x em 4K): desenhar em 2x e deixar
+/// o jogo REDUZIR mantem o texto nitido; esticar uma imagem de 1x o borra.
+pub const UI_SS_MAX: u32 = 2;
+
+static UI_SS: AtomicU32 = AtomicU32::new(UI_SS_MAX);
+
+/// Fator atual (1 = tamanho antigo, usado como reserva se o VISE recusar a imagem grande).
+pub fn ui_ss() -> u32 {
+    UI_SS.load(Ordering::Relaxed).clamp(1, UI_SS_MAX)
+}
+
+pub fn set_ui_ss(v: u32) {
+    UI_SS.store(v.clamp(1, UI_SS_MAX), Ordering::Relaxed);
+}
+
+pub fn header_dims() -> (u32, u32) {
+    (HEADER_W * ui_ss(), HEADER_H * ui_ss())
+}
+pub fn footer_dims() -> (u32, u32) {
+    (FOOTER_W * ui_ss(), FOOTER_H * ui_ss())
+}
+pub fn toast_dims() -> (u32, u32) {
+    (TOAST_W * ui_ss(), TOAST_H * ui_ss())
+}
+pub fn header_bytes() -> usize {
+    let (w, h) = header_dims();
+    (w as usize) * (h as usize) * 4
+}
+pub fn footer_bytes() -> usize {
+    let (w, h) = footer_dims();
+    (w as usize) * (h as usize) * 4
+}
+pub fn toast_bytes() -> usize {
+    let (w, h) = toast_dims();
+    (w as usize) * (h as usize) * 4
+}
+
+/// Tela de desenho. As coordenadas que os chamadores passam sao LOGICAS (layout em 1x);
+/// `ss` converte para pixels fisicos, entao o mesmo layout sai em qualquer resolucao.
 struct Canvas {
     w: u32,
     h: u32,
+    ss: f32,
     data: Vec<u8>,
 }
 
 impl Canvas {
     fn new(w: u32, h: u32) -> Self {
+        Self::with_ss(w, h, 1)
+    }
+
+    /// `w` e `h` sao logicos; o buffer tem `w*ss` x `h*ss` pixels.
+    fn with_ss(w: u32, h: u32, ss: u32) -> Self {
+        let (pw, ph) = (w * ss, h * ss);
         Self {
-            w,
-            h,
-            data: vec![0u8; (w as usize) * (h as usize) * 4],
+            w: pw,
+            h: ph,
+            ss: ss as f32,
+            data: vec![0u8; (pw as usize) * (ph as usize) * 4],
         }
     }
 
@@ -145,6 +194,8 @@ impl Canvas {
     }
 
     fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Rgba) {
+        let s = self.ss;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
         let x0 = (x.floor() as i32).max(0);
         let y0 = (y.floor() as i32).max(0);
         let x1 = ((x + w).ceil() as i32).min(self.w as i32);
@@ -157,6 +208,8 @@ impl Canvas {
     }
 
     fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba) {
+        let s = self.ss;
+        let (cx, cy, radius) = (cx * s, cy * s, radius * s);
         let x0 = ((cx - radius).floor() as i32 - 1).max(0);
         let y0 = ((cy - radius).floor() as i32 - 1).max(0);
         let x1 = ((cx + radius).ceil() as i32 + 1).min(self.w as i32);
@@ -177,6 +230,8 @@ impl Canvas {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        let s = self.ss;
+        let (x, y, w, h, radius) = (x * s, y * s, w * s, h * s, radius * s);
         let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
         let cx = x + w * 0.5;
         let cy = y + h * 0.5;
@@ -215,6 +270,8 @@ impl Canvas {
         if w <= 0.0 || h <= 0.0 || thickness <= 0.0 {
             return;
         }
+        let s = self.ss;
+        let (x, y, w, h, radius, thickness) = (x * s, y * s, w * s, h * s, radius * s, thickness * s);
         let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
         let cx = x + w * 0.5;
         let cy = y + h * 0.5;
@@ -255,6 +312,8 @@ impl Canvas {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        let s = self.ss;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
         let x0 = (x.floor() as i32).max(0);
         let y0 = (y.floor() as i32).max(0);
         let x1 = ((x + w).ceil() as i32).min(self.w as i32);
@@ -280,6 +339,8 @@ impl Canvas {
         if iw == 0 || ih == 0 || w <= 0.0 || h <= 0.0 {
             return;
         }
+        let s = self.ss;
+        let (x, y, w, h, radius) = (x * s, y * s, w * s, h * s, radius * s);
         let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
         let cx = x + w * 0.5;
         let cy = y + h * 0.5;
@@ -328,7 +389,7 @@ impl Canvas {
     fn apply_rounded_mask(&mut self, radius: f32) {
         let w = self.w as f32;
         let h = self.h as f32;
-        let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+        let r = (radius * self.ss).min(w * 0.5).min(h * 0.5).max(0.0);
         if r <= 0.0 {
             return;
         }
@@ -396,17 +457,19 @@ impl Canvas {
     /// Crisp minimalist headphones icon (14x12) for `[FONE PORTÁTIL]` badge.
     fn draw_headphones_icon(&mut self, x: f32, y: f32, col: Rgba) {
         // Arch
-        let cx = x + 7.0;
-        let cy = y + 6.5;
-        for py in (y.floor() as i32)..=((y + 8.0).ceil() as i32) {
+        let s = self.ss;
+        let (sx, sy) = (x * s, y * s);
+        let cx = sx + 7.0 * s;
+        let cy = sy + 6.5 * s;
+        for py in (sy.floor() as i32)..=((sy + 8.0 * s).ceil() as i32) {
             let dy = py as f32 + 0.5 - cy;
             if dy > 0.5 {
                 continue;
             }
-            for px in (x.floor() as i32)..=((x + 14.0).ceil() as i32) {
+            for px in (sx.floor() as i32)..=((sx + 14.0 * s).ceil() as i32) {
                 let dx = px as f32 + 0.5 - cx;
                 let d = dx.hypot(dy);
-                let cov = (0.5 - (d - 6.0)).clamp(0.0, 1.0) * (0.5 - (4.4 - d)).clamp(0.0, 1.0);
+                let cov = (0.5 - (d - 6.0 * s)).clamp(0.0, 1.0) * (0.5 - (4.4 * s - d)).clamp(0.0, 1.0);
                 if cov > 0.0 {
                     self.blend_pixel(px, py, col, cov);
                 }
@@ -431,17 +494,19 @@ impl Canvas {
             self.fill_rect(x + 10.0, y + 5.4, 4.0, 1.4, Rgba(161, 161, 170, 220));
         } else {
             // Sound wave arc
-            let cx = x + 8.5;
-            let cy = y + 6.1;
-            for py in (y.floor() as i32)..=((y + 12.0).ceil() as i32) {
+            let s = self.ss;
+            let (sx, sy) = (x * s, y * s);
+            let cx = sx + 8.5 * s;
+            let cy = sy + 6.1 * s;
+            for py in (sy.floor() as i32)..=((sy + 12.0 * s).ceil() as i32) {
                 let dy = py as f32 + 0.5 - cy;
-                for px in ((x + 9.5).floor() as i32)..=((x + 14.0).ceil() as i32) {
+                for px in ((sx + 9.5 * s).floor() as i32)..=((sx + 14.0 * s).ceil() as i32) {
                     let dx = px as f32 + 0.5 - cx;
                     if dx < dy.abs() * 0.6 {
                         continue;
                     }
                     let d = dx.hypot(dy);
-                    let cov = (0.5 - (d - 4.4)).clamp(0.0, 1.0) * (0.5 - (3.1 - d)).clamp(0.0, 1.0);
+                    let cov = (0.5 - (d - 4.4 * s)).clamp(0.0, 1.0) * (0.5 - (3.1 * s - d)).clamp(0.0, 1.0);
                     if cov > 0.0 {
                         self.blend_pixel(px, py, col, cov);
                     }
@@ -460,6 +525,10 @@ impl Canvas {
         color: Rgba,
         tracking: f32,
     ) -> f32 {
+        // Entradas logicas -> pixels fisicos (o retorno volta a ser logico).
+        let ss = self.ss;
+        let (px, x, baseline_y, tracking) = (px * ss, x * ss, baseline_y * ss, tracking * ss);
+        let start_x = x;
         let scaled = font.as_scaled(PxScale::from(px));
         let mut cursor_x = x;
         let mut prev_id = None;
@@ -471,7 +540,7 @@ impl Canvas {
             if let Some(prev) = prev_id {
                 cursor_x += scaled.kern(prev, gid) + tracking;
             }
-            let snap_x = if px <= 24.0 {
+            let snap_x = if px <= 24.0 * ss {
                 cursor_x.round()
             } else {
                 cursor_x
@@ -499,7 +568,7 @@ impl Canvas {
             cursor_x += scaled.h_advance(gid);
             prev_id = Some(gid);
         }
-        cursor_x - x
+        (cursor_x - start_x) / ss
     }
 
     fn draw_text(
@@ -834,7 +903,7 @@ pub struct HeaderRenderArgs<'a> {
 /// Row 2: Clean category filter pills (`Todas`, `Décadas`, `Eletrônica & Bass`, `Brasil`, `Treino & Podcasts`) + `[Q/E]`.
 pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     let f = fonts();
-    let mut c = Canvas::new(HEADER_W, HEADER_H);
+    let mut c = Canvas::with_ss(HEADER_W, HEADER_H, ui_ss());
 
     // Subtle 1px divider between top bar and category pills row
     c.fill_rect(22.0, 64.0, (HEADER_W - 44) as f32, 1.0, Rgba(255, 255, 255, 22));
@@ -1090,7 +1159,7 @@ pub struct FooterRenderArgs<'a> {
 pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
     let f = fonts();
     let accent = parse_hex_rgba(args.active_accent_hex);
-    let mut c = Canvas::new(FOOTER_W, FOOTER_H);
+    let mut c = Canvas::with_ss(FOOTER_W, FOOTER_H, ui_ss());
 
     // Subtle 1px top hairline
     c.fill_rect(22.0, 0.0, (FOOTER_W - 44) as f32, 1.0, Rgba(255, 255, 255, 24));
@@ -1329,7 +1398,7 @@ pub struct ToastRenderArgs<'a> {
 pub fn render_toast(args: &ToastRenderArgs<'_>) -> Vec<u8> {
     let f = fonts();
     let accent = parse_hex_rgba(args.accent_hex);
-    let mut c = Canvas::new(TOAST_W, TOAST_H);
+    let mut c = Canvas::with_ss(TOAST_W, TOAST_H, ui_ss());
 
     c.fill_rounded_rect(0.0, 0.0, TOAST_W as f32, TOAST_H as f32, 9.0, Rgba(15, 16, 20, 242));
     c.stroke_rounded_rect(0.0, 0.0, TOAST_W as f32, TOAST_H as f32, 9.0, 1.2, Rgba(255, 255, 255, 38));
@@ -1691,7 +1760,7 @@ mod tests {
             categories: &cats,
             active_category: 0,
         });
-        assert_eq!(header.len(), HEADER_BYTES);
+        assert_eq!(header.len(), header_bytes());
         assert!(header.iter().any(|&b| b > 0));
 
         let footer = render_footer(&FooterRenderArgs {
@@ -1709,7 +1778,7 @@ mod tests {
             mod_enabled: true,
             error: None,
         });
-        assert_eq!(footer.len(), FOOTER_BYTES);
+        assert_eq!(footer.len(), footer_bytes());
         assert!(footer.iter().any(|&b| b > 0));
 
         let toast = render_toast(&ToastRenderArgs {
@@ -1719,7 +1788,7 @@ mod tests {
             accent_hex: "#eab308",
             progress: Some(0.35),
         });
-        assert_eq!(toast.len(), TOAST_BYTES);
+        assert_eq!(toast.len(), toast_bytes());
         assert!(toast.iter().any(|&b| b > 0));
 
         let modal_items = vec![
@@ -1754,16 +1823,16 @@ mod tests {
         if let Ok(dir) = std::env::var("VICEWAVES_PREVIEW_DIR") {
             let p = std::path::PathBuf::from(dir);
             let _ = std::fs::create_dir_all(&p);
-            if let Some(img) = RgbaImage::from_raw(HEADER_W, HEADER_H, header) {
+            if let Some(img) = RgbaImage::from_raw(header_dims().0, header_dims().1, header) {
                 let _ = img.save(p.join("preview_header.png"));
             }
             if let Some(img) = RgbaImage::from_raw(TILE_DIM, TILE_DIM, tile) {
                 let _ = img.save(p.join("preview_tile.png"));
             }
-            if let Some(img) = RgbaImage::from_raw(FOOTER_W, FOOTER_H, footer) {
+            if let Some(img) = RgbaImage::from_raw(footer_dims().0, footer_dims().1, footer) {
                 let _ = img.save(p.join("preview_footer.png"));
             }
-            if let Some(img) = RgbaImage::from_raw(TOAST_W, TOAST_H, toast) {
+            if let Some(img) = RgbaImage::from_raw(toast_dims().0, toast_dims().1, toast) {
                 let _ = img.save(p.join("preview_toast.png"));
             }
             let stations_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

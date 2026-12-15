@@ -5,8 +5,9 @@
 use crate::player::{PlaybackSnapshot, PlayerCmd};
 use crate::stations::StationMode;
 use crate::ui_render::{
-    FOOTER_BYTES, FOOTER_H, FOOTER_W, HEADER_BYTES, HEADER_H, HEADER_W, MODAL_BYTES, MODAL_H,
-    MODAL_W, TILE_BYTES, TILE_DIM, TOAST_BYTES, TOAST_H, TOAST_W,
+    footer_bytes, header_bytes, toast_bytes, ui_ss, FOOTER_BYTES, FOOTER_H, FOOTER_W,
+    HEADER_BYTES, HEADER_H, HEADER_W, MODAL_BYTES, MODAL_H, MODAL_W, TILE_BYTES, TILE_DIM,
+    TOAST_BYTES, TOAST_H, TOAST_W, UI_SS_MAX,
 };
 use std::cell::UnsafeCell;
 use std::fs;
@@ -90,13 +91,13 @@ static TILE_GENS: [AtomicU64; MAX_TILE_SLOTS] = [
     AtomicU64::new(0),
 ];
 
-static HEADER_UI_SLOT: SyncBuffer<HEADER_BYTES> = SyncBuffer::new();
+static HEADER_UI_SLOT: SyncBuffer<{ HEADER_BYTES * (UI_SS_MAX * UI_SS_MAX) as usize }> = SyncBuffer::new();
 static HEADER_UI_GEN: AtomicU64 = AtomicU64::new(0);
 
-static FOOTER_UI_SLOT: SyncBuffer<FOOTER_BYTES> = SyncBuffer::new();
+static FOOTER_UI_SLOT: SyncBuffer<{ FOOTER_BYTES * (UI_SS_MAX * UI_SS_MAX) as usize }> = SyncBuffer::new();
 static FOOTER_UI_GEN: AtomicU64 = AtomicU64::new(0);
 
-static TOAST_UI_SLOT: SyncBuffer<TOAST_BYTES> = SyncBuffer::new();
+static TOAST_UI_SLOT: SyncBuffer<{ TOAST_BYTES * (UI_SS_MAX * UI_SS_MAX) as usize }> = SyncBuffer::new();
 static TOAST_UI_GEN: AtomicU64 = AtomicU64::new(0);
 
 static MODAL_UI_SLOT: SyncBuffer<MODAL_BYTES> = SyncBuffer::new();
@@ -124,7 +125,7 @@ pub fn tile_surface_gen(slot: usize) -> u64 {
 }
 
 pub fn write_header_surface(rgba: &[u8]) -> Option<u64> {
-    if rgba.len() != HEADER_BYTES {
+    if rgba.len() != header_bytes() {
         return None;
     }
     unsafe {
@@ -135,7 +136,7 @@ pub fn write_header_surface(rgba: &[u8]) -> Option<u64> {
 }
 
 pub fn write_footer_surface(rgba: &[u8]) -> Option<u64> {
-    if rgba.len() != FOOTER_BYTES {
+    if rgba.len() != footer_bytes() {
         return None;
     }
     unsafe {
@@ -146,7 +147,7 @@ pub fn write_footer_surface(rgba: &[u8]) -> Option<u64> {
 }
 
 pub fn write_toast_surface(rgba: &[u8]) -> Option<u64> {
-    if rgba.len() != TOAST_BYTES {
+    if rgba.len() != toast_bytes() {
         return None;
     }
     unsafe {
@@ -202,7 +203,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
     };
 
     out.push_str(&format!(
-        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nP={}\nU={}\nZ={}\nV={}\nMF={}\nCG={}\nT={}\nA2={}\nOE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\n",
+        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nP={}\nU={}\nZ={}\nV={}\nMF={}\nCG={}\nT={}\nA2={}\nOE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\nUS={}\n",
         sanitize(snap.active_station.as_deref().unwrap_or("")),
         sanitize(snap.active_name.as_deref().unwrap_or("")),
         mode_str,
@@ -229,6 +230,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
         snap.duck,
         sanitize(&snap.stations_dir),
         sanitize(snap.error.as_deref().unwrap_or("")),
+        ui_ss(),
     ));
 
     for st in &snap.stations {
@@ -322,6 +324,7 @@ pub fn write_bridge_module(scripts_dir: &Path, uses_events: bool) -> std::io::Re
              header_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
              footer_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
              toast_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
+             -- w/h acima sao do tamanho base (1x); o fator vigente vem no estado (`US`).\n\
              modal_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
              uses_events = {},\n\
          }}\n",

@@ -3,7 +3,7 @@
     Compila e empacota uma release limpa do ViceWaves pronta para publicar no GitHub / ViceMods6.
 #>
 param(
-    [string]$Version = "0.4.2",
+    [string]$Version = "0.4.3",
     [switch]$Publish
 )
 
@@ -98,12 +98,10 @@ if ($Publish) {
 - Se já instalou antes, basta fechar o GTA VI e dar **duplo clique em `Atualizar_ViceWaves.bat`** dentro da sua pasta do VODKA — **todas as suas músicas, capas, packs e baladas (`clubs.json`) são preservadas!**
 
 ## Novidades da v__VERSION__
-- **Tecla `L` dentro do `F3` (Ligar/Desligar):** trocamos `F4` por `L` no painel `F3` para nunca conflitar nem abrir o Menu do VISE em cima das rádios.
-- **Roda de Rádios Nativa Resiliente:** espera e reconecta os slots nativos do carro automaticamente mesmo quando o jogo demora para desbloquear as estações.
-- **Calibração BS.1770 e Robustez de Troca Rápida:** volume calibrado ao áudio nativo do jogo, sem congelamentos ao trocar música/estação rápido no `F3`, e sincronização em duas vias com baladas (`F3` + `B`).
-- **Vinhetas Contextuais e Conectadas (`__<Faixa>`):** vinhetas dinâmicas por contexto (noite, chuva, direção, perseguição, balada, aberturas/encerramentos de podcast) com transição contínua e conexão automática com a faixa alvo (`Noite + Receba -> Starboy`, `Pedrada do Criador -> Pra Inveja é Tchau`).
-- **Todas as 12 Estações Base Incluídas:** templates completos com `station.ini` e capas para `01_CDR_2000` até `12_MPBrazil` (incluindo MPBrazil, Forró & Sertanejo e Chuva & Madrugada).
-- **Instalador e Atualizador 1-Clique:** `Instalar_ViceWaves.bat` e `Atualizar_ViceWaves.bat` preservam todas as suas músicas, capas, packs e `clubs.json`.
+- **Rotação Equilibrada por Artista (Anti-Repetição v2):** sorteio justo por artista (peso igual por artista em vez de favorecer artistas com muitas faixas), espaçamento ampliado (até 10 artistas diferentes entre repetições) e proteção cruzada entre `hits/` e faixas normais.
+- **Pulo Automático de Silêncio (Intro & Outro):** detecta introduções mudas e finais longos/silenciosos sem recodificar MP3s (preservando podcasts e vinhetas).
+- **Tecla `L` no `F3`, Roda Nativa Resiliente & Calibração BS.1770:** alterna o mod sem conflito com o menu do VISE, reconecta slots nativos da roda de rádios e mantém troca instantânea sem congelamentos.
+- **Vinhetas Contextuais e Conectadas (`__<Faixa>`) + 12 Estações Base:** inclui `01_CDR_2000` até `12_MPBrazil`, instalador e atualizador 1-Clique (`Instalar_ViceWaves.bat` / `Atualizar_ViceWaves.bat`) preservando músicas, capas, packs e `clubs.json`.
 '@.Replace('__VERSION__', $Version).Replace('__STAGE__', $StageName)
     Set-Content -Path $NotesFile -Value $Notes -Encoding UTF8
 
