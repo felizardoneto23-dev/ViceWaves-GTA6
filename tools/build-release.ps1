@@ -3,7 +3,7 @@
     Compila e empacota uma release limpa do ViceWaves pronta para publicar no GitHub / ViceMods6.
 #>
 param(
-    [string]$Version = "0.3.0",
+    [string]$Version = "0.3.1",
     [switch]$Publish
 )
 
@@ -98,6 +98,7 @@ if ($Publish) {
 - Se já instalou antes, basta fechar o GTA VI e dar **duplo clique em `Atualizar_ViceWaves.bat`** dentro da sua pasta do VODKA — **todas as suas músicas, capas, packs e baladas (`clubs.json`) são preservadas!**
 
 ## Novidades da v$Version
+- **Vinhetas Dinâmicas estilo DJ de Rádio (Crossfade / Talk-Over):** as vinhetas entram em cima dos últimos segundos da música (com ducking suave da música por baixo da voz) e a próxima faixa já começa a subir no final da vinheta, deixando a transição 100% contínua e profissional.
 - **Instalador e Atualizador 1-Clique:** `Instalar_ViceWaves.bat` com detecção automática da pasta do VODKA (ou seletor gráfico de pasta) + `Atualizar_ViceWaves.bat` direto pelas GitHub Releases com checagem SHA-256.
 - **Rotação de Rádio Inteligente:** separa faixas do mesmo artista principal (inclusive feats) por até 4 outros artistas, lembra as últimas 8 músicas por estação e prioriza `hits/`.
 - **Sistema de Baladas v2 (`clubs.json`):** entrada especial (`entry_track`), entrada de missão automática sem spoilers (`mission_entry_track` + detecção segura via `g_MissionFlag`), programação por dia/horário (`schedule`), troca automática de estilos (`rotation`) sem cortar música no meio e sincronização em duas vias ao marcar com `F3` + `B`.

@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.3.0)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.3.1)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.3.0-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.3.1-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 ---
 
@@ -16,7 +16,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.3.0-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.3.1-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
@@ -83,8 +83,9 @@ As baladas ficam em `scripts\vicewaves_stations\clubs.json` (já vem com a **NIN
 
 ---
 
-## Novidades da v0.3.0
+## Novidades da v0.3.1
 
+- **Vinhetas Dinâmicas estilo DJ de Rádio (Crossfade / Talk-Over):** a vinheta agora entra no finalzinho da música atual (abaixando suavemente o volume da batida por baixo da voz) e a próxima música já entra em fade-in no finalzinho da vinheta — transição contínua e natural igual rádio real do GTA, sem silêncio seco entre faixas.
 - **Instalador e Atualizador 1-Clique:** `Instalar_ViceWaves.bat` com detecção automática da pasta do VODKA + `Atualizar_ViceWaves.bat` direto pelas Releases do GitHub com validação SHA-256.
 - **Rotação Inteligente de Rádio:** nunca repete a mesma faixa no ciclo, lembra as últimas 8 músicas por estação e separa músicas do mesmo artista principal (inclusive feats) por até 4 outros artistas.
 - **Baladas v2:** suporte a `entry_track`, `mission_entry_track` + detecção segura de missão, `schedule` por dia/horário, `rotation` de estilos sem cortes bruscos e sync em duas vias com `clubs.json`.
@@ -135,7 +136,7 @@ cd audio-plugin
 cargo test
 cargo build --release
 cd ..
-.\tools\build-release.ps1 -Version 0.3.0
+.\tools\build-release.ps1 -Version 0.3.1
 ```
 
 ## Licença

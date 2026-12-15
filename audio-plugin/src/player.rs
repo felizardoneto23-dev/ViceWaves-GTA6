@@ -447,6 +447,25 @@ fn extract_tail_history(tracks: &[TrackInfo], order: &[usize]) -> (Vec<String>, 
     (avoid_artists, avoid_tracks)
 }
 
+/// Computes broadcast DJ talk-over / crossfade lead times `(outro_lead_secs, next_intro_lead_secs)`.
+/// - `outro_lead_secs`: seconds before the ending track finishes to start the DJ vinheta.
+/// - `next_intro_lead_secs`: seconds before the DJ vinheta ends to start fading in the next track.
+fn compute_vinheta_timings(song_dur: f64, vinheta_dur: f64) -> (f64, f64) {
+    let outro_lead_secs = if song_dur >= 10.0 {
+        (song_dur * 0.25).clamp(1.5, 4.5)
+    } else {
+        0.0
+    };
+    let next_intro_lead_secs = if vinheta_dur <= 0.1 {
+        1.5
+    } else if vinheta_dur <= 1.2 {
+        0.5
+    } else {
+        (vinheta_dur * 0.45).clamp(0.8, 2.4)
+    };
+    (outro_lead_secs, next_intro_lead_secs)
+}
+
 /// Live simulated 24/7 FM broadcast timeline per `mode = radio` station so stations keep advancing
 /// continuously in the background while you tune across the radio dial (just like real GTA radios!).
 #[derive(Clone)]
@@ -1136,11 +1155,22 @@ struct EngineState {
     volume: f32,
     duck: f32,
     spatial: Arc<SpatialControl>,
+    vinheta_spatial: Arc<SpatialControl>,
     last_error: Option<String>,
     rng_state: u64,
     stream: Option<OutputStream>,
     stream_handle: Option<OutputStreamHandle>,
     sink: Option<Sink>,
+    vinheta_sink: Option<Sink>,
+    vinheta_duration: f64,
+    vinheta_title: String,
+    vinheta_triggered_for_track: bool,
+    waiting_next_track_for_vinheta: bool,
+    music_dj_duck: f32,
+    last_pan: f32,
+    last_muffle: f32,
+    last_acoustic_mode: u8,
+    last_reverb: f32,
     last_heartbeat: u64,
     last_heartbeat_at: Instant,
     // Dirty-tracking keys so UI canvases only re-rasterize when something actually changed
@@ -1210,11 +1240,22 @@ impl EngineState {
             volume,
             duck: 1.0,
             spatial: Arc::new(SpatialControl::new()),
+            vinheta_spatial: Arc::new(SpatialControl::new()),
             last_error: None,
             rng_state: seed | 1,
             stream: None,
             stream_handle: None,
             sink: None,
+            vinheta_sink: None,
+            vinheta_duration: 0.0,
+            vinheta_title: String::new(),
+            vinheta_triggered_for_track: false,
+            waiting_next_track_for_vinheta: false,
+            music_dj_duck: 1.0,
+            last_pan: 0.0,
+            last_muffle: 0.0,
+            last_acoustic_mode: 0,
+            last_reverb: 0.0,
             last_heartbeat: 0,
             last_heartbeat_at: Instant::now(),
             last_header_key: String::new(),
@@ -1432,7 +1473,10 @@ impl EngineState {
             Ok((stream, handle)) => {
                 self.stream = Some(stream);
                 self.stream_handle = Some(handle);
-                self.last_heartbeat = self.spatial.load_heartbeat();
+                self.last_heartbeat = self
+                    .spatial
+                    .load_heartbeat()
+                    .wrapping_add(self.vinheta_spatial.load_heartbeat());
                 self.last_heartbeat_at = Instant::now();
                 self.last_error = None;
                 true
@@ -1446,6 +1490,7 @@ impl EngineState {
 
     fn reset_audio_device(&mut self) {
         self.sink = None;
+        self.vinheta_sink = None;
         self.stream_handle = None;
         self.stream = None;
     }
@@ -1454,7 +1499,10 @@ impl EngineState {
     /// should be active (no sample callback progress for >= 2s) and transparently rebuilds
     /// the output stream + resumes from the exact playback position.
     fn recover_stalled_audio_if_needed(&mut self) -> bool {
-        let hb = self.spatial.load_heartbeat();
+        let hb = self
+            .spatial
+            .load_heartbeat()
+            .wrapping_add(self.vinheta_spatial.load_heartbeat());
         if hb != self.last_heartbeat {
             self.last_heartbeat = hb;
             self.last_heartbeat_at = Instant::now();
@@ -1464,6 +1512,10 @@ impl EngineState {
             return false;
         }
         self.last_heartbeat_at = Instant::now();
+
+        if self.sink.is_none() && self.vinheta_sink.is_some() {
+            return false;
+        }
 
         let Some(sidx) = self.active_station_idx else {
             return false;
@@ -1499,9 +1551,157 @@ impl EngineState {
     }
 
     fn apply_volume(&self) {
+        let eff = self.effective_volume();
         if let Some(sink) = &self.sink {
-            sink.set_volume(self.effective_volume());
+            sink.set_volume(eff);
         }
+        if let Some(v_sink) = &self.vinheta_sink {
+            v_sink.set_volume(eff);
+        }
+    }
+
+    fn sync_spatial_controls(&self) {
+        self.spatial.set_full(
+            self.last_pan,
+            self.last_muffle,
+            self.duck * self.music_dj_duck,
+            self.last_acoustic_mode,
+            self.last_reverb,
+        );
+        self.vinheta_spatial.set_full(
+            self.last_pan,
+            self.last_muffle,
+            self.duck,
+            self.last_acoustic_mode,
+            self.last_reverb,
+        );
+    }
+
+    fn clear_vinheta(&mut self) {
+        self.vinheta_sink = None;
+        self.vinheta_duration = 0.0;
+        self.vinheta_title.clear();
+        self.is_vinheta = false;
+        self.waiting_next_track_for_vinheta = false;
+        self.music_dj_duck = 1.0;
+        self.sync_spatial_controls();
+    }
+
+    fn start_vinheta_overlay(&mut self, sidx: usize) -> bool {
+        let vinheta_count = self.stations.get(sidx).map(|s| s.vinhetas.len()).unwrap_or(0);
+        if vinheta_count == 0 || !self.ensure_audio_device() {
+            return false;
+        }
+
+        let v = self.stations[sidx].vinhetas[self.vinheta_index % vinheta_count].clone();
+        self.vinheta_index = (self.vinheta_index + 1) % vinheta_count;
+        self.songs_since_vinheta = 0;
+        self.vinheta_triggered_for_track = true;
+
+        let Ok(file) = File::open(&v.path) else {
+            return false;
+        };
+        let Ok(decoder) = Decoder::new(BufReader::new(file)) else {
+            return false;
+        };
+
+        let known_dur = if v.duration_secs > 0.5 {
+            v.duration_secs
+        } else {
+            decoder
+                .total_duration()
+                .map(|d| d.as_secs_f64())
+                .filter(|&d| d > 0.5)
+                .unwrap_or(4.0)
+        };
+
+        let v_sink = match self.stream_handle.as_ref().and_then(|h| Sink::try_new(h).ok()) {
+            Some(s) => s,
+            None => {
+                self.reset_audio_device();
+                if !self.ensure_audio_device() {
+                    return false;
+                }
+                match self.stream_handle.as_ref().map(Sink::try_new) {
+                    Some(Ok(s)) => s,
+                    _ => return false,
+                }
+            }
+        };
+
+        let spatial_v = SpatialSource::new(
+            decoder.convert_samples::<f32>(),
+            Arc::clone(&self.vinheta_spatial),
+            0.0,
+            known_dur,
+            false,
+        );
+        v_sink.append(spatial_v);
+        v_sink.set_volume(self.effective_volume());
+        if self.user_paused || self.auto_paused {
+            v_sink.pause();
+        } else {
+            v_sink.play();
+        }
+
+        self.vinheta_sink = Some(v_sink);
+        self.vinheta_duration = known_dur;
+        self.vinheta_title = format!("[Locução] {}", v.title);
+        self.music_dj_duck = 0.28;
+        self.sync_spatial_controls();
+        true
+    }
+
+    fn update_dynamic_vinheta(&mut self) -> bool {
+        let Some(sidx) = self.active_station_idx else {
+            return false;
+        };
+        if self.user_paused || self.auto_paused {
+            return false;
+        }
+
+        if self.vinheta_sink.as_ref().map(|s| s.empty()).unwrap_or(false) {
+            let need_next = self.waiting_next_track_for_vinheta;
+            self.clear_vinheta();
+            if need_next {
+                self.step_track(true, false);
+            }
+            return true;
+        }
+
+        if self.waiting_next_track_for_vinheta && self.vinheta_sink.is_some() {
+            let v_rem = (self.vinheta_duration - self.vinheta_spatial.load_pos()).max(0.0);
+            let (_, intro_lead) = compute_vinheta_timings(self.current_duration, self.vinheta_duration);
+            if v_rem <= intro_lead {
+                self.waiting_next_track_for_vinheta = false;
+                self.is_vinheta = false;
+                self.step_track(true, false);
+                return true;
+            }
+        }
+
+        if self.vinheta_sink.is_none()
+            && !self.vinheta_triggered_for_track
+            && !self.waiting_next_track_for_vinheta
+        {
+            if let Some(st) = self.stations.get(sidx) {
+                if st.mode == StationMode::Radio
+                    && !st.vinhetas.is_empty()
+                    && self.songs_since_vinheta + 1 >= st.vinheta_every
+                    && self.sink.as_ref().map(|s| !s.empty()).unwrap_or(false)
+                    && self.current_duration >= 10.0
+                {
+                    let next_v_dur = st.vinhetas[self.vinheta_index % st.vinhetas.len()].duration_secs;
+                    let (outro_lead, _) = compute_vinheta_timings(self.current_duration, next_v_dur);
+                    let rem = (self.current_duration - self.current_elapsed()).max(0.0);
+                    if outro_lead > 0.0 && rem <= outro_lead && rem > 0.35 {
+                        return self.start_vinheta_overlay(sidx);
+                    }
+                }
+            }
+        }
+
+        false
     }
 
     fn current_elapsed(&self) -> f64 {
@@ -1533,6 +1733,7 @@ impl EngineState {
 
     fn stop_playback(&mut self, clear_station: bool) {
         self.save_current_progress();
+        self.clear_vinheta();
         self.sink = None;
         if clear_station {
             self.pending_next_station = None;
@@ -1540,7 +1741,7 @@ impl EngineState {
             self.current_title.clear();
             self.current_artist.clear();
             self.current_duration = 0.0;
-            self.is_vinheta = false;
+            self.vinheta_triggered_for_track = false;
             self.user_paused = false;
             native_meta::set_metadata_state(false, 0);
         }
@@ -1649,10 +1850,17 @@ impl EngineState {
             new_sink.play();
         }
         self.sink = Some(new_sink);
-        self.last_heartbeat = self.spatial.load_heartbeat();
+        self.last_heartbeat = self
+            .spatial
+            .load_heartbeat()
+            .wrapping_add(self.vinheta_spatial.load_heartbeat());
         self.last_heartbeat_at = Instant::now();
 
         self.is_vinheta = is_vinheta;
+        if !is_vinheta {
+            self.vinheta_triggered_for_track = false;
+            self.waiting_next_track_for_vinheta = false;
+        }
         self.current_title = if is_vinheta {
             format!("[Locução] {}", track.title)
         } else {
@@ -1704,6 +1912,7 @@ impl EngineState {
             return;
         }
 
+        self.clear_vinheta();
         self.sink = None;
         self.save_current_progress();
 
@@ -1775,6 +1984,13 @@ impl EngineState {
                 sink.play();
             }
         }
+        if let Some(v_sink) = &self.vinheta_sink {
+            if self.user_paused || self.auto_paused {
+                v_sink.pause();
+            } else {
+                v_sink.play();
+            }
+        }
         self.save_current_progress();
     }
 
@@ -1803,19 +2019,20 @@ impl EngineState {
         }
 
         if allow_vinheta
-            && !self.is_vinheta
+            && !self.vinheta_triggered_for_track
             && mode == StationMode::Radio
             && vinheta_count > 0
             && self.songs_since_vinheta + 1 >= vinheta_every
         {
-            self.songs_since_vinheta = 0;
-            let v = self.stations[sidx].vinhetas[self.vinheta_index % vinheta_count].clone();
-            self.vinheta_index = (self.vinheta_index + 1) % vinheta_count;
-            let _ = self.play_track_info(&v, 0.0, true, false, false);
-            return;
+            if self.start_vinheta_overlay(sidx) {
+                self.sink = None;
+                self.is_vinheta = true;
+                self.waiting_next_track_for_vinheta = true;
+                return;
+            }
         }
 
-        if !self.is_vinheta {
+        if !self.vinheta_triggered_for_track && !self.is_vinheta {
             self.songs_since_vinheta += 1;
         }
 
@@ -1892,6 +2109,7 @@ impl EngineState {
                     .unwrap_or_else(Instant::now);
             }
         }
+        self.clear_vinheta();
         let mode = self.stations[sidx].mode;
         if let Some(track) = self.stations[sidx].tracks.get(self.track_index).cloned() {
             let _ = self.play_track_info(&track, target, false, false, mode == StationMode::Radio);
@@ -1916,6 +2134,7 @@ impl EngineState {
             self.pending_next_station = None;
         }
 
+        self.clear_vinheta();
         self.sink = None;
         self.save_current_progress();
         self.active_station_idx = Some(play_idx);
@@ -1972,8 +2191,11 @@ impl EngineState {
             }
         }
         self.duck = factor.clamp(0.0, 1.65);
-        self.spatial
-            .set_full(pan, muffle, self.duck, acoustic_mode, reverb);
+        self.last_pan = pan;
+        self.last_muffle = muffle;
+        self.last_acoustic_mode = acoustic_mode;
+        self.last_reverb = reverb;
+        self.sync_spatial_controls();
         let prev_auto = self.auto_paused;
         self.auto_paused = auto_pause;
         if prev_auto != auto_pause {
@@ -1999,6 +2221,13 @@ impl EngineState {
                     sink.pause();
                 } else if self.active_station_idx.is_some() {
                     sink.play();
+                }
+            }
+            if let Some(v_sink) = &self.vinheta_sink {
+                if self.user_paused || self.auto_paused {
+                    v_sink.pause();
+                } else if self.active_station_idx.is_some() {
+                    v_sink.play();
                 }
             }
             if auto_pause {
@@ -2254,10 +2483,12 @@ impl EngineState {
 
     fn snapshot(&self) -> PlaybackSnapshot {
         let active = self.active_station_idx.and_then(|i| self.stations.get(i));
+        let has_audio = self.sink.as_ref().map(|s| !s.empty()).unwrap_or(false)
+            || self.vinheta_sink.as_ref().map(|s| !s.empty()).unwrap_or(false);
         let playing = active.is_some()
             && !self.user_paused
             && !self.auto_paused
-            && self.sink.as_ref().map(|s| !s.empty()).unwrap_or(false);
+            && has_audio;
 
         let summaries: Vec<StationSummary> = self
             .stations
@@ -2284,6 +2515,12 @@ impl EngineState {
             .collect();
 
         let obs = native_meta::latest_observed_receiver();
+        let (snap_title, snap_artist) =
+            if self.is_vinheta && self.waiting_next_track_for_vinheta && !self.vinheta_title.is_empty() {
+                (self.vinheta_title.clone(), String::new())
+            } else {
+                (self.current_title.clone(), self.current_artist.clone())
+            };
         PlaybackSnapshot {
             active_station: active.map(|s| s.id.clone()),
             active_name: active.map(|s| s.name.clone()),
@@ -2296,8 +2533,8 @@ impl EngineState {
             is_vinheta: self.is_vinheta,
             mission_active: native_meta::is_mission_active(),
             clubs_gen: self.clubs_gen,
-            track_title: self.current_title.clone(),
-            track_artist: self.current_artist.clone(),
+            track_title: snap_title,
+            track_artist: snap_artist,
             obs_lo: obs.lo,
             obs_hi: obs.hi,
             obs_station_hash: obs.station_hash,
@@ -2359,8 +2596,14 @@ impl EngineState {
             }
             PlayerCmd::Stop => self.stop_playback(true),
             PlayerCmd::TogglePause => self.toggle_pause(),
-            PlayerCmd::Next => self.step_track(true, false),
-            PlayerCmd::Prev => self.step_track(false, false),
+            PlayerCmd::Next => {
+                self.clear_vinheta();
+                self.step_track(true, false);
+            }
+            PlayerCmd::Prev => {
+                self.clear_vinheta();
+                self.step_track(false, false);
+            }
             PlayerCmd::Seek { delta } => self.seek_delta(delta),
             PlayerCmd::Volume { value } => {
                 self.volume = value.clamp(0.0, 1.0);
@@ -2573,14 +2816,30 @@ fn audio_thread_main(
             }
         }
 
-        // Auto-advance when current track/vinheta completes, or recover if WASAPI/CPAL stalled
+        // Auto-advance when current track/vinheta completes, or handle dynamic DJ crossfades / stall recovery
         let mut recovered = false;
         if let Some(sidx) = engine.active_station_idx {
             let has_tracks = !engine.stations[sidx].tracks.is_empty();
-            let sink_finished = engine.sink.as_ref().map(|s| s.empty()).unwrap_or(false);
             if has_tracks && !engine.user_paused && !engine.auto_paused {
-                if sink_finished {
-                    engine.step_track(true, true);
+                if engine.update_dynamic_vinheta() {
+                    dirty = true;
+                }
+                let sink_finished = engine.sink.as_ref().map(|s| s.empty()).unwrap_or(false);
+                if sink_finished && !engine.waiting_next_track_for_vinheta {
+                    if engine.vinheta_sink.is_some() {
+                        let v_rem = (engine.vinheta_duration - engine.vinheta_spatial.load_pos()).max(0.0);
+                        let (_, intro_lead) =
+                            compute_vinheta_timings(engine.current_duration, engine.vinheta_duration);
+                        if v_rem <= intro_lead {
+                            engine.step_track(true, false);
+                        } else {
+                            engine.sink = None;
+                            engine.is_vinheta = true;
+                            engine.waiting_next_track_for_vinheta = true;
+                        }
+                    } else {
+                        engine.step_track(true, true);
+                    }
                     dirty = true;
                 } else if engine.recover_stalled_audio_if_needed() {
                     recovered = true;
@@ -2605,7 +2864,10 @@ fn audio_thread_main(
             && !engine.user_paused
             && !engine.auto_paused;
         if !is_active && !recovered {
-            engine.last_heartbeat = engine.spatial.load_heartbeat();
+            engine.last_heartbeat = engine
+                .spatial
+                .load_heartbeat()
+                .wrapping_add(engine.vinheta_spatial.load_heartbeat());
             engine.last_heartbeat_at = Instant::now();
         }
         if dirty || (is_active && last_tick_emit.elapsed() >= Duration::from_millis(400)) {
@@ -2852,5 +3114,14 @@ mod tests {
             resolve_track_query_candidates(&stations_with_fein, "06_Baile_da_Rua", "FE!N|FEIN|The Hills"),
             Some((0, 1))
         );
+    }
+
+    #[test]
+    fn compute_vinheta_timings_scales_naturally() {
+        assert_eq!(compute_vinheta_timings(5.0, 4.0), (0.0, 1.8));
+        assert_eq!(compute_vinheta_timings(180.0, 4.0), (4.5, 1.8));
+        assert_eq!(compute_vinheta_timings(12.0, 0.8), (3.0, 0.5));
+        assert_eq!(compute_vinheta_timings(240.0, 10.0), (4.5, 2.4));
+        assert_eq!(compute_vinheta_timings(180.0, 0.0), (4.5, 1.5));
     }
 }
