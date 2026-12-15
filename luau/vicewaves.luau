@@ -205,6 +205,8 @@ local dialogue_duck_hold = 0.0
 local last_sent_mod_enabled: boolean? = nil
 local sync_retry_timer = 0.0
 local ui_pulse_time = 0.0
+local context_poll_timer = 0.0
+local last_ctx_key = ""
 
 -- 3D World Audio Environments: Vehicle Exterior (32m), Portable Speakers (28m), Nightclubs (52m)
 local PORTABLE_SPEAKER_RANGE = 28.0
@@ -2577,6 +2579,70 @@ local function poll_game_state(dt: number)
             })
         end
     end
+
+    poll_and_send_game_context(dt, ped, veh)
+end
+
+local function poll_and_send_game_context(dt: number, ped: string?, veh: string?)
+    if not state.connected or not mod_enabled or game_paused or loading_screen_active then
+        return
+    end
+    context_poll_timer -= dt
+    if context_poll_timer > 0.0 then
+        return
+    end
+    context_poll_timer = 0.50
+
+    local ok_h, h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+    local hour = if ok_h and type(h) == "number" then h else -1
+
+    local ok_r, r = pcall(vise.native.call, "MISC::GET_RAIN_LEVEL", "->f32")
+    local rain = if ok_r and type(r) == "number" then r else 0.0
+
+    local speed_kmh = 0.0
+    if in_vehicle and veh ~= nil and vise.native.handle_valid(veh) then
+        local ok_s, spd = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+        if ok_s and type(spd) == "number" and spd > 0.0 then
+            speed_kmh = spd * 3.6
+        end
+    end
+
+    local wanted = 0
+    if ped ~= nil and vise.native.handle_valid(ped) then
+        local ok_w, w = pcall(vise.native.call, "PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", ped)
+        if ok_w and type(w) == "number" and w > 0 then
+            wanted = math.floor(w)
+        end
+    end
+
+    local in_club = active_club_station ~= nil
+    local rain_b = if rain >= 0.22 then 1 else 0
+    local spd_b = if speed_kmh >= 155.0
+        then 3
+        elseif speed_kmh >= 135.0 then 2
+        elseif speed_kmh >= 30.0 then 1
+        else 0
+    local ctx_key = string.format(
+        "%d|%d|%d|%d|%d|%d",
+        hour,
+        rain_b,
+        spd_b,
+        wanted,
+        if in_vehicle then 1 else 0,
+        if in_club then 1 else 0
+    )
+    if ctx_key ~= last_ctx_key then
+        last_ctx_key = ctx_key
+        emit_cmd({
+            action = "set_context",
+            hour = hour,
+            rain = rain,
+            speed_kmh = speed_kmh,
+            wanted = wanted,
+            in_vehicle = in_vehicle,
+            in_club = in_club,
+        })
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -3111,4 +3177,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("ViceWaves v0.1.0 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.4.0 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

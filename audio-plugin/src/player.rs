@@ -9,7 +9,8 @@ use crate::bridge::{
 use crate::native_meta;
 use crate::stations::{
     load_persisted_state, save_persisted_state, scan_stations, PersistedState,
-    SavedStationProgress, Station, StationMode, StationSummary, TrackInfo,
+    SavedStationProgress, Station, StationMode, StationSummary, TrackInfo, VinhetaClip,
+    VinhetaContext,
 };
 use crate::ui_render::{
     render_footer, render_header, render_slot_modal, render_tile_card, render_toast,
@@ -19,7 +20,7 @@ use crate::ui_render::{
 use image::RgbaImage;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::PathBuf;
@@ -464,6 +465,262 @@ fn compute_vinheta_timings(song_dur: f64, vinheta_dur: f64) -> (f64, f64) {
         (vinheta_dur * 0.45).clamp(0.8, 2.4)
     };
     (outro_lead_secs, next_intro_lead_secs)
+}
+
+fn default_unknown_hour() -> i32 {
+    -1
+}
+
+/// Live gameplay state reported by `luau/vicewaves.luau` for contextual DJ selection.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GameContext {
+    pub hour: i32,
+    pub rain: f32,
+    pub speed_kmh: f32,
+    pub wanted: i32,
+    pub in_vehicle: bool,
+    pub in_club: bool,
+}
+
+impl Default for GameContext {
+    fn default() -> Self {
+        Self {
+            hour: -1,
+            rain: 0.0,
+            speed_kmh: 0.0,
+            wanted: 0,
+            in_vehicle: false,
+            in_club: false,
+        }
+    }
+}
+
+/// Subtle overlap lead when starting a Podcast episode underneath its opening/transition jingle.
+fn compute_podcast_intro_lead(vinheta_dur: f64) -> f64 {
+    if vinheta_dur <= 0.1 {
+        0.9
+    } else if vinheta_dur <= 1.2 {
+        0.35
+    } else {
+        (vinheta_dur * 0.22).clamp(0.6, 1.4)
+    }
+}
+
+fn vinheta_context_cooldown_secs(ctx: VinhetaContext) -> f64 {
+    match ctx {
+        VinhetaContext::Wanted => 120.0,
+        VinhetaContext::HighSpeed => 150.0,
+        VinhetaContext::Driving => 160.0,
+        VinhetaContext::Club => 180.0,
+        VinhetaContext::Rain => 210.0,
+        VinhetaContext::Night | VinhetaContext::Morning | VinhetaContext::Afternoon => 220.0,
+        VinhetaContext::General | VinhetaContext::PodcastIntro | VinhetaContext::PodcastOutro => 0.0,
+    }
+}
+
+fn active_context_weight(ctx: VinhetaContext, g: &GameContext) -> Option<i32> {
+    match ctx {
+        VinhetaContext::Wanted => (g.wanted > 0).then_some(110),
+        VinhetaContext::Club => g.in_club.then_some(100),
+        VinhetaContext::HighSpeed => (g.in_vehicle && g.speed_kmh >= 135.0).then_some(90),
+        VinhetaContext::Rain => (g.rain >= 0.22).then_some(80),
+        VinhetaContext::Night => {
+            (g.hour >= 0 && (g.hour >= 19 || g.hour <= 4)).then_some(65)
+        }
+        VinhetaContext::Morning => (5..=11).contains(&g.hour).then_some(65),
+        VinhetaContext::Afternoon => (12..=18).contains(&g.hour).then_some(65),
+        VinhetaContext::Driving => g.in_vehicle.then_some(45),
+        VinhetaContext::General => Some(20),
+        VinhetaContext::PodcastIntro | VinhetaContext::PodcastOutro => None,
+    }
+}
+
+fn push_recent_vinheta(recent: &mut Vec<PathBuf>, path: PathBuf) {
+    recent.retain(|p| p != &path);
+    recent.push(path);
+    if recent.len() > 6 {
+        let excess = recent.len() - 6;
+        recent.drain(0..excess);
+    }
+}
+
+fn recent_vinheta_penalty(path: &PathBuf, recent_paths: &[PathBuf], total_clips: usize) -> i32 {
+    if total_clips <= 1 {
+        return 0;
+    }
+    if recent_paths.last() == Some(path) {
+        return -500;
+    }
+    if let Some(pos) = recent_paths.iter().position(|p| p == path) {
+        let recency = (recent_paths.len() - pos) as i32;
+        return -(45 - (recency * 5).min(25));
+    }
+    0
+}
+
+fn score_radio_vinhetas(
+    vinhetas: &[VinhetaClip],
+    ctx: &GameContext,
+    context_last_used: &HashMap<VinhetaContext, f64>,
+    recent_paths: &[PathBuf],
+    now_secs: f64,
+    require_specific: bool,
+    enforce_cooldowns: bool,
+) -> Vec<(usize, i32)> {
+    let mut scored = Vec::new();
+    for (idx, clip) in vinhetas.iter().enumerate() {
+        let has_non_podcast_tag = clip.contexts.iter().any(|&c| {
+            !matches!(
+                c,
+                VinhetaContext::PodcastIntro | VinhetaContext::PodcastOutro
+            )
+        });
+        if !has_non_podcast_tag {
+            continue;
+        }
+
+        let specific: Vec<VinhetaContext> = clip
+            .contexts
+            .iter()
+            .copied()
+            .filter(|&c| {
+                !matches!(
+                    c,
+                    VinhetaContext::General
+                        | VinhetaContext::PodcastIntro
+                        | VinhetaContext::PodcastOutro
+                )
+            })
+            .collect();
+
+        let base_score = if !specific.is_empty() {
+            let mut sum = 0i32;
+            let mut all_active = true;
+            let mut any_off_cooldown = false;
+            for &sc in &specific {
+                match active_context_weight(sc, ctx) {
+                    Some(w) => sum += w,
+                    None => {
+                        all_active = false;
+                        break;
+                    }
+                }
+                if !enforce_cooldowns {
+                    any_off_cooldown = true;
+                } else {
+                    let cd = vinheta_context_cooldown_secs(sc);
+                    let last = context_last_used.get(&sc).copied().unwrap_or(-9_999.0);
+                    if now_secs - last >= cd {
+                        any_off_cooldown = true;
+                    }
+                }
+            }
+            if !all_active || !any_off_cooldown {
+                continue;
+            }
+            sum + if specific.len() >= 2 { 40 } else { 0 }
+        } else if require_specific {
+            continue;
+        } else {
+            20
+        };
+
+        let penalty = recent_vinheta_penalty(&clip.track.path, recent_paths, vinhetas.len());
+        scored.push((idx, base_score + penalty));
+    }
+    scored
+}
+
+fn pick_from_scored(scored: &[(usize, i32)], rng_state: &mut u64) -> Option<usize> {
+    let max_score = scored.iter().map(|&(_, s)| s).max()?;
+    let top: Vec<usize> = scored
+        .iter()
+        .filter_map(|&(idx, s)| (s >= max_score - 5).then_some(idx))
+        .collect();
+    if top.is_empty() {
+        None
+    } else {
+        let pick = (xorshift64(rng_state) as usize) % top.len();
+        Some(top[pick])
+    }
+}
+
+fn select_radio_vinheta_idx(
+    vinhetas: &[VinhetaClip],
+    ctx: &GameContext,
+    context_last_used: &HashMap<VinhetaContext, f64>,
+    recent_paths: &[PathBuf],
+    now_secs: f64,
+    require_specific: bool,
+    rng_state: &mut u64,
+) -> Option<usize> {
+    if vinhetas.is_empty() {
+        return None;
+    }
+    let strict = score_radio_vinhetas(
+        vinhetas,
+        ctx,
+        context_last_used,
+        recent_paths,
+        now_secs,
+        require_specific,
+        true,
+    );
+    if let Some(pick) = pick_from_scored(&strict, rng_state) {
+        return Some(pick);
+    }
+    if require_specific {
+        return None;
+    }
+    let relaxed = score_radio_vinhetas(
+        vinhetas,
+        ctx,
+        context_last_used,
+        recent_paths,
+        now_secs,
+        false,
+        false,
+    );
+    if let Some(pick) = pick_from_scored(&relaxed, rng_state) {
+        return Some(pick);
+    }
+    let fallback: Vec<(usize, i32)> = vinhetas
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| {
+            (
+                idx,
+                recent_vinheta_penalty(&c.track.path, recent_paths, vinhetas.len()),
+            )
+        })
+        .collect();
+    pick_from_scored(&fallback, rng_state)
+}
+
+fn select_podcast_vinheta_idx(
+    vinhetas: &[VinhetaClip],
+    preferred: VinhetaContext,
+    recent_paths: &[PathBuf],
+    rng_state: &mut u64,
+) -> Option<usize> {
+    if vinhetas.is_empty() {
+        return None;
+    }
+    let mut scored = Vec::with_capacity(vinhetas.len());
+    for (idx, clip) in vinhetas.iter().enumerate() {
+        let base = if clip.contexts.contains(&preferred) {
+            100
+        } else if clip.contexts.contains(&VinhetaContext::PodcastIntro) {
+            60
+        } else if clip.contexts.contains(&VinhetaContext::General) {
+            30
+        } else {
+            10
+        };
+        let penalty = recent_vinheta_penalty(&clip.track.path, recent_paths, vinhetas.len());
+        scored.push((idx, base + penalty));
+    }
+    pick_from_scored(&scored, rng_state)
 }
 
 /// Live simulated 24/7 FM broadcast timeline per `mode = radio` station so stations keep advancing
@@ -1005,6 +1262,20 @@ pub enum PlayerCmd {
         #[serde(default)]
         reverb: f32,
     },
+    SetContext {
+        #[serde(default = "default_unknown_hour")]
+        hour: i32,
+        #[serde(default)]
+        rain: f32,
+        #[serde(default)]
+        speed_kmh: f32,
+        #[serde(default)]
+        wanted: i32,
+        #[serde(default)]
+        in_vehicle: bool,
+        #[serde(default)]
+        in_club: bool,
+    },
     SetMode {
         car_only: bool,
         #[serde(default)]
@@ -1184,6 +1455,21 @@ struct EngineState {
     last_modal_key: String,
     clubs_gen: u64,
     pending_next_station: Option<String>,
+    engine_started_at: Instant,
+    game_ctx: GameContext,
+    context_last_used: HashMap<VinhetaContext, f64>,
+    recent_vinhetas: Vec<PathBuf>,
+    active_vinheta_clip_idx: Option<usize>,
+    last_any_vinheta_secs: f64,
+    station_tuned_at_secs: f64,
+    high_speed_since_secs: Option<f64>,
+    rain_since_secs: Option<f64>,
+    driving_since_secs: Option<f64>,
+    club_since_secs: Option<f64>,
+    forced_next_track: Option<(usize, usize)>,
+    podcast_pending_episode: Option<(usize, f64)>,
+    vinheta_is_podcast_intro: bool,
+    vinheta_handover_started: bool,
 }
 
 impl EngineState {
@@ -1268,6 +1554,21 @@ impl EngineState {
             last_modal_key: String::new(),
             clubs_gen: 1,
             pending_next_station: None,
+            engine_started_at: Instant::now(),
+            game_ctx: GameContext::default(),
+            context_last_used: HashMap::new(),
+            recent_vinhetas: Vec::new(),
+            active_vinheta_clip_idx: None,
+            last_any_vinheta_secs: -999.0,
+            station_tuned_at_secs: 0.0,
+            high_speed_since_secs: None,
+            rain_since_secs: None,
+            driving_since_secs: None,
+            club_since_secs: None,
+            forced_next_track: None,
+            podcast_pending_episode: None,
+            vinheta_is_podcast_intro: false,
+            vinheta_handover_started: false,
         };
         engine.rebuild_radio_clocks();
         engine
@@ -1439,6 +1740,10 @@ impl EngineState {
         }
     }
 
+    fn now_secs(&self) -> f64 {
+        self.engine_started_at.elapsed().as_secs_f64()
+    }
+
     fn next_rand(&mut self) -> u64 {
         xorshift64(&mut self.rng_state)
     }
@@ -1525,12 +1830,17 @@ impl EngineState {
                 return false;
             };
             let tr = if self.is_vinheta && !st.vinhetas.is_empty() {
-                let v_idx = if self.vinheta_index == 0 {
-                    st.vinhetas.len() - 1
-                } else {
-                    (self.vinheta_index - 1) % st.vinhetas.len()
-                };
-                st.vinhetas[v_idx].clone()
+                let v_idx = self
+                    .active_vinheta_clip_idx
+                    .filter(|&i| i < st.vinhetas.len())
+                    .unwrap_or_else(|| {
+                        if self.vinheta_index == 0 {
+                            st.vinhetas.len() - 1
+                        } else {
+                            (self.vinheta_index - 1) % st.vinhetas.len()
+                        }
+                    });
+                st.vinhetas[v_idx].track.clone()
             } else if let Some(t) = st.tracks.get(self.track_index) {
                 t.clone()
             } else {
@@ -1571,7 +1881,7 @@ impl EngineState {
         self.vinheta_spatial.set_full(
             self.last_pan,
             self.last_muffle,
-            self.duck,
+            (self.duck * 1.12).clamp(0.0, 1.65),
             self.last_acoustic_mode,
             self.last_reverb,
         );
@@ -1581,32 +1891,44 @@ impl EngineState {
         self.vinheta_sink = None;
         self.vinheta_duration = 0.0;
         self.vinheta_title.clear();
+        self.active_vinheta_clip_idx = None;
         self.is_vinheta = false;
         self.waiting_next_track_for_vinheta = false;
+        self.vinheta_is_podcast_intro = false;
+        self.vinheta_handover_started = false;
         self.music_dj_duck = 1.0;
         self.sync_spatial_controls();
     }
 
-    fn start_vinheta_overlay(&mut self, sidx: usize) -> bool {
-        let vinheta_count = self.stations.get(sidx).map(|s| s.vinhetas.len()).unwrap_or(0);
-        if vinheta_count == 0 || !self.ensure_audio_device() {
+    fn start_vinheta_clip(&mut self, sidx: usize, clip_idx: usize, duck_level: f32) -> bool {
+        let Some(clip) = self
+            .stations
+            .get(sidx)
+            .and_then(|s| s.vinhetas.get(clip_idx))
+            .cloned()
+        else {
+            return false;
+        };
+        if !self.ensure_audio_device() {
             return false;
         }
 
-        let v = self.stations[sidx].vinhetas[self.vinheta_index % vinheta_count].clone();
-        self.vinheta_index = (self.vinheta_index + 1) % vinheta_count;
+        let st_id = self.stations[sidx].id.clone();
+        let st_mode = self.stations[sidx].mode;
+        let vinheta_count = self.stations[sidx].vinhetas.len().max(1);
+        self.vinheta_index = (clip_idx + 1) % vinheta_count;
         self.songs_since_vinheta = 0;
         self.vinheta_triggered_for_track = true;
 
-        let Ok(file) = File::open(&v.path) else {
+        let Ok(file) = File::open(&clip.track.path) else {
             return false;
         };
         let Ok(decoder) = Decoder::new(BufReader::new(file)) else {
             return false;
         };
 
-        let known_dur = if v.duration_secs > 0.5 {
-            v.duration_secs
+        let known_dur = if clip.track.duration_secs > 0.5 {
+            clip.track.duration_secs
         } else {
             decoder
                 .total_duration()
@@ -1644,12 +1966,65 @@ impl EngineState {
             v_sink.play();
         }
 
+        let now = self.now_secs();
+        self.last_any_vinheta_secs = now;
+        for &ctx in &clip.contexts {
+            if !matches!(
+                ctx,
+                VinhetaContext::General
+                    | VinhetaContext::PodcastIntro
+                    | VinhetaContext::PodcastOutro
+            ) {
+                self.context_last_used.insert(ctx, now);
+            }
+        }
+        push_recent_vinheta(&mut self.recent_vinhetas, clip.track.path.clone());
+
+        self.forced_next_track = None;
+        if st_mode == StationMode::Radio {
+            if let Some(q) = clip.target_track_query.as_deref() {
+                if let Some((target_sidx, target_tidx)) =
+                    resolve_track_query_candidates(&self.stations, &st_id, q)
+                {
+                    self.forced_next_track = Some((target_sidx, target_tidx));
+                }
+            }
+        }
+
         self.vinheta_sink = Some(v_sink);
         self.vinheta_duration = known_dur;
-        self.vinheta_title = format!("[Locução] {}", v.title);
-        self.music_dj_duck = 0.28;
+        self.active_vinheta_clip_idx = Some(clip_idx);
+        self.vinheta_is_podcast_intro = false;
+        self.vinheta_handover_started = false;
+        self.vinheta_title = if st_mode == StationMode::Podcast {
+            format!("[Abertura] {}", clip.track.title)
+        } else {
+            format!("[Locução] {}", clip.track.title)
+        };
+        self.music_dj_duck = duck_level;
         self.sync_spatial_controls();
         true
+    }
+
+    fn start_radio_vinheta_contextual(&mut self, sidx: usize, require_specific: bool, duck_level: f32) -> bool {
+        let mut tmp_rng = self.rng_state;
+        let now = self.now_secs();
+        let picked = self.stations.get(sidx).and_then(|st| {
+            select_radio_vinheta_idx(
+                &st.vinhetas,
+                &self.game_ctx,
+                &self.context_last_used,
+                &self.recent_vinhetas,
+                now,
+                require_specific,
+                &mut tmp_rng,
+            )
+        });
+        self.rng_state = tmp_rng;
+        let Some(clip_idx) = picked else {
+            return false;
+        };
+        self.start_vinheta_clip(sidx, clip_idx, duck_level)
     }
 
     fn update_dynamic_vinheta(&mut self) -> bool {
@@ -1662,8 +2037,16 @@ impl EngineState {
 
         if self.vinheta_sink.as_ref().map(|s| s.empty()).unwrap_or(false) {
             let need_next = self.waiting_next_track_for_vinheta;
+            let pending_pod = self.podcast_pending_episode.take();
             self.clear_vinheta();
-            if need_next {
+            if let Some((ep_idx, ep_pos)) = pending_pod {
+                if let Some(ep_track) = self.stations.get(sidx).and_then(|s| s.tracks.get(ep_idx)).cloned() {
+                    self.track_index = ep_idx;
+                    self.user_paused = false;
+                    let _ = self.play_track_info(&ep_track, ep_pos, false, false, false);
+                    self.save_current_progress();
+                }
+            } else if need_next {
                 self.step_track(true, false);
             }
             return true;
@@ -1671,31 +2054,85 @@ impl EngineState {
 
         if self.waiting_next_track_for_vinheta && self.vinheta_sink.is_some() {
             let v_rem = (self.vinheta_duration - self.vinheta_spatial.load_pos()).max(0.0);
-            let (_, intro_lead) = compute_vinheta_timings(self.current_duration, self.vinheta_duration);
+            let intro_lead = if self.vinheta_is_podcast_intro {
+                compute_podcast_intro_lead(self.vinheta_duration)
+            } else {
+                compute_vinheta_timings(self.current_duration, self.vinheta_duration).1
+            };
             if v_rem <= intro_lead {
                 self.waiting_next_track_for_vinheta = false;
                 self.is_vinheta = false;
+                if let Some((ep_idx, ep_pos)) = self.podcast_pending_episode.take() {
+                    if let Some(ep_track) = self.stations.get(sidx).and_then(|s| s.tracks.get(ep_idx)).cloned() {
+                        self.track_index = ep_idx;
+                        self.user_paused = false;
+                        self.music_dj_duck = 0.72;
+                        self.sync_spatial_controls();
+                        let _ = self.play_track_info(&ep_track, ep_pos, false, false, false);
+                        self.save_current_progress();
+                        return true;
+                    }
+                }
+                self.vinheta_handover_started = true;
+                self.music_dj_duck = 0.42;
+                self.sync_spatial_controls();
                 self.step_track(true, false);
                 return true;
             }
         }
 
+        let Some(st) = self.stations.get(sidx) else {
+            return false;
+        };
+        let has_active_sink = self.sink.as_ref().map(|s| !s.empty()).unwrap_or(false);
         if self.vinheta_sink.is_none()
-            && !self.vinheta_triggered_for_track
             && !self.waiting_next_track_for_vinheta
+            && st.mode == StationMode::Radio
+            && !st.vinhetas.is_empty()
+            && has_active_sink
         {
-            if let Some(st) = self.stations.get(sidx) {
-                if st.mode == StationMode::Radio
-                    && !st.vinhetas.is_empty()
-                    && self.songs_since_vinheta + 1 >= st.vinheta_every
-                    && self.sink.as_ref().map(|s| !s.empty()).unwrap_or(false)
-                    && self.current_duration >= 10.0
-                {
-                    let next_v_dur = st.vinhetas[self.vinheta_index % st.vinhetas.len()].duration_secs;
-                    let (outro_lead, _) = compute_vinheta_timings(self.current_duration, next_v_dur);
-                    let rem = (self.current_duration - self.current_elapsed()).max(0.0);
-                    if outro_lead > 0.0 && rem <= outro_lead && rem > 0.35 {
-                        return self.start_vinheta_overlay(sidx);
+            let elapsed = self.current_elapsed();
+            let rem = (self.current_duration - elapsed).max(0.0);
+
+            // 1. Standard Broadcast DJ Outro-to-Intro Crossfade
+            if !self.vinheta_triggered_for_track
+                && self.songs_since_vinheta + 1 >= st.vinheta_every
+                && self.current_duration >= 10.0
+            {
+                let (outro_lead, _) = compute_vinheta_timings(self.current_duration, 4.0);
+                if outro_lead > 0.0 && rem <= outro_lead && rem > 0.35 {
+                    return self.start_radio_vinheta_contextual(sidx, false, 0.28);
+                }
+            }
+
+            // 2. Cinematic Live Mid-Drive Contextual DJ Moment
+            let now = self.now_secs();
+            let live_ready = now - self.last_any_vinheta_secs >= 150.0
+                && now - self.station_tuned_at_secs >= 25.0
+                && elapsed >= 22.0
+                && rem >= 22.0
+                && self.current_duration >= 48.0;
+            if live_ready && !self.vinheta_triggered_for_track {
+                let wanted_hit = self.game_ctx.wanted > 0;
+                let speed_hit = self
+                    .high_speed_since_secs
+                    .map(|t| now - t >= 2.5)
+                    .unwrap_or(false);
+                let rain_hit = self.rain_since_secs.map(|t| now - t >= 2.0).unwrap_or(false);
+                let club_hit = self.club_since_secs.map(|t| now - t >= 4.0).unwrap_or(false);
+                let drive_hit = self.game_ctx.speed_kmh >= 30.0
+                    && self
+                        .driving_since_secs
+                        .map(|t| now - t >= 4.0)
+                        .unwrap_or(false);
+                if wanted_hit || speed_hit || rain_hit || club_hit || drive_hit {
+                    if self.start_radio_vinheta_contextual(sidx, true, 0.25) {
+                        if self.forced_next_track.is_some() {
+                            // DJ announced a specific song ("vou tocar uma música pra tu curtir, receba!"):
+                            // duck current track beneath the DJ's voice and crossfade into the announced track!
+                            self.waiting_next_track_for_vinheta = true;
+                        }
+                        return true;
                     }
                 }
             }
@@ -1733,6 +2170,8 @@ impl EngineState {
 
     fn stop_playback(&mut self, clear_station: bool) {
         self.save_current_progress();
+        self.forced_next_track = None;
+        self.podcast_pending_episode = None;
         self.clear_vinheta();
         self.sink = None;
         if clear_station {
@@ -1912,9 +2351,12 @@ impl EngineState {
             return;
         }
 
+        self.forced_next_track = None;
+        self.podcast_pending_episode = None;
         self.clear_vinheta();
         self.sink = None;
         self.save_current_progress();
+        self.station_tuned_at_secs = self.now_secs();
 
         if self.stations[new_idx].tracks.is_empty() {
             self.active_station_idx = Some(new_idx);
@@ -1957,6 +2399,32 @@ impl EngineState {
         let is_radio = mode == StationMode::Radio;
         if is_radio {
             self.record_recent_track(new_idx, &track);
+        } else if seek_secs <= 3.0 && !self.stations[new_idx].vinhetas.is_empty() {
+            let mut tmp_rng = self.rng_state;
+            let picked = select_podcast_vinheta_idx(
+                &self.stations[new_idx].vinhetas,
+                VinhetaContext::PodcastIntro,
+                &self.recent_vinhetas,
+                &mut tmp_rng,
+            );
+            self.rng_state = tmp_rng;
+            if let Some(v_idx) = picked {
+                let clip_title = self.stations[new_idx].vinhetas[v_idx].track.title.clone();
+                let st_name = self.stations[new_idx].name.clone();
+                if self.start_vinheta_clip(new_idx, v_idx, 0.72) {
+                    self.is_vinheta = true;
+                    self.vinheta_is_podcast_intro = true;
+                    self.waiting_next_track_for_vinheta = true;
+                    self.podcast_pending_episode = Some((track_idx, 0.0));
+                    self.current_title = format!("[Abertura] {clip_title}");
+                    self.current_artist = st_name;
+                    self.current_duration = self.vinheta_duration;
+                    self.last_error = None;
+                    native_meta::set_metadata_state(true, 0);
+                    self.save_current_progress();
+                    return;
+                }
+            }
         }
         let _ = self.play_track_info(&track, seek_secs, false, with_click, is_radio);
         self.save_current_progress();
@@ -1996,6 +2464,36 @@ impl EngineState {
 
     fn step_track(&mut self, forward: bool, allow_vinheta: bool) {
         if forward {
+            if let Some((target_sidx, target_tidx)) = self.forced_next_track.take() {
+                if let (Some(cur_sidx), Some(target_st)) =
+                    (self.active_station_idx, self.stations.get(target_sidx))
+                {
+                    if let Some(track) = target_st.tracks.get(target_tidx).cloned() {
+                        if target_sidx != cur_sidx {
+                            self.pending_next_station = Some(self.stations[cur_sidx].id.clone());
+                        }
+                        self.active_station_idx = Some(target_sidx);
+                        self.track_index = target_tidx;
+                        self.user_paused = false;
+                        if let Some(Some(clock)) = self.radio_clocks.get_mut(target_sidx) {
+                            if let Some(cpos) =
+                                clock.order.iter().position(|&id| id == target_tidx)
+                            {
+                                clock.cursor = cpos;
+                            }
+                            clock.paused_elapsed = None;
+                            clock.track_started_at = Instant::now();
+                        }
+                        let is_radio = target_st.mode == StationMode::Radio;
+                        if is_radio {
+                            self.record_recent_track(target_sidx, &track);
+                        }
+                        let _ = self.play_track_info(&track, 0.0, false, false, is_radio);
+                        self.save_current_progress();
+                        return;
+                    }
+                }
+            }
             if let Some(next_st) = self.pending_next_station.take() {
                 self.select_station_inner(&next_st, false, false);
                 return;
@@ -2024,11 +2522,38 @@ impl EngineState {
             && vinheta_count > 0
             && self.songs_since_vinheta + 1 >= vinheta_every
         {
-            if self.start_vinheta_overlay(sidx) {
+            if self.start_radio_vinheta_contextual(sidx, false, 0.28) {
                 self.sink = None;
                 self.is_vinheta = true;
                 self.waiting_next_track_for_vinheta = true;
                 return;
+            }
+        }
+
+        if allow_vinheta
+            && forward
+            && !self.vinheta_triggered_for_track
+            && mode == StationMode::Podcast
+            && vinheta_count > 0
+        {
+            let mut tmp_rng = self.rng_state;
+            let picked = select_podcast_vinheta_idx(
+                &self.stations[sidx].vinhetas,
+                VinhetaContext::PodcastOutro,
+                &self.recent_vinhetas,
+                &mut tmp_rng,
+            );
+            self.rng_state = tmp_rng;
+            if let Some(v_idx) = picked {
+                let next_ep = (self.track_index + 1) % track_count;
+                if self.start_vinheta_clip(sidx, v_idx, 0.72) {
+                    self.sink = None;
+                    self.is_vinheta = true;
+                    self.vinheta_is_podcast_intro = true;
+                    self.waiting_next_track_for_vinheta = true;
+                    self.podcast_pending_episode = Some((next_ep, 0.0));
+                    return;
+                }
             }
         }
 
@@ -2109,6 +2634,8 @@ impl EngineState {
                     .unwrap_or_else(Instant::now);
             }
         }
+        self.forced_next_track = None;
+        self.podcast_pending_episode = None;
         self.clear_vinheta();
         let mode = self.stations[sidx].mode;
         if let Some(track) = self.stations[sidx].tracks.get(self.track_index).cloned() {
@@ -2134,9 +2661,12 @@ impl EngineState {
             self.pending_next_station = None;
         }
 
+        self.forced_next_track = None;
+        self.podcast_pending_episode = None;
         self.clear_vinheta();
         self.sink = None;
         self.save_current_progress();
+        self.station_tuned_at_secs = self.now_secs();
         self.active_station_idx = Some(play_idx);
         self.user_paused = false;
         self.track_index = track_idx;
@@ -2236,7 +2766,43 @@ impl EngineState {
         }
     }
 
+    fn set_context(&mut self, ctx: GameContext) {
+        let now = self.now_secs();
+        if ctx.in_vehicle && ctx.speed_kmh >= 135.0 {
+            if self.high_speed_since_secs.is_none() {
+                self.high_speed_since_secs = Some(now);
+            }
+        } else {
+            self.high_speed_since_secs = None;
+        }
+        if ctx.rain >= 0.22 {
+            if self.rain_since_secs.is_none() {
+                self.rain_since_secs = Some(now);
+            }
+        } else {
+            self.rain_since_secs = None;
+        }
+        if ctx.in_vehicle {
+            if self.driving_since_secs.is_none() {
+                self.driving_since_secs = Some(now);
+            }
+        } else {
+            self.driving_since_secs = None;
+        }
+        if ctx.in_club {
+            if self.club_since_secs.is_none() {
+                self.club_since_secs = Some(now);
+            }
+        } else {
+            self.club_since_secs = None;
+        }
+        self.game_ctx = ctx;
+    }
+
     fn rescan(&mut self) -> usize {
+        self.forced_next_track = None;
+        self.podcast_pending_episode = None;
+        self.active_vinheta_clip_idx = None;
         let prev_id = self
             .active_station_idx
             .and_then(|i| self.stations.get(i))
@@ -2517,7 +3083,14 @@ impl EngineState {
         let obs = native_meta::latest_observed_receiver();
         let (snap_title, snap_artist) =
             if self.is_vinheta && self.waiting_next_track_for_vinheta && !self.vinheta_title.is_empty() {
-                (self.vinheta_title.clone(), String::new())
+                if self.vinheta_is_podcast_intro {
+                    (
+                        self.vinheta_title.clone(),
+                        active.map(|s| s.name.clone()).unwrap_or_default(),
+                    )
+                } else {
+                    (self.vinheta_title.clone(), String::new())
+                }
             } else {
                 (self.current_title.clone(), self.current_artist.clone())
             };
@@ -2597,10 +3170,14 @@ impl EngineState {
             PlayerCmd::Stop => self.stop_playback(true),
             PlayerCmd::TogglePause => self.toggle_pause(),
             PlayerCmd::Next => {
+                self.forced_next_track = None;
+                self.podcast_pending_episode = None;
                 self.clear_vinheta();
                 self.step_track(true, false);
             }
             PlayerCmd::Prev => {
+                self.forced_next_track = None;
+                self.podcast_pending_episode = None;
                 self.clear_vinheta();
                 self.step_track(false, false);
             }
@@ -2629,6 +3206,21 @@ impl EngineState {
                 acoustic_mode,
                 reverb,
             ),
+            PlayerCmd::SetContext {
+                hour,
+                rain,
+                speed_kmh,
+                wanted,
+                in_vehicle,
+                in_club,
+            } => self.set_context(GameContext {
+                hour,
+                rain,
+                speed_kmh,
+                wanted,
+                in_vehicle,
+                in_club,
+            }),
             PlayerCmd::SetMode { car_only, notify } => {
                 self.car_only = car_only;
                 if notify {
@@ -2777,6 +3369,7 @@ fn audio_thread_main(
                 )
             });
             let last_duck_idx = batch.iter().rposition(|c| matches!(c, PlayerCmd::SetDuck { .. }));
+            let last_ctx_idx = batch.iter().rposition(|c| matches!(c, PlayerCmd::SetContext { .. }));
             for (idx, cmd) in batch.into_iter().enumerate() {
                 if let Some(last_t) = last_tune_idx {
                     if idx < last_t
@@ -2794,6 +3387,11 @@ fn audio_thread_main(
                 }
                 if let Some(last_d) = last_duck_idx {
                     if idx < last_d && matches!(cmd, PlayerCmd::SetDuck { .. }) {
+                        continue;
+                    }
+                }
+                if let Some(last_c) = last_ctx_idx {
+                    if idx < last_c && matches!(cmd, PlayerCmd::SetContext { .. }) {
                         continue;
                     }
                 }
@@ -2828,8 +3426,11 @@ fn audio_thread_main(
                 if sink_finished && !engine.waiting_next_track_for_vinheta {
                     if engine.vinheta_sink.is_some() {
                         let v_rem = (engine.vinheta_duration - engine.vinheta_spatial.load_pos()).max(0.0);
-                        let (_, intro_lead) =
-                            compute_vinheta_timings(engine.current_duration, engine.vinheta_duration);
+                        let intro_lead = if engine.vinheta_is_podcast_intro {
+                            compute_podcast_intro_lead(engine.vinheta_duration)
+                        } else {
+                            compute_vinheta_timings(engine.current_duration, engine.vinheta_duration).1
+                        };
                         if v_rem <= intro_lead {
                             engine.step_track(true, false);
                         } else {
@@ -3123,5 +3724,172 @@ mod tests {
         assert_eq!(compute_vinheta_timings(12.0, 0.8), (3.0, 0.5));
         assert_eq!(compute_vinheta_timings(240.0, 10.0), (4.5, 2.4));
         assert_eq!(compute_vinheta_timings(180.0, 0.0), (4.5, 1.5));
+    }
+
+    fn mk_vinheta(name: &str, contexts: Vec<VinhetaContext>, target: Option<&str>) -> VinhetaClip {
+        VinhetaClip {
+            track: TrackInfo {
+                path: PathBuf::from(format!("vinhetas/{name}.wav")),
+                title: name.to_string(),
+                artist: String::new(),
+                duration_secs: 4.0,
+                is_hit: false,
+            },
+            contexts,
+            target_track_query: target.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn contextual_vinheta_prefers_highest_priority_active_context() {
+        let clips = vec![
+            mk_vinheta("geral", vec![VinhetaContext::General], None),
+            mk_vinheta("carro", vec![VinhetaContext::Driving], None),
+            mk_vinheta("noite", vec![VinhetaContext::Night], None),
+            mk_vinheta("chuva", vec![VinhetaContext::Rain], None),
+            mk_vinheta("veloz", vec![VinhetaContext::HighSpeed], None),
+            mk_vinheta("policia", vec![VinhetaContext::Wanted], None),
+        ];
+        let mut rng = 123u64;
+        let cd = HashMap::new();
+
+        let wanted_ctx = GameContext {
+            hour: 22,
+            rain: 0.6,
+            speed_kmh: 160.0,
+            wanted: 2,
+            in_vehicle: true,
+            in_club: false,
+        };
+        assert_eq!(
+            select_radio_vinheta_idx(&clips, &wanted_ctx, &cd, &[], 300.0, false, &mut rng),
+            Some(5)
+        );
+
+        let speed_ctx = GameContext {
+            wanted: 0,
+            ..wanted_ctx
+        };
+        assert_eq!(
+            select_radio_vinheta_idx(&clips, &speed_ctx, &cd, &[], 300.0, false, &mut rng),
+            Some(4)
+        );
+
+        let rain_ctx = GameContext {
+            speed_kmh: 40.0,
+            ..speed_ctx
+        };
+        assert_eq!(
+            select_radio_vinheta_idx(&clips, &rain_ctx, &cd, &[], 300.0, false, &mut rng),
+            Some(3)
+        );
+
+        let night_ctx = GameContext {
+            rain: 0.0,
+            ..rain_ctx
+        };
+        assert_eq!(
+            select_radio_vinheta_idx(&clips, &night_ctx, &cd, &[], 300.0, false, &mut rng),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn contextual_vinheta_compound_tags_require_all_active_and_get_combo_bonus() {
+        let clips = vec![
+            mk_vinheta("noite", vec![VinhetaContext::Night], None),
+            mk_vinheta("chuva", vec![VinhetaContext::Rain], None),
+            mk_vinheta("noite_chuva", vec![VinhetaContext::Night, VinhetaContext::Rain], None),
+        ];
+        let mut rng = 77u64;
+        let cd = HashMap::new();
+
+        let dry_night = GameContext {
+            hour: 23,
+            rain: 0.0,
+            ..GameContext::default()
+        };
+        assert_eq!(
+            select_radio_vinheta_idx(&clips, &dry_night, &cd, &[], 500.0, false, &mut rng),
+            Some(0)
+        );
+
+        let rainy_night = GameContext {
+            hour: 23,
+            rain: 0.5,
+            ..GameContext::default()
+        };
+        assert_eq!(
+            select_radio_vinheta_idx(&clips, &rainy_night, &cd, &[], 500.0, false, &mut rng),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn contextual_vinheta_respects_cooldown_and_anti_repeat() {
+        let clips = vec![
+            mk_vinheta("geral_1", vec![VinhetaContext::General], None),
+            mk_vinheta("geral_2", vec![VinhetaContext::General], None),
+            mk_vinheta("noite_1", vec![VinhetaContext::Night], Some("Starboy")),
+        ];
+        let mut rng = 99u64;
+        let mut cd = HashMap::new();
+        cd.insert(VinhetaContext::Night, 280.0);
+
+        let night = GameContext {
+            hour: 22,
+            ..GameContext::default()
+        };
+        // Only 20s since Night was used (< 220s cooldown), so Night clip is suppressed; plays General
+        let first = select_radio_vinheta_idx(&clips, &night, &cd, &[], 300.0, false, &mut rng).unwrap();
+        assert!(first == 0 || first == 1);
+
+        // Anti-repeat prevents playing the same General clip twice in a row
+        let recent = vec![clips[first].track.path.clone()];
+        let second = select_radio_vinheta_idx(&clips, &night, &cd, &recent, 310.0, false, &mut rng).unwrap();
+        assert_ne!(second, first);
+        assert!(second == 0 || second == 1);
+    }
+
+    #[test]
+    fn contextual_vinheta_live_moment_requires_specific_not_general() {
+        let clips = vec![mk_vinheta("geral", vec![VinhetaContext::General], None)];
+        let mut rng = 11u64;
+        let ctx = GameContext {
+            hour: 22,
+            in_vehicle: true,
+            speed_kmh: 160.0,
+            ..GameContext::default()
+        };
+        assert_eq!(
+            select_radio_vinheta_idx(&clips, &ctx, &HashMap::new(), &[], 500.0, true, &mut rng),
+            None
+        );
+    }
+
+    #[test]
+    fn podcast_vinheta_selector_prefers_intro_and_outro() {
+        let clips = vec![
+            mk_vinheta("geral", vec![VinhetaContext::General], None),
+            mk_vinheta("abertura", vec![VinhetaContext::PodcastIntro], None),
+            mk_vinheta("encerramento", vec![VinhetaContext::PodcastOutro], None),
+        ];
+        let mut rng = 5u64;
+        assert_eq!(
+            select_podcast_vinheta_idx(&clips, VinhetaContext::PodcastIntro, &[], &mut rng),
+            Some(1)
+        );
+        assert_eq!(
+            select_podcast_vinheta_idx(&clips, VinhetaContext::PodcastOutro, &[], &mut rng),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn compute_podcast_intro_lead_scales_cleanly() {
+        assert_eq!(compute_podcast_intro_lead(0.0), 0.9);
+        assert_eq!(compute_podcast_intro_lead(0.8), 0.35);
+        assert!((compute_podcast_intro_lead(4.0) - 0.88).abs() < 1e-6);
+        assert_eq!(compute_podcast_intro_lead(10.0), 1.4);
     }
 }

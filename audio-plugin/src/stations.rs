@@ -46,6 +46,29 @@ impl TrackInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VinhetaContext {
+    General,
+    Morning,
+    Afternoon,
+    Night,
+    Rain,
+    HighSpeed,
+    Wanted,
+    Club,
+    Driving,
+    PodcastIntro,
+    PodcastOutro,
+}
+
+#[derive(Debug, Clone)]
+pub struct VinhetaClip {
+    pub track: TrackInfo,
+    pub contexts: Vec<VinhetaContext>,
+    pub target_track_query: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Station {
     pub id: String,
@@ -64,7 +87,7 @@ pub struct Station {
     /// Assigned static RGBA8 cover slot index (`0..15`), if decoded successfully.
     pub cover_slot: Option<usize>,
     pub tracks: Vec<TrackInfo>,
-    pub vinhetas: Vec<TrackInfo>,
+    pub vinhetas: Vec<VinhetaClip>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -278,13 +301,7 @@ pub fn scan_stations(stations_dir: &Path) -> Vec<Station> {
             }
         }
 
-        let mut vinhetas = Vec::new();
-        for sub in VINHETA_DIRS {
-            let sub_path = dir.join(sub);
-            if sub_path.is_dir() {
-                vinhetas.extend(scan_audio_files(&sub_path, false));
-            }
-        }
+        let vinhetas = scan_vinhetas(&dir);
 
         stations.push(Station {
             id: folder_name,
@@ -354,7 +371,142 @@ fn find_cover_image(dir: &Path) -> Option<String> {
     imgs.into_iter().next()
 }
 
-fn scan_audio_files(dir: &Path, is_hit: bool) -> Vec<TrackInfo> {
+fn fold_context_token(raw: &str) -> String {
+    raw.trim()
+        .to_lowercase()
+        .chars()
+        .map(|ch| match ch {
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            'ý' | 'ÿ' => 'y',
+            other => other,
+        })
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+pub fn parse_vinheta_context_token(raw: &str) -> Option<VinhetaContext> {
+    let tok = fold_context_token(raw);
+    match tok.as_str() {
+        "manha" | "morning" | "bomdia" | "dia" | "amanhecer" => Some(VinhetaContext::Morning),
+        "tarde" | "afternoon" | "boatarde" | "pordosol" | "sunset" => {
+            Some(VinhetaContext::Afternoon)
+        }
+        "noite" | "night" | "madrugada" | "boanoite" | "latenight" => Some(VinhetaContext::Night),
+        "chuva" | "rain" | "tempestade" | "storm" | "chovendo" => Some(VinhetaContext::Rain),
+        "velocidade" | "speed" | "altavelocidade" | "corrida" | "rapido" | "acelerando" => {
+            Some(VinhetaContext::HighSpeed)
+        }
+        "policia" | "wanted" | "fuga" | "procurado" | "perseguicao" | "cops" => {
+            Some(VinhetaContext::Wanted)
+        }
+        "balada" | "club" | "boate" | "pista" | "festa" | "vip" => Some(VinhetaContext::Club),
+        "carro" | "driving" | "dirigindo" | "estrada" | "volante" | "role" => {
+            Some(VinhetaContext::Driving)
+        }
+        "abertura" | "intro" | "inicio" | "comeco" | "opening" => {
+            Some(VinhetaContext::PodcastIntro)
+        }
+        "encerramento" | "outro" | "fechamento" | "intervalo" | "transicao" => {
+            Some(VinhetaContext::PodcastOutro)
+        }
+        "geral" | "general" | "padrao" | "default" => Some(VinhetaContext::General),
+        _ => None,
+    }
+}
+
+pub fn parse_context_folder(name: &str) -> Vec<VinhetaContext> {
+    if let Some(single) = parse_vinheta_context_token(name) {
+        return vec![single];
+    }
+    let mut out = Vec::new();
+    for part in name.split(['_', '-', ' ']) {
+        if let Some(ctx) = parse_vinheta_context_token(part) {
+            if !out.contains(&ctx) {
+                out.push(ctx);
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_vinheta_stem(
+    stem: &str,
+    folder_contexts: &[VinhetaContext],
+) -> (Vec<VinhetaContext>, Option<String>, String) {
+    let (left_raw, target_track_query) = if let Some((l, r)) = stem.split_once("__") {
+        let q = r
+            .trim()
+            .replace('_', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        (l, if q.is_empty() { None } else { Some(q) })
+    } else {
+        (stem, None)
+    };
+
+    let mut contexts: Vec<VinhetaContext> = Vec::new();
+    for &c in folder_contexts {
+        if !contexts.contains(&c) {
+            contexts.push(c);
+        }
+    }
+
+    let tokens: Vec<&str> = left_raw
+        .split(['_', '-', ' '])
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let tok = tokens[i].trim();
+        if tok.chars().all(|c| c.is_ascii_digit()) {
+            i += 1;
+            continue;
+        }
+        if i + 1 < tokens.len() {
+            let joined = format!("{tok}{}", tokens[i + 1].trim());
+            if let Some(ctx2) = parse_vinheta_context_token(&joined) {
+                if !contexts.contains(&ctx2) {
+                    contexts.push(ctx2);
+                }
+                i += 2;
+                continue;
+            }
+        }
+        if let Some(ctx) = parse_vinheta_context_token(tok) {
+            if !contexts.contains(&ctx) {
+                contexts.push(ctx);
+            }
+            i += 1;
+        } else {
+            break;
+        }
+    }
+
+    if contexts.iter().any(|&c| c != VinhetaContext::General) {
+        contexts.retain(|&c| c != VinhetaContext::General);
+    }
+    if contexts.is_empty() {
+        contexts.push(VinhetaContext::General);
+    }
+
+    let clean_base = prettify_name(left_raw);
+    let clean_title = if clean_base.is_empty() {
+        "Vinheta".to_string()
+    } else {
+        clean_base
+    };
+
+    (contexts, target_track_query, clean_title)
+}
+
+fn collect_sorted_audio_paths(dir: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = match fs::read_dir(dir) {
         Ok(rd) => rd
             .filter_map(|e| e.ok())
@@ -375,8 +527,74 @@ fn scan_audio_files(dir: &Path, is_hit: bool) -> Vec<TrackInfo> {
         let bn = b.file_name().and_then(|s| s.to_str()).unwrap_or("");
         natural_cmp(an, bn)
     });
-
     paths
+}
+
+fn scan_vinheta_dir(dir: &Path, folder_contexts: &[VinhetaContext]) -> Vec<VinhetaClip> {
+    collect_sorted_audio_paths(dir)
+        .into_iter()
+        .map(|path| {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Vinheta");
+            let (contexts, target_track_query, clean_left) =
+                parse_vinheta_stem(stem, folder_contexts);
+            let left_stem = stem.split_once("__").map(|(l, _)| l).unwrap_or(stem);
+            let (mut fb_title, fb_artist) = split_filename_artist_title(left_stem);
+            if fb_title.is_empty() {
+                fb_title = clean_left;
+            }
+            let (tag_title, tag_artist, duration_secs) = probe_track_meta(&path);
+            let (title, artist) = normalize_title_artist(tag_title, tag_artist, fb_title, fb_artist);
+            VinhetaClip {
+                track: TrackInfo {
+                    path,
+                    title,
+                    artist,
+                    duration_secs,
+                    is_hit: false,
+                },
+                contexts,
+                target_track_query,
+            }
+        })
+        .collect()
+}
+
+fn scan_vinhetas(station_dir: &Path) -> Vec<VinhetaClip> {
+    let mut clips = Vec::new();
+    for sub in VINHETA_DIRS {
+        let sub_path = station_dir.join(sub);
+        if !sub_path.is_dir() {
+            continue;
+        }
+        clips.extend(scan_vinheta_dir(&sub_path, &[]));
+
+        let mut child_dirs: Vec<PathBuf> = match fs::read_dir(&sub_path) {
+            Ok(rd) => rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect(),
+            Err(_) => continue,
+        };
+        child_dirs.sort_by(|a, b| {
+            let an = a.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let bn = b.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            natural_cmp(an, bn)
+        });
+        for child in child_dirs {
+            let dir_name = child.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let ctxs = parse_context_folder(dir_name);
+            clips.extend(scan_vinheta_dir(&child, &ctxs));
+        }
+    }
+    clips
+}
+
+fn scan_audio_files(dir: &Path, is_hit: bool) -> Vec<TrackInfo> {
+    collect_sorted_audio_paths(dir)
         .into_iter()
         .map(|path| {
             let stem = path
@@ -1304,6 +1522,75 @@ mod tests {
 
         // Second pass finds zero remaining packs
         assert_eq!(unpack_dropped_packs(&tmp), 0);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scans_contextual_vinhetas_subfolders_prefixes_and_track_links() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vicewaves_ctx_vinhetas_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let st = tmp.join("01_CDR_2000");
+        let v_root = st.join("vinhetas");
+        let v_noite = v_root.join("noite");
+        let v_chuva = v_root.join("chuva");
+        let v_vel = v_root.join("alta_velocidade");
+        let v_pol = v_root.join("policia");
+        let v_abr = v_root.join("abertura");
+        let v_enc = v_root.join("encerramento");
+        for d in [&v_root, &v_noite, &v_chuva, &v_vel, &v_pol, &v_abr, &v_enc] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(st.join("01_song.wav"), b"notwav").unwrap();
+        fs::write(v_root.join("01_fala_padrao.wav"), b"notwav").unwrap();
+        fs::write(v_noite.join("01_noite_receba__Starboy.wav"), b"notwav").unwrap();
+        fs::write(v_noite.join("chuva_fala.wav"), b"notwav").unwrap();
+        fs::write(v_chuva.join("clima_frio.wav"), b"notwav").unwrap();
+        fs::write(v_vel.join("turbo.wav"), b"notwav").unwrap();
+        fs::write(v_pol.join("sirene.wav"), b"notwav").unwrap();
+        fs::write(v_abr.join("inicio_ep.wav"), b"notwav").unwrap();
+        fs::write(v_enc.join("fim_ep.wav"), b"notwav").unwrap();
+
+        let stations = scan_stations(&tmp);
+        assert_eq!(stations.len(), 1);
+        let clips = &stations[0].vinhetas;
+        assert_eq!(clips.len(), 8);
+
+        let by_name = |needle: &str| -> &VinhetaClip {
+            clips
+                .iter()
+                .find(|c| {
+                    c.track
+                        .path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.contains(needle))
+                        .unwrap_or(false)
+                })
+                .unwrap()
+        };
+
+        assert_eq!(by_name("fala_padrao").contexts, vec![VinhetaContext::General]);
+        assert_eq!(by_name("fala_padrao").target_track_query, None);
+
+        let linked = by_name("noite_receba");
+        assert_eq!(linked.contexts, vec![VinhetaContext::Night]);
+        assert_eq!(linked.target_track_query.as_deref(), Some("Starboy"));
+        assert!(!linked.track.title.contains("__"));
+        assert!(!linked.track.title.contains("Starboy"));
+
+        assert_eq!(
+            by_name("chuva_fala").contexts,
+            vec![VinhetaContext::Night, VinhetaContext::Rain]
+        );
+        assert_eq!(by_name("clima_frio").contexts, vec![VinhetaContext::Rain]);
+        assert_eq!(by_name("turbo").contexts, vec![VinhetaContext::HighSpeed]);
+        assert_eq!(by_name("sirene").contexts, vec![VinhetaContext::Wanted]);
+        assert_eq!(by_name("inicio_ep").contexts, vec![VinhetaContext::PodcastIntro]);
+        assert_eq!(by_name("fim_ep").contexts, vec![VinhetaContext::PodcastOutro]);
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }
