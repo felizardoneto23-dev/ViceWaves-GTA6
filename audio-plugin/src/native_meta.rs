@@ -51,6 +51,7 @@ const RVA_GET_CLOSEST_STATION: usize = 0x0510_3010;
 const RVA_QUERY_CLOSEST_ST_CALL: usize = 0x0433_1568;
 const RVA_PED_DANCE_REASON: usize = 0x008D_C170;
 const RVA_COND_BEAT_TRACK: usize = 0x043E_2CE0;
+const RVA_G_MISSION_FLAG: usize = 0x09E4_0E38;
 
 const EXPECTED_IS_MUSIC_CORE_JMP: [u8; 5] = [0xE9, 0x0B, 0x00, 0x00, 0x00];
 const EXPECTED_DANCE_FIND_STATION_CALL: [u8; 5] = [0xE8, 0xD2, 0x90, 0x48, 0xFF];
@@ -1981,5 +1982,24 @@ pub fn uninstall() {
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
         win64::uninstall();
+    }
+}
+
+/// Reads GTA VI `1.0.2.1` global `g_MissionFlag` (`MISC::SET_MISSION_FLAG`, RVA `0x09E40E38`).
+pub fn is_mission_active() -> bool {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        if !INSTALLED.load(Ordering::Acquire) {
+            return false;
+        }
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        if base == 0 {
+            return false;
+        }
+        unsafe { *((base + RVA_G_MISSION_FLAG) as *const u8) != 0 }
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        false
     }
 }

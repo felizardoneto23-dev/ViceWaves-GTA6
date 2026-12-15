@@ -202,7 +202,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
     };
 
     out.push_str(&format!(
-        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nP={}\nU={}\nZ={}\nV={}\nT={}\nA2={}\nOE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\n",
+        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nP={}\nU={}\nZ={}\nV={}\nMF={}\nCG={}\nT={}\nA2={}\nOE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\n",
         sanitize(snap.active_station.as_deref().unwrap_or("")),
         sanitize(snap.active_name.as_deref().unwrap_or("")),
         mode_str,
@@ -216,6 +216,8 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
         if snap.paused { 1 } else { 0 },
         if snap.auto_paused { 1 } else { 0 },
         if snap.is_vinheta { 1 } else { 0 },
+        if snap.mission_active { 1 } else { 0 },
+        snap.clubs_gen,
         sanitize(&snap.track_title),
         sanitize(&snap.track_artist),
         obs_line,
@@ -436,6 +438,8 @@ mod tests {
             paused: false,
             auto_paused: false,
             is_vinheta: false,
+            mission_active: false,
+            clubs_gen: 1,
             track_title: "Vice Gym Synth 132BPM".into(),
             track_artist: "ViceWaves Studio".into(),
             obs_lo: 0,
@@ -470,6 +474,8 @@ mod tests {
 
         let wire = encode_wire_state(&snap);
         assert!(wire.contains("A=02_Treino_Academia\n"));
+        assert!(wire.contains("MF=0\n"));
+        assert!(wire.contains("CG=1\n"));
         assert!(wire.contains("HG="));
         assert!(wire.contains("FG="));
         assert!(wire.contains("NG="));

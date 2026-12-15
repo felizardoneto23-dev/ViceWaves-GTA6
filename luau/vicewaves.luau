@@ -49,7 +49,13 @@ type StationSummary = {
 type ClubScheduleSlot = {
     start_hour: number?,
     end_hour: number?,
+    days: { any }?,
     station_id: string,
+}
+
+type ClubRotationBlock = {
+    station_id: string,
+    mins: number,
 }
 
 type SavedClubZone = {
@@ -64,10 +70,15 @@ type SavedClubZone = {
     range: number?,
     door_range: number?,
     reverb: number?,
+    entry_trigger: string?,
     entry_track: string?,
     entry_start_secs: number?,
     mission_script: string?,
+    mission_entry_track: string?,
+    mission_entry_start_secs: number?,
+    mission_station_id: string?,
     schedule: { ClubScheduleSlot }?,
+    rotation: { ClubRotationBlock }?,
 }
 
 type PortableEmitter = {
@@ -94,6 +105,8 @@ type PlaybackState = {
     paused: boolean,
     auto_paused: boolean,
     is_vinheta: boolean,
+    mission_active: boolean,
+    clubs_gen: number,
     track_title: string,
     track_artist: string,
     obs_hex: string,
@@ -147,6 +160,8 @@ local state: PlaybackState = {
     paused = false,
     auto_paused = false,
     is_vinheta = false,
+    mission_active = false,
+    clubs_gen = 0,
     track_title = "",
     track_artist = "",
     obs_hex = "",
@@ -206,6 +221,13 @@ local last_consumed_obs_seq = 0
 local personal_headphones_owned = false
 
 local saved_clubs: { SavedClubZone } = {}
+local last_seen_clubs_gen = 0
+local active_club_station: string? = nil
+local pre_club_station: string? = nil
+local active_club_key: string? = nil
+local club_entry_fired = false
+local queued_club_station: string? = nil
+
 local function reload_saved_clubs()
     local next_list: { SavedClubZone } = {}
     local raw_clubs = vise.storage.get("saved_clubs")
@@ -222,10 +244,27 @@ local function reload_saved_clubs()
                     sched = {}
                     for _, sl in ipairs(item.schedule) do
                         if type(sl) == "table" and type(sl.station_id) == "string" then
+                            local sl_days: { any }? = nil
+                            if type(sl.days) == "table" then
+                                sl_days = sl.days
+                            end
                             table.insert(sched :: { ClubScheduleSlot }, {
                                 start_hour = tonumber(sl.start_hour) or 0,
                                 end_hour = tonumber(sl.end_hour) or 0,
+                                days = sl_days,
                                 station_id = sl.station_id,
+                            })
+                        end
+                    end
+                end
+                local rot: { ClubRotationBlock }? = nil
+                if type(item.rotation) == "table" then
+                    rot = {}
+                    for _, rb in ipairs(item.rotation) do
+                        if type(rb) == "table" and type(rb.station_id) == "string" and rb.station_id ~= "" then
+                            table.insert(rot :: { ClubRotationBlock }, {
+                                station_id = rb.station_id,
+                                mins = math.max(0.25, tonumber(rb.mins) or 10.0),
                             })
                         end
                     end
@@ -242,10 +281,19 @@ local function reload_saved_clubs()
                     range = tonumber(item.range),
                     door_range = tonumber(item.door_range),
                     reverb = tonumber(item.reverb),
+                    entry_trigger = if type(item.entry_trigger) == "string" then item.entry_trigger else nil,
                     entry_track = if type(item.entry_track) == "string" then item.entry_track else nil,
                     entry_start_secs = tonumber(item.entry_start_secs),
                     mission_script = if type(item.mission_script) == "string" then item.mission_script else nil,
+                    mission_entry_track = if type(item.mission_entry_track) == "string"
+                        then item.mission_entry_track
+                        else nil,
+                    mission_entry_start_secs = tonumber(item.mission_entry_start_secs),
+                    mission_station_id = if type(item.mission_station_id) == "string"
+                        then item.mission_station_id
+                        else nil,
                     schedule = sched,
+                    rotation = rot,
                 })
             end
         end
@@ -253,11 +301,10 @@ local function reload_saved_clubs()
     saved_clubs = next_list
 end
 reload_saved_clubs()
-local active_club_station: string? = nil
-local pre_club_station: string? = nil
 
 local toast_timer = 0.0
 local last_seen_toast_gen = 0
+local manual_toast_allow_timer = 0.0
 
 -- Native GTA VI car radio wheel integration (VISE v0.4.0 `vise.gameui.radio.*` + `picture_bind`)
 local STOCK_RADIO_CANDIDATES: { string } = {
@@ -513,6 +560,13 @@ local function emit_cmd(payload: { [string]: any })
     elseif payload.action == "select" and type(payload.station) == "string" then
         last_select_req_station = payload.station
         last_select_req_timer = 0.35
+    end
+    if payload.action == "show_toast"
+        or payload.action == "rescan"
+        or (payload.action == "set_mode" and payload.notify == true)
+        or (payload.action == "set_enabled" and payload.notify == true)
+    then
+        manual_toast_allow_timer = 1.5
     end
     cmd_seq += 1
     payload.seq = cmd_seq
@@ -779,6 +833,9 @@ local function apply_wire_state(raw: string)
     state.paused = kv["U"] == "1"
     state.auto_paused = kv["Z"] == "1"
     state.is_vinheta = kv["V"] == "1"
+    state.mission_active = kv["MF"] == "1"
+    local new_clubs_gen = tonumber(kv["CG"] or "") or state.clubs_gen
+    state.clubs_gen = new_clubs_gen
     state.track_title = kv["T"] or ""
     state.track_artist = kv["A2"] or ""
     local oe_raw = kv["OE"]
@@ -804,9 +861,14 @@ local function apply_wire_state(raw: string)
     rebuild_categories()
     ensure_selection_bounds()
 
+    if new_clubs_gen > last_seen_clubs_gen then
+        last_seen_clubs_gen = new_clubs_gen
+        reload_saved_clubs()
+    end
+
     if new_toast_gen > last_seen_toast_gen then
         last_seen_toast_gen = new_toast_gen
-        if not grid_open then
+        if not grid_open and manual_toast_allow_timer > 0.0 then
             toast_timer = TOAST_SECONDS
         end
     end
@@ -1264,11 +1326,48 @@ local function find_default_club_station(): StationSummary?
     return state.stations[1]
 end
 
+local function collect_active_script_hashes(): { number }
+    local hashes: { number } = {}
+    local seen: { [number]: boolean } = {}
+    local ok_r = pcall(vise.native.call, "SCRIPT::SCRIPT_THREAD_ITERATOR_RESET", "->")
+    if not ok_r then
+        return hashes
+    end
+    for _ = 1, 256 do
+        local ok_n, tid = pcall(vise.native.call, "SCRIPT::SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID", "->u32")
+        if not ok_n or type(tid) ~= "number" or tid == 0 then
+            break
+        end
+        local ok_h, h = pcall(vise.native.call, "SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID", "u32->u32", tid)
+        if ok_h and type(h) == "number" and h ~= 0 and not seen[h] then
+            seen[h] = true
+            table.insert(hashes, h)
+            if #hashes >= 48 then
+                break
+            end
+        end
+    end
+    return hashes
+end
+
 local function is_mission_script_active(target_name: string?): boolean
-    if type(target_name) ~= "string" or target_name == "" then
+    if type(target_name) ~= "string" then
         return true
     end
-    local want = string.lower(target_name)
+    local trimmed = string.match(target_name, "^%s*(.-)%s*$") or ""
+    if trimmed == "" then
+        return true
+    end
+    local want = string.lower(trimmed)
+    if want == "any" or want == "mission" or want == "*" then
+        return state.mission_active == true
+    end
+
+    local hex_str = string.match(want, "^0x([0-9a-f]+)$") or string.match(want, "^([0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])$")
+    local want_hex = if hex_str ~= nil then tonumber(hex_str, 16) else nil
+    local want_hash_low = vise.joaat(want)
+    local want_hash_raw = vise.joaat(trimmed)
+
     local ok_r = pcall(vise.native.call, "SCRIPT::SCRIPT_THREAD_ITERATOR_RESET", "->")
     if not ok_r then
         return false
@@ -1278,42 +1377,116 @@ local function is_mission_script_active(target_name: string?): boolean
         if not ok_n or type(tid) ~= "number" or tid == 0 then
             break
         end
-        local sname: string? = nil
-        local ok_s, res_s = pcall(vise.native.call, "SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID", "u32->s", tid)
-        if ok_s and type(res_s) == "string" then
-            sname = res_s
-        elseif type(vise.memory) == "table" then
-            local ok_p, ptr = pcall(vise.native.call, "SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID", "u32->u64", tid)
-            if ok_p and type(ptr) == "string" and ptr ~= "" and ptr ~= "0" and ptr ~= "0x0000000000000000" then
-                local ok_m, ms = pcall(vise.memory.read_string, ptr)
-                if ok_m and type(ms) == "string" then
-                    sname = ms
-                end
+        local ok_h, shash = pcall(vise.native.call, "SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID", "u32->u32", tid)
+        if ok_h and type(shash) == "number" and shash ~= 0 then
+            if (want_hex ~= nil and shash == want_hex) or shash == want_hash_low or shash == want_hash_raw then
+                return true
             end
-        end
-        if type(sname) == "string" and string.find(string.lower(sname), want, 1, true) ~= nil then
-            return true
         end
     end
     return false
 end
 
-local function resolve_club_station_id(c: SavedClubZone): string
+local DAY_ALIASES: { [string]: number } = {
+    dom = 0, domingo = 0, sun = 0, sunday = 0,
+    seg = 1, segunda = 1, mon = 1, monday = 1,
+    ter = 2, terca = 2, tue = 2, tuesday = 2,
+    qua = 3, quarta = 3, wed = 3, wednesday = 3,
+    qui = 4, quinta = 4, thu = 4, thursday = 4,
+    sex = 5, sexta = 5, fri = 5, friday = 5,
+    sab = 6, sabado = 6, sat = 6, saturday = 6,
+}
+
+local function day_matches_schedule(days: { any }?, cur_day: number?): boolean
+    if days == nil or #days == 0 or cur_day == nil then
+        return true
+    end
+    for _, entry in ipairs(days) do
+        if type(entry) == "number" then
+            if math.floor(entry) == cur_day then
+                return true
+            end
+        elseif type(entry) == "string" then
+            local k = string.lower(string.match(entry, "^%s*(.-)%s*$") or "")
+            if k == "semana" or k == "weekday" or k == "weekdays" then
+                if cur_day >= 1 and cur_day <= 5 then
+                    return true
+                end
+            elseif k == "fim_de_semana" or k == "fimdesemana" or k == "fds" or k == "weekend" then
+                if cur_day == 0 or cur_day == 6 then
+                    return true
+                end
+            elseif DAY_ALIASES[k] == cur_day then
+                return true
+            elseif tonumber(k) ~= nil and math.floor(tonumber(k) :: number) == cur_day then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function club_zone_key(c: SavedClubZone): string
+    return string.format("%d:%.1f:%.1f", c.interior_id or 0, c.x, c.y)
+end
+
+local function club_offset_mins(ckey: string): number
+    local h = vise.joaat(ckey)
+    return ((h % 97) * 1.37)
+end
+
+local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
+    local m_st = c.mission_station_id
+    if type(m_st) == "string" and m_st ~= "" then
+        local m_target = if type(c.mission_script) == "string" and c.mission_script ~= ""
+            then c.mission_script
+            else "any"
+        if is_mission_script_active(m_target) then
+            return m_st
+        end
+    end
+
     if type(c.schedule) == "table" and #c.schedule > 0 then
         local ok_h, h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+        local ok_d, dow = pcall(vise.native.call, "CLOCK::GET_CLOCK_DAY_OF_WEEK", "->i32")
+        local cur_day: number? = if ok_d and type(dow) == "number" then dow else nil
         if ok_h and type(h) == "number" then
             for _, slot in ipairs(c.schedule) do
                 if type(slot) == "table" and type(slot.station_id) == "string" and slot.station_id ~= "" then
-                    local sh = tonumber(slot.start_hour) or 0
-                    local eh = tonumber(slot.end_hour) or 0
-                    local in_window = if sh <= eh then (h >= sh and h < eh) else (h >= sh or h < eh)
-                    if in_window then
-                        return slot.station_id
+                    if day_matches_schedule(slot.days, cur_day) then
+                        local sh = tonumber(slot.start_hour) or 0
+                        local eh = tonumber(slot.end_hour) or 0
+                        local in_window = if sh <= eh then (h >= sh and h < eh) else (h >= sh or h < eh)
+                        if in_window then
+                            return slot.station_id
+                        end
                     end
                 end
             end
         end
     end
+
+    if type(c.rotation) == "table" and #c.rotation > 0 then
+        local total_mins = 0.0
+        for _, rb in ipairs(c.rotation) do
+            if type(rb.station_id) == "string" and rb.station_id ~= "" and rb.mins > 0.0 then
+                total_mins += rb.mins
+            end
+        end
+        if total_mins > 0.0 then
+            local pos_m = ((ui_pulse_time / 60.0) + club_offset_mins(ckey)) % total_mins
+            local acc = 0.0
+            for _, rb in ipairs(c.rotation) do
+                if type(rb.station_id) == "string" and rb.station_id ~= "" and rb.mins > 0.0 then
+                    acc += rb.mins
+                    if pos_m < acc then
+                        return rb.station_id
+                    end
+                end
+            end
+        end
+    end
+
     return c.station_id
 end
 
@@ -1408,12 +1581,22 @@ local function toggle_club_zone_here()
             local removed_name = c.station_name
             table.remove(saved_clubs, i)
             vise.storage.set("saved_clubs", saved_clubs)
+            emit_cmd({
+                action = "remove_club",
+                x = c.x,
+                y = c.y,
+                z = c.z,
+                interior_id = c.interior_id,
+            })
             vise.log(string.format(
                 "ViceWaves club removido: pos=(%.1f,%.1f,%.1f) int=%d station=%s",
                 px, py, pz, interior_id, removed_name
             ))
-            if active_club_station ~= nil then
+            if active_club_station ~= nil or active_club_key ~= nil then
                 active_club_station = nil
+                active_club_key = nil
+                club_entry_fired = false
+                queued_club_station = nil
                 emit_cmd({ action = "stop" })
             end
             emit_cmd({
@@ -1439,7 +1622,8 @@ local function toggle_club_zone_here()
         return
     end
 
-    table.insert(saved_clubs, {
+    local new_club: SavedClubZone = {
+        name = string.format("Balada_%d", #saved_clubs + 1),
         interior_id = interior_id,
         room_key = room_key,
         x = px,
@@ -1447,12 +1631,32 @@ local function toggle_club_zone_here()
         z = pz,
         station_id = target.id,
         station_name = target.name,
-    })
+        range = 54.0,
+        door_range = 22.0,
+        reverb = 0.25,
+        entry_trigger = if interior_id > 0 then "interior" else "door",
+        entry_track = "",
+        entry_start_secs = 0.0,
+        mission_script = "",
+        mission_entry_track = "",
+        mission_entry_start_secs = 0.0,
+        mission_station_id = "",
+        schedule = {},
+        rotation = {},
+    }
+    table.insert(saved_clubs, new_club)
     vise.storage.set("saved_clubs", saved_clubs)
+    emit_cmd({ action = "upsert_club", club = new_club })
     local ok_mp, music_playing = pcall(vise.native.call, "AUDIO::AUDIO_IS_MUSIC_PLAYING", "->b")
     local ok_fg, fg_active = pcall(vise.native.call, "AUDIO::_IS_FOREGROUND_MUSIC_EVENT_ACTIVE", "->b")
+    local script_hashes = collect_active_script_hashes()
+    local hex_list: { string } = {}
+    for _, sh in ipairs(script_hashes) do
+        table.insert(hex_list, string.format("0x%08X", sh))
+    end
     vise.log(string.format(
-        "ViceWaves club marcado: pos=(%.1f,%.1f,%.1f) int=%d room=0x%X station=%s music=%s fg=%s",
+        "ViceWaves club marcado: name=%s pos=(%.1f,%.1f,%.1f) int=%d room=0x%X station=%s music=%s fg=%s mission=%s scripts=[%s]",
+        tostring(new_club.name),
         px,
         py,
         pz,
@@ -1460,7 +1664,9 @@ local function toggle_club_zone_here()
         room_key,
         target.id,
         tostring(ok_mp and music_playing == true),
-        tostring(ok_fg and fg_active == true)
+        tostring(ok_fg and fg_active == true),
+        tostring(state.mission_active),
+        table.concat(hex_list, ",")
     ))
     emit_cmd({
         action = "show_toast",
@@ -1669,6 +1875,9 @@ local function set_mod_enabled(enabled: boolean, notify: boolean)
         portable_emitter = nil
         active_club_station = nil
         pre_club_station = nil
+        active_club_key = nil
+        club_entry_fired = false
+        queued_club_station = nil
         personal_headphones_owned = false
         f3_manual_owned = false
         pending_wheel_key = ""
@@ -1818,9 +2027,12 @@ local function poll_game_state(dt: number)
         world_radio_owned = false
 
         -- Leaving a club by vehicle restores normal station control
-        if active_club_station ~= nil then
+        if active_club_station ~= nil or active_club_key ~= nil then
             active_club_station = nil
             pre_club_station = nil
+            active_club_key = nil
+            club_entry_fired = false
+            queued_club_station = nil
         end
 
         if wheel_setup_done then
@@ -1935,6 +2147,7 @@ local function poll_game_state(dt: number)
         -- 1. Check Nightclub / Bar 3D Zones (highest on-foot priority!)
         local matched_club: SavedClubZone? = nil
         local club_outside = false
+        local matched_live_int = 0
         local cur_room_key = if ped ~= nil then get_entity_room_key(ped) else 0
         if has_ped_pos and #saved_clubs > 0 then
             local best_d = 999999.0
@@ -1944,19 +2157,20 @@ local function poll_game_state(dt: number)
                 local c_range = c.range or CLUB_STAGE_RANGE
                 local c_door = c.door_range or 22.0
                 local live_int = c.interior_id
-                if cur_interior > 0 and live_int ~= cur_interior and d <= (c_range + 12.0) then
+                if d <= (c_range + 12.0) and (live_int == 0 or (cur_interior > 0 and live_int ~= cur_interior)) then
                     local ok_ci, ci = pcall(vise.native.call, "INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", c.x, c.y, c.z)
                     if ok_ci and type(ci) == "number" and ci > 0 then
                         live_int = ci
                     end
                 end
-                local same_int = (c.interior_id > 0 and cur_interior == live_int and d <= c_range)
-                local outdoor = (c.interior_id == 0 and d <= 38.0)
-                local near_door = (c.interior_id > 0 and cur_interior == 0 and d <= c_door)
+                local same_int = (live_int > 0 and cur_interior == live_int and d <= c_range)
+                local outdoor = (live_int == 0 and d <= c_range)
+                local near_door = (live_int > 0 and cur_interior == 0 and d <= c_door)
                 if (same_int or outdoor or near_door) and d < best_d then
                     best_d = d
                     matched_club = c
                     club_outside = near_door
+                    matched_live_int = live_int
                 end
             end
         end
@@ -1966,23 +2180,72 @@ local function poll_game_state(dt: number)
             want_world_mute = true
             spatial_active = true
             spatial_acoustic_mode = 1 -- Nightclub PA DSP (sub-bass thump + hall acoustics)
-            local target_st = resolve_club_station_id(matched_club)
-            local was_outside_club = (active_club_station == nil)
-            if active_club_station ~= target_st then
-                if was_outside_club then
+            local ckey = club_zone_key(matched_club)
+            local target_st = resolve_club_station_id(matched_club, ckey)
+            if active_club_key ~= ckey then
+                if active_club_key == nil then
                     pre_club_station = state.active_station
                 end
-                active_club_station = target_st
-                local entry_tr = matched_club.entry_track or ""
-                if was_outside_club and entry_tr ~= "" and is_mission_script_active(matched_club.mission_script) then
+                active_club_key = ckey
+                club_entry_fired = false
+                queued_club_station = nil
+                active_club_station = nil
+            end
+
+            local trig = string.lower(
+                matched_club.entry_trigger
+                    or (if matched_live_int > 0 then "interior" else "door")
+            )
+            local inside_trigger = (trig == "door") or (not club_outside)
+
+            if not club_entry_fired then
+                if inside_trigger then
+                    club_entry_fired = true
+                    active_club_station = target_st
+                    queued_club_station = nil
+
+                    local m_entry = matched_club.mission_entry_track or ""
+                    local m_target = if type(matched_club.mission_script) == "string"
+                        and matched_club.mission_script ~= ""
+                        then matched_club.mission_script
+                        else "any"
+                    local n_entry = matched_club.entry_track or ""
+
+                    if m_entry ~= "" and is_mission_script_active(m_target) then
+                        emit_cmd({
+                            action = "play_track",
+                            station = target_st,
+                            track_query = m_entry,
+                            start_secs = matched_club.mission_entry_start_secs or 0.0,
+                        })
+                    elseif n_entry ~= "" and is_mission_script_active(matched_club.mission_script) then
+                        emit_cmd({
+                            action = "play_track",
+                            station = target_st,
+                            track_query = n_entry,
+                            start_secs = matched_club.entry_start_secs or 0.0,
+                        })
+                    elseif state.active_station ~= target_st or state.paused then
+                        emit_cmd({ action = "select", station = target_st, toggle = false })
+                    end
+                elseif active_club_station == nil then
+                    active_club_station = target_st
+                    if state.active_station ~= target_st or state.paused then
+                        emit_cmd({ action = "select", station = target_st, toggle = false })
+                    end
+                end
+            else
+                if queued_club_station ~= nil and state.active_station == queued_club_station then
+                    active_club_station = queued_club_station
+                    queued_club_station = nil
+                elseif target_st ~= active_club_station and queued_club_station ~= target_st then
+                    queued_club_station = target_st
                     emit_cmd({
-                        action = "play_track",
+                        action = "select",
                         station = target_st,
-                        track_query = entry_tr,
-                        start_secs = matched_club.entry_start_secs or 0.0,
+                        toggle = false,
+                        after_current = true,
                     })
-                else
-                    emit_cmd({ action = "select", station = target_st, toggle = false })
                 end
             end
             local c_range = matched_club.range or CLUB_STAGE_RANGE
@@ -2016,8 +2279,11 @@ local function poll_game_state(dt: number)
             end
         else
             -- Exited club zone -> stop club playback cleanly (or restore pre-club headphones)
-            if active_club_station ~= nil then
+            if active_club_station ~= nil or active_club_key ~= nil then
                 active_club_station = nil
+                active_club_key = nil
+                club_entry_fired = false
+                queued_club_station = nil
                 if not car_only and pre_club_station ~= nil then
                     emit_cmd({ action = "select", station = pre_club_station, toggle = false })
                 else
@@ -2544,6 +2810,9 @@ local function handle_input()
         last_radio_veh = nil
         portable_emitter = nil
         active_club_station = nil
+        active_club_key = nil
+        club_entry_fired = false
+        queued_club_station = nil
         emit_cmd({ action = "stop" })
     elseif key_pressed("PAGEDOWN") then
         emit_cmd({ action = "prev" })
@@ -2569,7 +2838,6 @@ local function handle_input()
         emit_cmd({ action = "set_mode", car_only = car_only, notify = true })
     elseif key_pressed("F11") then
         emit_cmd({ action = "rescan" })
-        reload_saved_clubs()
     end
 end
 
@@ -2752,6 +3020,9 @@ vise.on_tick(function(dt: number)
     ui_pulse_time += dt
     if toast_timer > 0 then
         toast_timer = math.max(0, toast_timer - dt)
+    end
+    if manual_toast_allow_timer > 0 then
+        manual_toast_allow_timer = math.max(0, manual_toast_allow_timer - dt)
     end
 
     -- Always process F3 / F8 input first inside pcall so controls can NEVER freeze!

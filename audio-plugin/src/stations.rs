@@ -652,13 +652,36 @@ const DEFAULT_CLUBS_JSON: &str = r#"[
     "range": 54.0,
     "door_range": 22.0,
     "reverb": 0.25,
+    "entry_trigger": "interior",
     "entry_track": "",
     "entry_start_secs": 0.0,
     "mission_script": "",
-    "schedule": []
+    "mission_entry_track": "",
+    "mission_entry_start_secs": 0.0,
+    "mission_station_id": "",
+    "schedule": [],
+    "rotation": []
   }
 ]
 "#;
+
+fn club_matches_coords(
+    entry: &serde_json::Value,
+    cx: f64,
+    cy: f64,
+    cz: f64,
+    c_int: i64,
+) -> bool {
+    let ex = entry.get("x").and_then(|v| v.as_f64()).unwrap_or(1e9);
+    let ey = entry.get("y").and_then(|v| v.as_f64()).unwrap_or(1e9);
+    let ez = entry.get("z").and_then(|v| v.as_f64()).unwrap_or(1e9);
+    let dx = ex - cx;
+    let dy = ey - cy;
+    let dz = ez - cz;
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    let e_int = entry.get("interior_id").and_then(|v| v.as_i64()).unwrap_or(0);
+    (c_int > 0 && e_int == c_int && dist <= 55.0) || dist <= 25.0
+}
 
 fn merge_club_entries(
     saved: &mut Vec<serde_json::Value>,
@@ -679,16 +702,11 @@ fn merge_club_entries(
         if club.get("station_id").and_then(|v| v.as_str()).is_none() {
             continue;
         }
+        let c_int = club.get("interior_id").and_then(|v| v.as_i64()).unwrap_or(0);
 
-        let match_idx = saved.iter().position(|existing| {
-            let ex = existing.get("x").and_then(|v| v.as_f64()).unwrap_or(1e9);
-            let ey = existing.get("y").and_then(|v| v.as_f64()).unwrap_or(1e9);
-            let ez = existing.get("z").and_then(|v| v.as_f64()).unwrap_or(1e9);
-            let dx = ex - cx;
-            let dy = ey - cy;
-            let dz = ez - cz;
-            (dx * dx + dy * dy + dz * dz).sqrt() <= 25.0
-        });
+        let match_idx = saved
+            .iter()
+            .position(|existing| club_matches_coords(existing, cx, cy, cz, c_int));
 
         match match_idx {
             Some(idx) => {
@@ -1034,6 +1052,72 @@ pub fn sync_clubs_json(scripts_dir: &Path, stations_dir: &Path) {
     }
 }
 
+/// Inserts or updates a nightclub entry in `<stations_dir>/clubs.json` and syncs `.data/vicewaves.json`.
+pub fn upsert_club_in_json(scripts_dir: &Path, stations_dir: &Path, club: serde_json::Value) {
+    let _ = fs::create_dir_all(stations_dir);
+    let clubs_path = stations_dir.join("clubs.json");
+    if !clubs_path.exists() {
+        let _ = fs::write(&clubs_path, DEFAULT_CLUBS_JSON);
+    }
+
+    let mut current: Vec<serde_json::Value> = fs::read_to_string(&clubs_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    if merge_club_entries(&mut current, vec![club], true) {
+        if let Ok(txt) = serde_json::to_string_pretty(&current) {
+            let _ = fs::write(&clubs_path, txt);
+        }
+    }
+    sync_clubs_json(scripts_dir, stations_dir);
+}
+
+/// Removes matching nightclub entries from both `<stations_dir>/clubs.json` and `.data/vicewaves.json`.
+pub fn remove_club_in_json(
+    scripts_dir: &Path,
+    stations_dir: &Path,
+    x: f64,
+    y: f64,
+    z: f64,
+    interior_id: i32,
+) {
+    let target_int = interior_id as i64;
+    let clubs_path = stations_dir.join("clubs.json");
+    if clubs_path.exists() {
+        if let Ok(raw) = fs::read_to_string(&clubs_path) {
+            if let Ok(mut current) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
+                let prev_len = current.len();
+                current.retain(|entry| !club_matches_coords(entry, x, y, z, target_int));
+                if current.len() != prev_len {
+                    if let Ok(txt) = serde_json::to_string_pretty(&current) {
+                        let _ = fs::write(&clubs_path, txt);
+                    }
+                }
+            }
+        }
+    }
+
+    let data_path = scripts_dir.join(".data").join("vicewaves.json");
+    if let Ok(raw) = fs::read_to_string(&data_path) {
+        if let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(root_obj) = root.as_object_mut() {
+                if let Some(saved_val) = root_obj.get_mut("saved_clubs") {
+                    if let Some(saved_arr) = saved_val.as_array_mut() {
+                        let prev_len = saved_arr.len();
+                        saved_arr.retain(|entry| !club_matches_coords(entry, x, y, z, target_int));
+                        if saved_arr.len() != prev_len {
+                            if let Ok(json_out) = serde_json::to_string(&root) {
+                                let _ = fs::write(&data_path, json_out);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1110,6 +1194,61 @@ mod tests {
         assert_eq!(merged["car_only"], false);
         assert_eq!(merged["saved_clubs"].as_array().unwrap().len(), 2);
         assert_eq!(merged["saved_clubs"][1]["name"], "NINE1NINE");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn upsert_and_remove_club_in_json_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vicewaves_club_upsert_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let scripts_dir = tmp.join("scripts");
+        let stations_dir = scripts_dir.join("vicewaves_stations");
+        let data_dir = scripts_dir.join(".data");
+        fs::create_dir_all(&stations_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("vicewaves.json"), r#"{"car_only":true}"#).unwrap();
+
+        upsert_club_in_json(
+            &scripts_dir,
+            &stations_dir,
+            serde_json::json!({
+                "name": "Club_Teste",
+                "interior_id": 555111,
+                "x": 120.0,
+                "y": 240.0,
+                "z": 5.0,
+                "station_id": "06_Baile_da_Rua",
+                "station_name": "Baile da Rua",
+                "entry_track": "Lá no Camarote"
+            }),
+        );
+
+        let clubs_raw = fs::read_to_string(stations_dir.join("clubs.json")).unwrap();
+        let clubs: Vec<serde_json::Value> = serde_json::from_str(&clubs_raw).unwrap();
+        assert_eq!(clubs.len(), 2);
+        assert_eq!(clubs[1]["name"], "Club_Teste");
+
+        let data_raw = fs::read_to_string(data_dir.join("vicewaves.json")).unwrap();
+        let data_val: serde_json::Value = serde_json::from_str(&data_raw).unwrap();
+        assert_eq!(data_val["car_only"], true);
+        assert_eq!(data_val["saved_clubs"].as_array().unwrap().len(), 2);
+
+        remove_club_in_json(&scripts_dir, &stations_dir, 122.0, 241.0, 5.0, 555111);
+        let clubs_after: Vec<serde_json::Value> =
+            serde_json::from_str(&fs::read_to_string(stations_dir.join("clubs.json")).unwrap())
+                .unwrap();
+        assert_eq!(clubs_after.len(), 1);
+        assert_eq!(clubs_after[0]["name"], "NINE1NINE");
+
+        let data_after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(data_dir.join("vicewaves.json")).unwrap())
+                .unwrap();
+        assert_eq!(data_after["saved_clubs"].as_array().unwrap().len(), 1);
+        assert_eq!(data_after["car_only"], true);
+
         let _ = fs::remove_dir_all(&tmp);
     }
 

@@ -170,6 +170,86 @@ fn primary_artist_key(artist: &str, fallback_idx: usize) -> String {
     }
 }
 
+/// Lowercases, trims, and strips Portuguese/Latin diacritics for accent-insensitive track matching.
+fn fold_query_text(s: &str) -> String {
+    s.trim()
+        .to_lowercase()
+        .chars()
+        .map(fold_latin_char)
+        .collect()
+}
+
+/// Finds the first track in `tracks` matching `query_folded` against filename, title, artist, or `"artist - title"`.
+fn find_track_index_by_query(tracks: &[TrackInfo], query_folded: &str) -> Option<usize> {
+    if query_folded.is_empty() {
+        return None;
+    }
+    tracks.iter().position(|t| {
+        let fname = fold_query_text(t.path.file_name().and_then(|s| s.to_str()).unwrap_or(""));
+        let title = fold_query_text(&t.title);
+        let artist = fold_query_text(&t.artist);
+        let combo = if artist.is_empty() {
+            title.clone()
+        } else {
+            format!("{artist} - {title}")
+        };
+        fname.contains(query_folded)
+            || title.contains(query_folded)
+            || artist.contains(query_folded)
+            || combo.contains(query_folded)
+    })
+}
+
+/// Finds the first matching `(station_idx, track_idx)` across `|`-separated priority candidates.
+/// Each candidate supports optional `"station_id/track_query"` syntax or falls back across all stations.
+fn resolve_track_query_candidates(
+    stations: &[Station],
+    station_id: &str,
+    track_query: &str,
+) -> Option<(usize, usize)> {
+    for raw_candidate in track_query.split('|') {
+        let candidate = raw_candidate.trim();
+        if candidate.is_empty() {
+            continue;
+        }
+        let (search_station_opt, raw_q) = if let Some((st_part, tr_part)) = candidate.split_once('/') {
+            let st_trim = st_part.trim();
+            if st_trim.is_empty() {
+                (None, tr_part)
+            } else {
+                (Some(st_trim), tr_part)
+            }
+        } else {
+            (None, candidate)
+        };
+
+        let q = fold_query_text(raw_q);
+        if q.is_empty() {
+            continue;
+        }
+
+        if let Some(explicit_st) = search_station_opt {
+            if let Some(sidx) = stations.iter().position(|s| s.id == explicit_st) {
+                if let Some(tidx) = find_track_index_by_query(&stations[sidx].tracks, &q) {
+                    return Some((sidx, tidx));
+                }
+            }
+        } else {
+            if let Some(sidx) = stations.iter().position(|s| s.id == station_id) {
+                if let Some(tidx) = find_track_index_by_query(&stations[sidx].tracks, &q) {
+                    return Some((sidx, tidx));
+                }
+            }
+            for (sidx, st) in stations.iter().enumerate() {
+                if let Some(tidx) = find_track_index_by_query(&st.tracks, &q) {
+                    return Some((sidx, tidx));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Builds a broadcast-style no-repeat permutation of `items` `(track_idx, &TrackInfo)`:
 /// - Separates tracks from the same primary artist by up to 4 other artists (`max_gap = min(artists-1, 4)`).
 /// - Spreads multi-track artists evenly via quadratic remaining-count weighting.
@@ -860,12 +940,24 @@ pub enum PlayerCmd {
         station: String,
         #[serde(default)]
         toggle: bool,
+        #[serde(default)]
+        after_current: bool,
     },
     PlayTrack {
         station: String,
         track_query: String,
         #[serde(default)]
         start_secs: f64,
+    },
+    UpsertClub {
+        club: serde_json::Value,
+    },
+    RemoveClub {
+        x: f64,
+        y: f64,
+        z: f64,
+        #[serde(default)]
+        interior_id: i32,
     },
     Stop,
     TogglePause,
@@ -952,6 +1044,8 @@ pub struct PlaybackSnapshot {
     pub paused: bool,
     pub auto_paused: bool,
     pub is_vinheta: bool,
+    pub mission_active: bool,
+    pub clubs_gen: u64,
     pub track_title: String,
     pub track_artist: String,
     pub obs_lo: u64,
@@ -1058,6 +1152,8 @@ struct EngineState {
     modal_target: Option<String>,
     modal_idx: usize,
     last_modal_key: String,
+    clubs_gen: u64,
+    pending_next_station: Option<String>,
 }
 
 impl EngineState {
@@ -1129,6 +1225,8 @@ impl EngineState {
             modal_target: None,
             modal_idx: 4,
             last_modal_key: String::new(),
+            clubs_gen: 1,
+            pending_next_station: None,
         };
         engine.rebuild_radio_clocks();
         engine
@@ -1437,6 +1535,7 @@ impl EngineState {
         self.save_current_progress();
         self.sink = None;
         if clear_station {
+            self.pending_next_station = None;
             self.active_station_idx = None;
             self.current_title.clear();
             self.current_artist.clear();
@@ -1445,37 +1544,6 @@ impl EngineState {
             self.user_paused = false;
             native_meta::set_metadata_state(false, 0);
         }
-    }
-
-    fn render_track_toast(&self) {
-        let Some(sidx) = self.active_station_idx else {
-            return;
-        };
-        let Some(st) = self.stations.get(sidx) else {
-            return;
-        };
-        if self.current_title.is_empty() {
-            return;
-        }
-        let cover = self.station_covers.get(sidx).and_then(|c| c.as_ref());
-        let progress = if self.current_duration > 0.0 {
-            Some((self.current_elapsed() / self.current_duration).clamp(0.0, 1.0) as f32)
-        } else {
-            None
-        };
-        let display = if self.current_artist.is_empty() {
-            self.current_title.clone()
-        } else {
-            format!("{} — {}", self.current_title, self.current_artist)
-        };
-        let rgba = render_toast(&ToastRenderArgs {
-            cover,
-            title: &st.name,
-            subtitle: &display,
-            accent_hex: &st.accent,
-            progress,
-        });
-        let _ = write_toast_surface(&rgba);
     }
 
     fn render_custom_toast(&self, title: &str, subtitle: &str, accent: Option<&str>) {
@@ -1598,11 +1666,28 @@ impl EngineState {
         self.current_duration = known_dur;
         self.last_error = None;
         native_meta::set_metadata_state(true, 0);
-        self.render_track_toast();
         true
     }
 
-    fn select_station(&mut self, station_id: &str, toggle: bool) {
+    fn select_station(&mut self, station_id: &str, toggle: bool, after_current: bool) {
+        if after_current && !toggle {
+            let new_idx = self.stations.iter().position(|s| s.id == station_id);
+            if let (Some(ni), Some(cur_idx)) = (new_idx, self.active_station_idx) {
+                if ni != cur_idx && !self.user_paused && !self.auto_paused {
+                    let has_active_sink = self.sink.as_ref().map(|s| !s.empty()).unwrap_or(false);
+                    let remaining = (self.current_duration - self.current_elapsed()).max(0.0);
+                    if has_active_sink && remaining > 2.5 {
+                        self.pending_next_station = Some(station_id.to_string());
+                        return;
+                    }
+                }
+            }
+        }
+        self.pending_next_station = None;
+        self.select_station_inner(station_id, toggle, true);
+    }
+
+    fn select_station_inner(&mut self, station_id: &str, toggle: bool, with_click: bool) {
         let Some(new_idx) = self.stations.iter().position(|s| s.id == station_id) else {
             self.last_error = Some(format!("Estação não encontrada: {station_id}"));
             return;
@@ -1664,7 +1749,7 @@ impl EngineState {
         if is_radio {
             self.record_recent_track(new_idx, &track);
         }
-        let _ = self.play_track_info(&track, seek_secs, false, true, is_radio);
+        let _ = self.play_track_info(&track, seek_secs, false, with_click, is_radio);
         self.save_current_progress();
     }
 
@@ -1694,6 +1779,12 @@ impl EngineState {
     }
 
     fn step_track(&mut self, forward: bool, allow_vinheta: bool) {
+        if forward {
+            if let Some(next_st) = self.pending_next_station.take() {
+                self.select_station_inner(&next_st, false, false);
+                return;
+            }
+        }
         let Some(sidx) = self.active_station_idx else {
             return;
         };
@@ -1809,36 +1900,29 @@ impl EngineState {
     }
 
     fn play_specific_track(&mut self, station_id: &str, track_query: &str, start_secs: f64) {
-        let Some(new_idx) = self.stations.iter().position(|s| s.id == station_id) else {
-            self.last_error = Some(format!("Estação não encontrada: {station_id}"));
+        let found = resolve_track_query_candidates(&self.stations, station_id, track_query);
+
+        let Some((play_idx, track_idx)) = found else {
+            self.pending_next_station = None;
+            self.select_station_inner(station_id, false, false);
             return;
         };
-        let q = track_query.trim().to_lowercase();
-        let matched = if q.is_empty() {
-            None
+
+        if self.stations[play_idx].id != station_id
+            && self.stations.iter().any(|s| s.id == station_id)
+        {
+            self.pending_next_station = Some(station_id.to_string());
         } else {
-            self.stations[new_idx].tracks.iter().position(|t| {
-                let fname = t
-                    .path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                fname.contains(&q) || t.title.to_lowercase().contains(&q)
-            })
-        };
-        let Some(track_idx) = matched else {
-            self.select_station(station_id, false);
-            return;
-        };
+            self.pending_next_station = None;
+        }
 
         self.sink = None;
         self.save_current_progress();
-        self.active_station_idx = Some(new_idx);
+        self.active_station_idx = Some(play_idx);
         self.user_paused = false;
         self.track_index = track_idx;
 
-        if let Some(Some(clock)) = self.radio_clocks.get_mut(new_idx) {
+        if let Some(Some(clock)) = self.radio_clocks.get_mut(play_idx) {
             if let Some(cpos) = clock.order.iter().position(|&id| id == track_idx) {
                 clock.cursor = cpos;
             }
@@ -1848,10 +1932,10 @@ impl EngineState {
                 .unwrap_or_else(Instant::now);
         }
 
-        let is_radio = self.stations[new_idx].mode == StationMode::Radio;
-        let track = self.stations[new_idx].tracks[track_idx].clone();
+        let is_radio = self.stations[play_idx].mode == StationMode::Radio;
+        let track = self.stations[play_idx].tracks[track_idx].clone();
         if is_radio {
-            self.record_recent_track(new_idx, &track);
+            self.record_recent_track(play_idx, &track);
         }
         let _ = self.play_track_info(&track, start_secs.max(0.0), false, false, is_radio);
         self.save_current_progress();
@@ -1931,6 +2015,7 @@ impl EngineState {
         self.save_current_progress();
         let unpacked = crate::stations::unpack_dropped_packs(&self.stations_dir);
         crate::stations::sync_clubs_json(&self.scripts_dir, &self.stations_dir);
+        self.clubs_gen = self.clubs_gen.wrapping_add(1);
         self.stations = scan_stations(&self.stations_dir);
         self.station_covers = Self::decode_station_covers(&mut self.stations);
         Self::export_wheel_tiles(&self.scripts_dir, &self.stations, &self.station_covers);
@@ -2209,6 +2294,8 @@ impl EngineState {
             paused: self.user_paused,
             auto_paused: self.auto_paused,
             is_vinheta: self.is_vinheta,
+            mission_active: native_meta::is_mission_active(),
+            clubs_gen: self.clubs_gen,
             track_title: self.current_title.clone(),
             track_artist: self.current_artist.clone(),
             obs_lo: obs.lo,
@@ -2240,12 +2327,36 @@ impl EngineState {
                 };
                 self.render_custom_toast("ViceWaves", &msg, Some("#22c55e"));
             }
-            PlayerCmd::Select { station, toggle } => self.select_station(&station, toggle),
+            PlayerCmd::Select {
+                station,
+                toggle,
+                after_current,
+            } => self.select_station(&station, toggle, after_current),
             PlayerCmd::PlayTrack {
                 station,
                 track_query,
                 start_secs,
             } => self.play_specific_track(&station, &track_query, start_secs),
+            PlayerCmd::UpsertClub { club } => {
+                crate::stations::upsert_club_in_json(&self.scripts_dir, &self.stations_dir, club);
+                self.clubs_gen = self.clubs_gen.wrapping_add(1);
+            }
+            PlayerCmd::RemoveClub {
+                x,
+                y,
+                z,
+                interior_id,
+            } => {
+                crate::stations::remove_club_in_json(
+                    &self.scripts_dir,
+                    &self.stations_dir,
+                    x,
+                    y,
+                    z,
+                    interior_id,
+                );
+                self.clubs_gen = self.clubs_gen.wrapping_add(1);
+            }
             PlayerCmd::Stop => self.stop_playback(true),
             PlayerCmd::TogglePause => self.toggle_pause(),
             PlayerCmd::Next => self.step_track(true, false),
@@ -2391,6 +2502,7 @@ fn audio_thread_main(
     let mut last_tick_emit = Instant::now();
     let mut last_autosave = Instant::now();
     let mut last_obs_seq: u64 = 0;
+    let mut last_mission_active = native_meta::is_mission_active();
 
     loop {
         let mut dirty = false;
@@ -2411,12 +2523,29 @@ fn audio_thread_main(
         }
         if !batch.is_empty() {
             let last_tune_idx = batch.iter().rposition(|c| {
-                matches!(c, PlayerCmd::Select { toggle: false, .. } | PlayerCmd::Stop)
+                matches!(
+                    c,
+                    PlayerCmd::Select {
+                        toggle: false,
+                        after_current: false,
+                        ..
+                    } | PlayerCmd::PlayTrack { .. }
+                        | PlayerCmd::Stop
+                )
             });
             let last_duck_idx = batch.iter().rposition(|c| matches!(c, PlayerCmd::SetDuck { .. }));
             for (idx, cmd) in batch.into_iter().enumerate() {
                 if let Some(last_t) = last_tune_idx {
-                    if idx < last_t && matches!(cmd, PlayerCmd::Select { toggle: false, .. }) {
+                    if idx < last_t
+                        && matches!(
+                            cmd,
+                            PlayerCmd::Select {
+                                toggle: false,
+                                after_current: false,
+                                ..
+                            } | PlayerCmd::PlayTrack { .. }
+                        )
+                    {
                         continue;
                     }
                 }
@@ -2463,6 +2592,11 @@ fn audio_thread_main(
         let cur_obs_seq = native_meta::latest_observed_receiver().seq;
         if cur_obs_seq != last_obs_seq {
             last_obs_seq = cur_obs_seq;
+            dirty = true;
+        }
+        let cur_mission = native_meta::is_mission_active();
+        if cur_mission != last_mission_active {
+            last_mission_active = cur_mission;
             dirty = true;
         }
 
@@ -2650,5 +2784,73 @@ mod tests {
         assert!(down.is_finite() && up.is_finite());
         assert!((0.0..=1.25).contains(&down));
         assert!((0.0..=1.25).contains(&up));
+    }
+
+    #[test]
+    fn find_track_query_matches_accents_and_artist() {
+        let tracks = vec![
+            mk_track("Wesley Safadão", "Camarote"),
+            mk_track("MC Tekinho SP", "Lá no Camarote (Pesadão Remix)"),
+            mk_track("Afrojack", "Rock The House"),
+        ];
+        assert_eq!(
+            find_track_index_by_query(&tracks, &fold_query_text("La no Camarote")),
+            Some(1)
+        );
+        assert_eq!(
+            find_track_index_by_query(&tracks, &fold_query_text("wesley safadao - camarote")),
+            Some(0)
+        );
+        assert_eq!(
+            find_track_index_by_query(&tracks, &fold_query_text("inexistente")),
+            None
+        );
+    }
+
+    fn mk_station(id: &str, tracks: Vec<TrackInfo>) -> Station {
+        Station {
+            id: id.to_string(),
+            name: id.to_string(),
+            subtitle: String::new(),
+            badge: String::new(),
+            category: String::new(),
+            club: false,
+            wheel: None,
+            mode: StationMode::Radio,
+            accent: "#ff4d94".to_string(),
+            shuffle: true,
+            vinheta_every: 2,
+            cover_path: None,
+            cover_slot: None,
+            tracks,
+            vinhetas: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_track_query_candidates_uses_priority_fallback() {
+        let stations_no_fein = vec![
+            mk_station("06_Baile_da_Rua", vec![mk_track("Drake", "Hotline Bling")]),
+            mk_station("09_Balada_VIP", vec![mk_track("The Weeknd", "The Hills (RL Grime Remix)")]),
+        ];
+        assert_eq!(
+            resolve_track_query_candidates(&stations_no_fein, "06_Baile_da_Rua", "FE!N|FEIN|The Hills"),
+            Some((1, 0))
+        );
+
+        let stations_with_fein = vec![
+            mk_station(
+                "06_Baile_da_Rua",
+                vec![
+                    mk_track("Drake", "Hotline Bling"),
+                    mk_track("Travis Scott feat. Playboi Carti", "FE!N"),
+                ],
+            ),
+            mk_station("09_Balada_VIP", vec![mk_track("The Weeknd", "The Hills (RL Grime Remix)")]),
+        ];
+        assert_eq!(
+            resolve_track_query_candidates(&stations_with_fein, "06_Baile_da_Rua", "FE!N|FEIN|The Hills"),
+            Some((0, 1))
+        );
     }
 }
