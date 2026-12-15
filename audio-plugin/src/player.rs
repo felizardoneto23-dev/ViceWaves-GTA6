@@ -2279,8 +2279,16 @@ impl EngineState {
         g
     }
 
-    fn open_decoder_safe(path: &std::path::Path) -> Result<Decoder<BufReader<File>>, String> {
-        let file = File::open(path).map_err(|e| format!("Não abriu {}: {e}", path.display()))?;
+    fn open_decoder_at(
+        path: &std::path::Path,
+        byte_offset: u64,
+    ) -> Result<Decoder<BufReader<File>>, String> {
+        use std::io::{Seek, SeekFrom};
+        let mut file = File::open(path).map_err(|e| format!("Não abriu {}: {e}", path.display()))?;
+        if byte_offset > 0 {
+            file.seek(SeekFrom::Start(byte_offset))
+                .map_err(|e| format!("Não abriu {}: {e}", path.display()))?;
+        }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Decoder::new(BufReader::new(file))
         })) {
@@ -2288,6 +2296,30 @@ impl EngineState {
             Ok(Err(e)) => Err(format!("Formato inválido em {}: {e}", path.display())),
             Err(_) => Err(format!("Decodificador falhou em {}", path.display())),
         }
+    }
+
+    /// Abre o arquivo; se for um MP3 que o decodificador recusa logo no inicio (tipico de rip cortado
+    /// no meio do stream: `invalid main_data offset`), tenta de novo pulando os primeiros quadros.
+    fn open_decoder_safe(path: &std::path::Path) -> Result<Decoder<BufReader<File>>, String> {
+        let first_err = match Self::open_decoder_at(path, 0) {
+            Ok(d) => return Ok(d),
+            Err(e) => e,
+        };
+        let is_mp3 = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("mp3"))
+            .unwrap_or(false);
+        if is_mp3 {
+            if let Ok(head) = read_head(path, MP3_RESYNC_SCAN_BYTES) {
+                for off in mp3_frame_offsets(&head, &MP3_RESYNC_FRAMES) {
+                    if let Ok(d) = Self::open_decoder_at(path, off) {
+                        return Ok(d);
+                    }
+                }
+            }
+        }
+        Err(first_err)
     }
 
     fn try_seek_safe(decoder: &mut Decoder<BufReader<File>>, secs: f64) -> bool {
@@ -2728,7 +2760,64 @@ impl EngineState {
         let _ = write_toast_surface(&rgba);
     }
 
+    /// Toca a faixa. Se o arquivo nao abrir (MP3 corrompido, formato estranho), NAO fica mudo com o
+    /// titulo da estacao anterior na tela: pula para a proxima faixa tocavel da mesma estacao e, se
+    /// nenhuma tocar, mostra um aviso verdadeiro em vez de metadados velhos.
     fn play_track_info(
+        &mut self,
+        track: &TrackInfo,
+        seek_secs: f64,
+        is_vinheta: bool,
+        with_click: bool,
+        smooth_fade: bool,
+    ) -> bool {
+        if self.play_track_info_once(track, seek_secs, is_vinheta, with_click, smooth_fade) {
+            return true;
+        }
+        if is_vinheta || self.stream_handle.is_none() {
+            return false; // vinheta e opcional; sem placa de som pular faixa nao adianta
+        }
+        let Some(sidx) = self.active_station_idx else {
+            return false;
+        };
+        let n = self.stations.get(sidx).map(|s| s.tracks.len()).unwrap_or(0);
+        let bad_name = track
+            .path
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_else(|| track.title.clone());
+        if n > 1 {
+            let start = self.stations[sidx]
+                .tracks
+                .iter()
+                .position(|t| t.path == track.path)
+                .unwrap_or(self.track_index % n);
+            for step in 1..n.min(MAX_UNPLAYABLE_SKIPS + 1) {
+                let idx = (start + step) % n;
+                let cand = self.stations[sidx].tracks[idx].clone();
+                if self.play_track_info_once(&cand, 0.0, false, false, smooth_fade) {
+                    self.track_index = idx;
+                    self.last_error = Some(format!("Faixa ilegível pulada: {bad_name}"));
+                    return true;
+                }
+            }
+        }
+        // Nada tocou: o HUD nao pode seguir mostrando a musica da estacao anterior.
+        self.sink = None;
+        self.current_title = "Faixa indisponível".to_string();
+        self.current_artist = self
+            .stations
+            .get(sidx)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        self.current_duration = 0.0;
+        self.last_error = Some(format!("Não consegui tocar: {bad_name}"));
+        native_meta::set_metadata_state(false, 0);
+        self.mark_state_dirty();
+        false
+    }
+
+    fn play_track_info_once(
         &mut self,
         track: &TrackInfo,
         seek_secs: f64,
@@ -2897,9 +2986,13 @@ impl EngineState {
         if self.stations[new_idx].tracks.is_empty() {
             self.active_station_idx = Some(new_idx);
             self.current_title = "Pasta vazia (adicione MP3/WAV/OGG/FLAC)".to_string();
+            // Sem limpar o artista/metadados o HUD seguia mostrando a faixa da estacao anterior.
+            self.current_artist = self.stations[new_idx].name.clone();
             self.current_duration = 0.0;
             self.user_paused = false;
             self.sink = None;
+            native_meta::set_metadata_state(false, 0);
+            self.mark_state_dirty();
             return;
         }
 
@@ -4249,9 +4342,212 @@ fn audio_thread_main(
     }
 }
 
+/// Quanto do inicio do MP3 e lido para procurar quadros ao reabrir um arquivo cortado no meio.
+const MP3_RESYNC_SCAN_BYTES: usize = 512 * 1024;
+/// Quantas faixas seguintes tentar quando a escolhida nao abre (evita laco com pasta toda quebrada).
+const MAX_UNPLAYABLE_SKIPS: usize = 6;
+
+fn read_head(path: &std::path::Path, max: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(max.min(64 * 1024));
+    File::open(path)?.take(max as u64).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+/// Tamanho em bytes de um quadro MP3 (Layer III) a partir do cabecalho de 4 bytes; `None` se invalido.
+fn mp3_frame_len(h: &[u8]) -> Option<usize> {
+    if h.len() < 4 || h[0] != 0xFF || (h[1] & 0xE0) != 0xE0 {
+        return None;
+    }
+    let version = (h[1] >> 3) & 0x3; // 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5, 1 = reservado
+    let layer = (h[1] >> 1) & 0x3; // 1 = Layer III
+    if version == 1 || layer != 1 {
+        return None;
+    }
+    let br_idx = (h[2] >> 4) as usize;
+    let sr_idx = ((h[2] >> 2) & 0x3) as usize;
+    if br_idx == 0 || br_idx == 15 || sr_idx == 3 {
+        return None;
+    }
+    const BR_V1: [usize; 16] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+    const BR_V2: [usize; 16] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+    let sr = match version {
+        3 => [44_100usize, 48_000, 32_000][sr_idx],
+        2 => [22_050usize, 24_000, 16_000][sr_idx],
+        _ => [11_025usize, 12_000, 8_000][sr_idx],
+    };
+    let pad = ((h[2] >> 1) & 1) as usize;
+    let len = if version == 3 {
+        144 * BR_V1[br_idx] * 1000 / sr + pad
+    } else {
+        72 * BR_V2[br_idx] * 1000 / sr + pad
+    };
+    if len < 24 {
+        None
+    } else {
+        Some(len)
+    }
+}
+
+/// Quadros do inicio do MP3 (indices) a partir dos quais se tenta reabrir um arquivo que o
+/// decodificador recusa: os primeiros quadros de alguns rips dependem de dados que nao existem.
+const MP3_RESYNC_FRAMES: [usize; 12] = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
+
+/// Posicoes (em bytes) dos quadros de indice `wanted` (0 = primeiro quadro, depois do ID3v2), na ordem
+/// dada. So anda por quadros confirmados por outro quadro logo em seguida, para nao confundir lixo com
+/// sincronia; para quando a sincronia acaba.
+fn mp3_frame_offsets(buf: &[u8], wanted: &[usize]) -> Vec<u64> {
+    let mut p = 0usize;
+    if buf.len() >= 10 && &buf[0..3] == b"ID3" {
+        let sz = ((buf[6] & 0x7F) as usize) << 21
+            | ((buf[7] & 0x7F) as usize) << 14
+            | ((buf[8] & 0x7F) as usize) << 7
+            | (buf[9] & 0x7F) as usize;
+        p = 10 + sz;
+    }
+    let confirmed = |p: usize| -> Option<usize> {
+        let l = mp3_frame_len(buf.get(p..p + 4)?)?;
+        mp3_frame_len(buf.get(p + l..p + l + 4)?)?;
+        Some(l)
+    };
+    while p + 8 <= buf.len() && confirmed(p).is_none() {
+        p += 1;
+    }
+    let last = wanted.iter().copied().max().unwrap_or(0);
+    let mut out = Vec::new();
+    let mut idx = 0usize;
+    while idx <= last {
+        let Some(len) = confirmed(p) else { break };
+        if wanted.contains(&idx) {
+            out.push(p as u64);
+        }
+        p += len;
+        idx += 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MP3 sintetico: `id3_payload` bytes de ID3v2 seguidos de `frames` quadros de 417 bytes.
+    fn fake_mp3(id3_payload: usize, frames: usize) -> Vec<u8> {
+        let mut v = Vec::new();
+        if id3_payload > 0 {
+            v.extend_from_slice(b"ID3\x03\x00\x00");
+            v.extend_from_slice(&[0, 0, (id3_payload >> 7) as u8 & 0x7F, id3_payload as u8 & 0x7F]);
+            v.extend(std::iter::repeat(0u8).take(id3_payload));
+        }
+        for _ in 0..frames {
+            v.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]); // MPEG1 L3 128 kbps 44.1 kHz = 417 bytes
+            v.extend(std::iter::repeat(0u8).take(417 - 4));
+        }
+        v
+    }
+
+    #[test]
+    fn mp3_frame_length_matches_known_headers() {
+        assert_eq!(mp3_frame_len(&[0xFF, 0xFB, 0x90, 0x00]), Some(417));
+        assert_eq!(mp3_frame_len(&[0xFF, 0xFB, 0x92, 0x00]), Some(418), "com padding");
+        assert_eq!(mp3_frame_len(&[0xFF, 0xFB, 0xE0, 0x00]), Some(1044), "320 kbps");
+        assert_eq!(mp3_frame_len(&[0x00, 0xFB, 0x90, 0x00]), None);
+        assert_eq!(mp3_frame_len(&[0xFF, 0xFB, 0xF0, 0x00]), None, "bitrate invalido");
+        assert_eq!(mp3_frame_len(&[0xFF, 0xFD, 0x90, 0x00]), None, "Layer II nao e MP3");
+    }
+
+    #[test]
+    fn mp3_frame_offsets_land_on_frame_boundaries() {
+        let plain = fake_mp3(0, 8);
+        assert_eq!(mp3_frame_offsets(&plain, &[1, 3]), vec![417, 3 * 417]);
+        // com ID3v2 na frente
+        let tagged = fake_mp3(300, 8);
+        assert_eq!(mp3_frame_offsets(&tagged, &[0, 2]), vec![310, 310 + 2 * 417]);
+        // lixo antes dos quadros: acha a sincronia mesmo assim
+        let mut junk = vec![0x12u8; 37];
+        junk.extend(fake_mp3(0, 8));
+        assert_eq!(mp3_frame_offsets(&junk, &[1]), vec![37 + 417]);
+        // pede alem do que existe: devolve so o que ha (o ultimo quadro nao e confirmado por um seguinte)
+        assert_eq!(mp3_frame_offsets(&fake_mp3(0, 4), &[1, 2, 50]), vec![417, 2 * 417]);
+    }
+
+    #[test]
+    fn mp3_frame_offsets_refuse_short_or_garbage_input() {
+        assert!(mp3_frame_offsets(&[], &[1]).is_empty());
+        assert!(mp3_frame_offsets(&[0u8; 5000], &[1]).is_empty());
+        assert!(mp3_frame_offsets(&fake_mp3(0, 1), &[1]).is_empty(), "um quadro so nao tem o seguinte");
+    }
+
+    /// Diagnostico: para um arquivo (VW_FILE) tenta abrir a partir de cada quadro e mostra o resultado.
+    #[test]
+    #[ignore]
+    fn probe_mp3_offsets() {
+        let file = std::env::var("VW_FILE").expect("defina VW_FILE");
+        let path = std::path::Path::new(&file);
+        let head = read_head(path, MP3_RESYNC_SCAN_BYTES).unwrap();
+        let mut p = 0usize;
+        if head.len() >= 10 && &head[0..3] == b"ID3" {
+            p = 10 + (((head[6] & 0x7F) as usize) << 21
+                | ((head[7] & 0x7F) as usize) << 14
+                | ((head[8] & 0x7F) as usize) << 7
+                | (head[9] & 0x7F) as usize);
+        }
+        println!("offset 0           -> {:?}", EngineState::open_decoder_at(path, 0).map(|_| "ok"));
+        let mut idx = 0usize;
+        while let Some(l) = head.get(p..p + 4).and_then(mp3_frame_len) {
+            if idx < 6 || idx % 40 == 0 {
+                let r = EngineState::open_decoder_at(path, p as u64);
+                println!("quadro {idx:>4} @ {p:>7} -> {:?}", r.map(|_| "ok"));
+            }
+            p += l;
+            idx += 1;
+            if idx > 400 {
+                break;
+            }
+        }
+    }
+
+    /// Ferramenta de diagnostico (nao roda no `cargo test` normal): abre com o MESMO decodificador do
+    /// plugin cada musica/vinheta de uma biblioteca e confere que decodifica e que o seek funciona.
+    /// Uso: `$env:VW_LIB="C:\...\scripts\vicewaves_stations"; cargo test --release scan_library -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn scan_library_decodes() {
+        let dir = std::env::var("VW_LIB").expect("defina VW_LIB com a pasta vicewaves_stations");
+        let stations = crate::stations::scan_stations(std::path::Path::new(&dir));
+        let mut checked = 0usize;
+        let mut failures: Vec<String> = Vec::new();
+        for st in &stations {
+            let mut st_fail = 0usize;
+            let clips = st.tracks.iter().chain(st.vinhetas.iter().map(|v| &v.track));
+            for t in clips {
+                checked += 1;
+                let mut problem: Option<String> = None;
+                match EngineState::open_decoder_safe(&t.path) {
+                    Err(e) => problem = Some(e),
+                    Ok(dec) => {
+                        let n = dec.take(44_100 * 2).count();
+                        if n == 0 {
+                            problem = Some("decodificou 0 amostras".into());
+                        } else if let Ok(mut d2) = EngineState::open_decoder_safe(&t.path) {
+                            // o radio entra no meio da faixa: seek que falha cai no inicio (ok), mas panico/erro nao
+                            let _ = EngineState::try_seek_safe(&mut d2, 60.0);
+                        }
+                    }
+                }
+                if let Some(p) = problem {
+                    st_fail += 1;
+                    failures.push(format!("[{}] {} -> {p}", st.id, t.path.display()));
+                }
+            }
+            println!("{:<24} {:>3} faixas, {:>2} vinhetas, {} falhas", st.id, st.tracks.len(), st.vinhetas.len(), st_fail);
+        }
+        println!("verificados: {checked}  falhas: {}", failures.len());
+        for f in &failures {
+            println!("FALHA {f}");
+        }
+        assert!(failures.is_empty(), "{} arquivo(s) nao tocam", failures.len());
+    }
 
     fn mk_track(artist: &str, title: &str) -> TrackInfo {
         TrackInfo {
