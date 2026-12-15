@@ -82,7 +82,7 @@ Write-Host "[OK] Release pronta: $ZipPath" -ForegroundColor Green
 Write-Host "[OK] SHA256: $hash" -ForegroundColor Cyan
 
 if ($Publish) {
-    $RepoSlug = "felizardoneto23-dev/MOD-DE-RADIO"
+    $RepoSlug = "felizardoneto23-dev/ViceWaves-GTA6"
     $Tag = "v$Version"
     $NotesFile = Join-Path $DistDir "RELEASE_NOTES_$Version.md"
     $Notes = @"

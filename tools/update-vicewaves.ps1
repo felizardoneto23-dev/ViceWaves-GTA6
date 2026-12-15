@@ -10,7 +10,7 @@ param(
     [string]$Target = "",
 
     [Parameter(Mandatory = $false)]
-    [string]$Repo = "felizardoneto23-dev/MOD-DE-RADIO",
+    [string]$Repo = "felizardoneto23-dev/ViceWaves-GTA6",
 
     [switch]$Force
 )
