@@ -105,8 +105,12 @@ if ($Publish) {
 "@
     Set-Content -Path $NotesFile -Value $Notes -Encoding UTF8
 
-    $exists = gh release view $Tag --repo $RepoSlug 2>$null
-    if ($LASTEXITCODE -eq 0) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $null = gh release view $Tag --repo $RepoSlug 2>$null
+    $relExists = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevEap
+    if ($relExists) {
         gh release upload $Tag $ZipPath $ShaPath --repo $RepoSlug --clobber
         gh release edit $Tag --repo $RepoSlug --title "ViceWaves $Tag" --notes-file $NotesFile
     } else {
