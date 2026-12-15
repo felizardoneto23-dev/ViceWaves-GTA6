@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.4.1)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.4.2)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.4.1-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.4.2-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 ---
 
@@ -16,7 +16,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.4.1-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.4.2-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
@@ -55,6 +55,15 @@ Cada pasta dentro dela vira um quadradinho no painel **`F3`**:
 1. Pegue o arquivo `.vwpack` ou `.zip` de um pack.
 2. Jogue ele em `scripts\vicewaves_stations\packs\`.
 3. Ao abrir o jogo (ou apertar **`F11`** dentro do `F3`), o ViceWaves extrai com segurança e move o arquivo instalado para `.packs_installed\`.
+
+### Jeito 3 — Pack Completo de músicas (distribuído à parte, fora do GitHub)
+O pack com as 11 estações (2,5 GB) **não fica neste repositório** por causa dos direitos autorais das músicas — o link é divulgado só no Discord do projeto, junto com o arquivo `pack-manifest.json`.
+1. Instale/atualize o mod normalmente (passos acima).
+2. Coloque o `pack-manifest.json` do Discord na pasta do VODKA (onde fica `vodka.exe`).
+3. Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`. Depois do mod, ele pergunta se quer baixar o pack: baixa com retomada automática, confere o **SHA-256** e instala **sem apagar nada seu** (o seu `clubs.json` é preservado).
+   - Só ver as versões, sem baixar: `.\scripts\vicewaves_updater.ps1 -Verificar`
+   - Alternativa manual: baixe o `.zip` do pack, extraia e rode o `Instalar_Pack_ViceWaves.bat` que vem dentro.
+> O pack completo passa de 2 GB, então **não** o jogue em `packs\` (o limite de extração dentro do jogo é de 2 GB). Use o atualizador ou o instalador.
 
 Para criar um pack da sua estação e compartilhar com amigos:
 ```powershell

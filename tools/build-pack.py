@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import zipfile
 from pathlib import Path
@@ -136,6 +137,31 @@ def build_pack(stations_dir: Path, dist_dir: Path, version: str) -> Path:
     sha_path.write_text(f"{digest}  {zip_name}\n", encoding="ascii")
 
     size_bytes = zip_path.stat().st_size
+
+    # Manifesto lido pelo atualizador. Fica em dist/ (ignorado pelo git) de proposito: o link do pack
+    # NUNCA vai para o GitHub (direitos autorais das musicas) — e distribuido a parte, no Discord.
+    manifest_path = dist_dir / "pack-manifest.json"
+    previous: dict[str, object] = {}
+    if manifest_path.is_file():
+        try:
+            previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"[AVISO] pack-manifest.json anterior ilegivel ({exc}); recriando sem o link.", flush=True)
+    manifest = {
+        "version": version,
+        "name": zip_name,
+        "url": previous.get("url", ""),  # preencha o link direto se o arquivo mudou de lugar
+        "page": previous.get("page", ""),
+        "sha256": digest,
+        "size_bytes": size_bytes,
+        "stations": len(station_dirs),
+        "tracks": tracks_count,
+        "vinhetas": vinhetas_count,
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if not manifest["url"]:
+        print("[AVISO] pack-manifest.json gerado SEM url: preencha o link do Drive antes de distribuir.", flush=True)
+    print(f"[OK] Manifesto: {manifest_path}")
     print(f"[OK] Pack ZIP criado: {zip_path}")
     print(f"[OK] Entradas: {len(infos)} | Tamanho: {size_bytes / (1024 ** 3):.2f} GB ({size_bytes} bytes)")
     print(f"[OK] SHA256: {digest}")
