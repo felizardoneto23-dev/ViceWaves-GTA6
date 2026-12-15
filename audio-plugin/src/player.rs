@@ -909,6 +909,15 @@ fn muffle_to_lpf_alpha(muf: f32, sample_rate: u32) -> f32 {
     (1.0 - (-core::f32::consts::TAU * fc / sr).exp()).clamp(0.02, 1.0)
 }
 
+impl<S: Source<Item = f32>> SpatialSource<S> {
+    #[inline]
+    fn next_inner_sample(&mut self) -> Option<f32> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.inner.next()))
+            .ok()
+            .flatten()
+    }
+}
+
 impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
     type Item = f32;
 
@@ -918,7 +927,7 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         }
 
         if self.in_channels >= 3 {
-            let s = self.inner.next()?;
+            let s = self.next_inner_sample()?;
             if self.ch_cursor == 0 {
                 if (self.frames_played & 63) == 0 {
                     self.ctrl.bump_heartbeat();
@@ -971,11 +980,11 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         }
 
         let (raw_l, raw_r) = if self.in_channels == 1 {
-            let m = self.inner.next()?;
+            let m = self.next_inner_sample()?;
             (m, m)
         } else {
-            let l = self.inner.next()?;
-            let r = self.inner.next().unwrap_or(l);
+            let l = self.next_inner_sample()?;
+            let r = self.next_inner_sample().unwrap_or(l);
             (l, r)
         };
 
@@ -1239,6 +1248,10 @@ pub enum PlayerCmd {
     TogglePause,
     Next,
     Prev,
+    #[serde(skip)]
+    StepDelta {
+        delta: isize,
+    },
     Seek {
         delta: f64,
     },
@@ -1378,8 +1391,8 @@ impl AudioEngine {
         }
     }
 
-    pub fn send(&self, cmd: PlayerCmd) {
-        let _ = self.cmd_tx.send(cmd);
+    pub fn send(&self, cmd: PlayerCmd) -> bool {
+        self.cmd_tx.send(cmd).is_ok()
     }
 
     /// Drains queued state JSON payloads and returns only the newest one so the UI stays fresh.
@@ -1470,6 +1483,8 @@ struct EngineState {
     podcast_pending_episode: Option<(usize, f64)>,
     vinheta_is_podcast_intro: bool,
     vinheta_handover_started: bool,
+    state_save_dirty: bool,
+    last_state_save_at: Instant,
 }
 
 impl EngineState {
@@ -1569,6 +1584,8 @@ impl EngineState {
             podcast_pending_episode: None,
             vinheta_is_podcast_intro: false,
             vinheta_handover_started: false,
+            state_save_dirty: false,
+            last_state_save_at: Instant::now(),
         };
         engine.rebuild_radio_clocks();
         engine
@@ -1793,15 +1810,37 @@ impl EngineState {
         }
     }
 
+    fn open_decoder_safe(path: &std::path::Path) -> Result<Decoder<BufReader<File>>, String> {
+        let file = File::open(path).map_err(|e| format!("Não abriu {}: {e}", path.display()))?;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Decoder::new(BufReader::new(file))
+        })) {
+            Ok(Ok(dec)) => Ok(dec),
+            Ok(Err(e)) => Err(format!("Formato inválido em {}: {e}", path.display())),
+            Err(_) => Err(format!("Decodificador falhou em {}", path.display())),
+        }
+    }
+
+    fn try_seek_safe(decoder: &mut Decoder<BufReader<File>>, secs: f64) -> bool {
+        matches!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                decoder.try_seek(Duration::from_secs_f64(secs))
+            })),
+            Ok(Ok(()))
+        )
+    }
+
     fn reset_audio_device(&mut self) {
         self.sink = None;
         self.vinheta_sink = None;
         self.stream_handle = None;
-        self.stream = None;
+        if let Some(stream) = self.stream.take() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(stream)));
+        }
     }
 
     /// Detects if Windows/WASAPI stalled or invalidated the CPAL output stream while playback
-    /// should be active (no sample callback progress for >= 2s) and transparently rebuilds
+    /// should be active (no sample callback progress for >= 4s) and transparently rebuilds
     /// the output stream + resumes from the exact playback position.
     fn recover_stalled_audio_if_needed(&mut self) -> bool {
         let hb = self
@@ -1813,14 +1852,13 @@ impl EngineState {
             self.last_heartbeat_at = Instant::now();
             return false;
         }
-        if self.last_heartbeat_at.elapsed() < Duration::from_secs(2) {
+        if self.sink.is_none() || self.sink.as_ref().map(|s| s.is_paused()).unwrap_or(true) {
+            return false;
+        }
+        if self.last_heartbeat_at.elapsed() < Duration::from_secs(4) {
             return false;
         }
         self.last_heartbeat_at = Instant::now();
-
-        if self.sink.is_none() && self.vinheta_sink.is_some() {
-            return false;
-        }
 
         let Some(sidx) = self.active_station_idx else {
             return false;
@@ -1920,10 +1958,7 @@ impl EngineState {
         self.songs_since_vinheta = 0;
         self.vinheta_triggered_for_track = true;
 
-        let Ok(file) = File::open(&clip.track.path) else {
-            return false;
-        };
-        let Ok(decoder) = Decoder::new(BufReader::new(file)) else {
+        let Ok(decoder) = Self::open_decoder_safe(&clip.track.path) else {
             return false;
         };
 
@@ -2148,7 +2183,7 @@ impl EngineState {
         self.spatial.load_pos()
     }
 
-    fn save_current_progress(&mut self) {
+    fn update_persisted_state_in_mem(&mut self) {
         if let Some(sidx) = self.active_station_idx {
             if let Some(st) = self.stations.get(sidx) {
                 if !self.is_vinheta && !st.tracks.is_empty() {
@@ -2165,7 +2200,24 @@ impl EngineState {
             }
         }
         self.persisted.volume = Some(self.volume);
-        save_persisted_state(&self.stations_dir, &self.persisted);
+    }
+
+    fn mark_state_dirty(&mut self) {
+        self.update_persisted_state_in_mem();
+        self.state_save_dirty = true;
+    }
+
+    fn flush_persisted_state(&mut self, force: bool) {
+        if force || (self.state_save_dirty && self.last_state_save_at.elapsed() >= Duration::from_secs(2)) {
+            self.update_persisted_state_in_mem();
+            save_persisted_state(&self.stations_dir, &self.persisted);
+            self.state_save_dirty = false;
+            self.last_state_save_at = Instant::now();
+        }
+    }
+
+    fn save_current_progress(&mut self) {
+        self.flush_persisted_state(true);
     }
 
     fn stop_playback(&mut self, clear_station: bool) {
@@ -2214,17 +2266,10 @@ impl EngineState {
         if !self.ensure_audio_device() {
             return false;
         }
-        let file = match File::open(&track.path) {
-            Ok(f) => f,
-            Err(e) => {
-                self.last_error = Some(format!("Não abriu {}: {e}", track.title));
-                return false;
-            }
-        };
-        let mut decoder = match Decoder::new(BufReader::new(file)) {
+        let mut decoder = match Self::open_decoder_safe(&track.path) {
             Ok(d) => d,
             Err(e) => {
-                self.last_error = Some(format!("Formato inválido em {}: {e}", track.title));
+                self.last_error = Some(e);
                 return false;
             }
         };
@@ -2238,19 +2283,20 @@ impl EngineState {
                 .unwrap_or(0.0)
         };
 
-        let target_seek = if seek_secs > 0.5 && !is_vinheta {
-            if known_dur > 8.0 {
-                seek_secs.min((known_dur - 4.2).max(0.0))
-            } else {
-                seek_secs
-            }
+        let target_seek = if seek_secs > 1.0 && !is_vinheta && known_dur > 15.0 {
+            seek_secs.min((known_dur - 6.0).max(0.0))
         } else {
             0.0
         };
 
         let mut actual_offset = 0.0;
-        if target_seek > 0.5 && decoder.try_seek(Duration::from_secs_f64(target_seek)).is_ok() {
-            actual_offset = target_seek;
+        if target_seek > 1.0 {
+            if Self::try_seek_safe(&mut decoder, target_seek) {
+                actual_offset = target_seek;
+            } else if let Ok(fresh) = Self::open_decoder_safe(&track.path) {
+                // Fallback to clean start at 0:00 if rodio/symphonia rejected or panicked during seek
+                decoder = fresh;
+            }
         }
 
         let new_sink = match self.stream_handle.as_ref().and_then(|h| Sink::try_new(h).ok()) {
@@ -2421,13 +2467,13 @@ impl EngineState {
                     self.current_duration = self.vinheta_duration;
                     self.last_error = None;
                     native_meta::set_metadata_state(true, 0);
-                    self.save_current_progress();
+                    self.mark_state_dirty();
                     return;
                 }
             }
         }
         let _ = self.play_track_info(&track, seek_secs, false, with_click, is_radio);
-        self.save_current_progress();
+        self.mark_state_dirty();
     }
 
     fn toggle_pause(&mut self) {
@@ -2463,6 +2509,14 @@ impl EngineState {
     }
 
     fn step_track(&mut self, forward: bool, allow_vinheta: bool) {
+        self.step_track_by(if forward { 1 } else { -1 }, allow_vinheta);
+    }
+
+    fn step_track_by(&mut self, delta: isize, allow_vinheta: bool) {
+        if delta == 0 {
+            return;
+        }
+        let forward = delta > 0;
         if forward {
             if let Some((target_sidx, target_tidx)) = self.forced_next_track.take() {
                 if let (Some(cur_sidx), Some(target_st)) =
@@ -2489,7 +2543,7 @@ impl EngineState {
                             self.record_recent_track(target_sidx, &track);
                         }
                         let _ = self.play_track_info(&track, 0.0, false, false, is_radio);
-                        self.save_current_progress();
+                        self.mark_state_dirty();
                         return;
                     }
                 }
@@ -2517,6 +2571,7 @@ impl EngineState {
         }
 
         if allow_vinheta
+            && delta.abs() == 1
             && !self.vinheta_triggered_for_track
             && mode == StationMode::Radio
             && vinheta_count > 0
@@ -2531,7 +2586,7 @@ impl EngineState {
         }
 
         if allow_vinheta
-            && forward
+            && delta == 1
             && !self.vinheta_triggered_for_track
             && mode == StationMode::Podcast
             && vinheta_count > 0
@@ -2558,7 +2613,7 @@ impl EngineState {
         }
 
         if !self.vinheta_triggered_for_track && !self.is_vinheta {
-            self.songs_since_vinheta += 1;
+            self.songs_since_vinheta = self.songs_since_vinheta.saturating_add(delta.unsigned_abs());
         }
 
         let next_idx = if mode == StationMode::Radio {
@@ -2566,26 +2621,23 @@ impl EngineState {
             let mut chosen = None;
             if let Some(Some(mut clock)) = self.radio_clocks.get_mut(sidx).map(|c| c.take()) {
                 let len = clock.order.len().max(1);
-                if forward {
-                    clock.cursor += 1;
-                    if clock.cursor >= len {
-                        clock.cursor = 0;
-                        if shuffle && len > 2 {
-                            let tracks = &self.stations[sidx].tracks;
-                            let (avoid_artists, avoid_tracks) =
-                                extract_tail_history(tracks, &clock.order);
-                            clock.order = build_smart_radio_order(
-                                tracks,
-                                &mut self.rng_state,
-                                &avoid_artists,
-                                &avoid_tracks,
-                            );
-                        }
+                let len_i = len as isize;
+                let raw_next = (clock.cursor as isize) + delta;
+                if delta > 0 && raw_next >= len_i {
+                    clock.cursor = raw_next.rem_euclid(len_i) as usize;
+                    if shuffle && len > 2 {
+                        let tracks = &self.stations[sidx].tracks;
+                        let (avoid_artists, avoid_tracks) =
+                            extract_tail_history(tracks, &clock.order);
+                        clock.order = build_smart_radio_order(
+                            tracks,
+                            &mut self.rng_state,
+                            &avoid_artists,
+                            &avoid_tracks,
+                        );
                     }
-                } else if clock.cursor == 0 {
-                    clock.cursor = len - 1;
                 } else {
-                    clock.cursor -= 1;
+                    clock.cursor = raw_next.rem_euclid(len_i) as usize;
                 }
                 clock.track_started_at = Instant::now();
                 clock.paused_elapsed = None;
@@ -2593,13 +2645,11 @@ impl EngineState {
                 chosen = Some(idx);
                 self.radio_clocks[sidx] = Some(clock);
             }
-            chosen.unwrap_or_else(|| (self.track_index + 1) % track_count)
-        } else if forward {
-            (self.track_index + 1) % track_count
-        } else if self.track_index == 0 {
-            track_count - 1
+            chosen.unwrap_or_else(|| {
+                ((self.track_index as isize) + delta).rem_euclid(track_count as isize) as usize
+            })
         } else {
-            self.track_index - 1
+            ((self.track_index as isize) + delta).rem_euclid(track_count as isize) as usize
         };
 
         self.track_index = next_idx;
@@ -2610,7 +2660,7 @@ impl EngineState {
             self.record_recent_track(sidx, &track);
         }
         let _ = self.play_track_info(&track, 0.0, false, false, is_radio);
-        self.save_current_progress();
+        self.mark_state_dirty();
     }
 
     fn seek_delta(&mut self, delta: f64) {
@@ -2641,7 +2691,7 @@ impl EngineState {
         if let Some(track) = self.stations[sidx].tracks.get(self.track_index).cloned() {
             let _ = self.play_track_info(&track, target, false, false, mode == StationMode::Radio);
         }
-        self.save_current_progress();
+        self.mark_state_dirty();
     }
 
     fn play_specific_track(&mut self, station_id: &str, track_query: &str, start_secs: f64) {
@@ -2687,7 +2737,7 @@ impl EngineState {
             self.record_recent_track(play_idx, &track);
         }
         let _ = self.play_track_info(&track, start_secs.max(0.0), false, false, is_radio);
-        self.save_current_progress();
+        self.mark_state_dirty();
     }
 
     fn set_duck(
@@ -3125,6 +3175,17 @@ impl EngineState {
     }
 
     fn apply_cmd(&mut self, cmd: PlayerCmd) -> bool {
+        let reset_hb = matches!(
+            cmd,
+            PlayerCmd::Select { .. }
+                | PlayerCmd::PlayTrack { .. }
+                | PlayerCmd::Next
+                | PlayerCmd::Prev
+                | PlayerCmd::StepDelta { .. }
+                | PlayerCmd::Seek { .. }
+                | PlayerCmd::TogglePause
+                | PlayerCmd::Stop
+        );
         match cmd {
             PlayerCmd::Shutdown => return false,
             PlayerCmd::Sync => {}
@@ -3181,11 +3242,17 @@ impl EngineState {
                 self.clear_vinheta();
                 self.step_track(false, false);
             }
+            PlayerCmd::StepDelta { delta } => {
+                self.forced_next_track = None;
+                self.podcast_pending_episode = None;
+                self.clear_vinheta();
+                self.step_track_by(delta, false);
+            }
             PlayerCmd::Seek { delta } => self.seek_delta(delta),
             PlayerCmd::Volume { value } => {
                 self.volume = value.clamp(0.0, 1.0);
                 self.apply_volume();
-                self.save_current_progress();
+                self.mark_state_dirty();
             }
             PlayerCmd::SetDuck {
                 factor,
@@ -3311,8 +3378,204 @@ impl EngineState {
                 }
             }
         }
+        if reset_hb {
+            self.last_heartbeat = self
+                .spatial
+                .load_heartbeat()
+                .wrapping_add(self.vinheta_spatial.load_heartbeat());
+            self.last_heartbeat_at = Instant::now();
+        }
         true
     }
+}
+
+fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
+    if batch.len() <= 1 {
+        return batch;
+    }
+
+    let last_duck_idx = batch.iter().rposition(|c| matches!(c, PlayerCmd::SetDuck { .. }));
+    let last_ctx_idx = batch.iter().rposition(|c| matches!(c, PlayerCmd::SetContext { .. }));
+    let last_ui_idx = batch.iter().rposition(|c| matches!(c, PlayerCmd::SetUiState { .. }));
+
+    let mut merged_wheel_slots: Option<Vec<String>> = None;
+    let mut merged_modal_open: Option<bool> = None;
+    let mut merged_modal_target: Option<String> = None;
+    let mut merged_modal_idx: Option<usize> = None;
+    for cmd in &batch {
+        if let PlayerCmd::SetUiState {
+            wheel_slots,
+            modal_open,
+            modal_target,
+            modal_idx,
+        } = cmd
+        {
+            if wheel_slots.is_some() {
+                merged_wheel_slots = wheel_slots.clone();
+            }
+            if modal_open.is_some() {
+                merged_modal_open = *modal_open;
+            }
+            if modal_target.is_some() {
+                merged_modal_target = modal_target.clone();
+            }
+            if modal_idx.is_some() {
+                merged_modal_idx = *modal_idx;
+            }
+        }
+    }
+
+    let last_tune_idx = batch.iter().rposition(|c| {
+        matches!(
+            c,
+            PlayerCmd::Select {
+                after_current: false,
+                ..
+            } | PlayerCmd::PlayTrack { .. }
+                | PlayerCmd::Stop
+        )
+    });
+    let last_toggle_station: Option<String> = last_tune_idx.and_then(|lt| match &batch[lt] {
+        PlayerCmd::Select {
+            station,
+            toggle: true,
+            after_current: false,
+        } => Some(station.clone()),
+        _ => None,
+    });
+
+    let mut filtered: Vec<PlayerCmd> = Vec::with_capacity(batch.len());
+    for (idx, cmd) in batch.into_iter().enumerate() {
+        if let Some(last_d) = last_duck_idx {
+            if idx < last_d && matches!(cmd, PlayerCmd::SetDuck { .. }) {
+                continue;
+            }
+        }
+        if let Some(last_c) = last_ctx_idx {
+            if idx < last_c && matches!(cmd, PlayerCmd::SetContext { .. }) {
+                continue;
+            }
+        }
+        if let Some(last_u) = last_ui_idx {
+            if matches!(cmd, PlayerCmd::SetUiState { .. }) {
+                if idx == last_u {
+                    filtered.push(PlayerCmd::SetUiState {
+                        wheel_slots: merged_wheel_slots.take(),
+                        modal_open: merged_modal_open.take(),
+                        modal_target: merged_modal_target.take(),
+                        modal_idx: merged_modal_idx.take(),
+                    });
+                }
+                continue;
+            }
+        }
+        if let Some(lt) = last_tune_idx {
+            if idx < lt {
+                match &cmd {
+                    PlayerCmd::Next
+                    | PlayerCmd::Prev
+                    | PlayerCmd::StepDelta { .. }
+                    | PlayerCmd::PlayTrack { .. }
+                    | PlayerCmd::Select {
+                        toggle: false,
+                        after_current: false,
+                        ..
+                    } => continue,
+                    PlayerCmd::Select {
+                        station,
+                        toggle: true,
+                        after_current: false,
+                    } => {
+                        if last_toggle_station.as_deref() != Some(station.as_str()) {
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        filtered.push(cmd);
+    }
+
+    // Re-filter any `Select(station, toggle: true)` before `last_tune_idx` if a differing tune existed between idx and lt
+    if let Some(ref target_s) = last_toggle_station {
+        if let Some(lt_new) = filtered.iter().rposition(|c| {
+            matches!(
+                c,
+                PlayerCmd::Select {
+                    after_current: false,
+                    ..
+                } | PlayerCmd::PlayTrack { .. }
+                    | PlayerCmd::Stop
+            )
+        }) {
+            let mut keep = vec![true; filtered.len()];
+            let mut chain_ok = true;
+            for i in (0..lt_new).rev() {
+                match &filtered[i] {
+                    PlayerCmd::Select {
+                        station,
+                        toggle: true,
+                        after_current: false,
+                    } => {
+                        if !chain_ok || station != target_s {
+                            keep[i] = false;
+                            chain_ok = false;
+                        }
+                    }
+                    PlayerCmd::Select {
+                        after_current: false,
+                        ..
+                    }
+                    | PlayerCmd::PlayTrack { .. }
+                    | PlayerCmd::Stop => {
+                        chain_ok = false;
+                    }
+                    _ => {}
+                }
+            }
+            let mut idx_k = 0usize;
+            filtered.retain(|_| {
+                let k = keep[idx_k];
+                idx_k += 1;
+                k
+            });
+        }
+    }
+
+    // Collapse adjacent track step commands (`Next`, `Prev`, `StepDelta`)
+    let mut out: Vec<PlayerCmd> = Vec::with_capacity(filtered.len());
+    let mut pending_step: Option<isize> = None;
+    let flush_step = |step_opt: &mut Option<isize>, dest: &mut Vec<PlayerCmd>| {
+        if let Some(d) = step_opt.take() {
+            if d == 1 {
+                dest.push(PlayerCmd::Next);
+            } else if d == -1 {
+                dest.push(PlayerCmd::Prev);
+            } else if d != 0 {
+                dest.push(PlayerCmd::StepDelta { delta: d });
+            }
+        }
+    };
+    for cmd in filtered {
+        match cmd {
+            PlayerCmd::Next => {
+                pending_step = Some(pending_step.unwrap_or(0) + 1);
+            }
+            PlayerCmd::Prev => {
+                pending_step = Some(pending_step.unwrap_or(0) - 1);
+            }
+            PlayerCmd::StepDelta { delta } => {
+                pending_step = Some(pending_step.unwrap_or(0) + delta);
+            }
+            other => {
+                flush_step(&mut pending_step, &mut out);
+                out.push(other);
+            }
+        }
+    }
+    flush_step(&mut pending_step, &mut out);
+    out
 }
 
 fn audio_thread_main(
@@ -3357,94 +3620,100 @@ fn audio_thread_main(
             }
         }
         if !batch.is_empty() {
-            let last_tune_idx = batch.iter().rposition(|c| {
-                matches!(
-                    c,
-                    PlayerCmd::Select {
-                        toggle: false,
-                        after_current: false,
-                        ..
-                    } | PlayerCmd::PlayTrack { .. }
-                        | PlayerCmd::Stop
-                )
-            });
-            let last_duck_idx = batch.iter().rposition(|c| matches!(c, PlayerCmd::SetDuck { .. }));
-            let last_ctx_idx = batch.iter().rposition(|c| matches!(c, PlayerCmd::SetContext { .. }));
-            for (idx, cmd) in batch.into_iter().enumerate() {
-                if let Some(last_t) = last_tune_idx {
-                    if idx < last_t
-                        && matches!(
-                            cmd,
-                            PlayerCmd::Select {
-                                toggle: false,
-                                after_current: false,
-                                ..
-                            } | PlayerCmd::PlayTrack { .. }
-                        )
-                    {
-                        continue;
+            for cmd in coalesce_cmd_batch(batch) {
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    engine.apply_cmd(cmd)
+                }));
+                match res {
+                    Ok(true) => dirty = true,
+                    Ok(false) => {
+                        engine.stop_playback(false);
+                        return;
+                    }
+                    Err(_) => {
+                        engine.last_error = Some("Erro interno recuperado no motor de áudio".into());
+                        dirty = true;
                     }
                 }
-                if let Some(last_d) = last_duck_idx {
-                    if idx < last_d && matches!(cmd, PlayerCmd::SetDuck { .. }) {
-                        continue;
-                    }
-                }
-                if let Some(last_c) = last_ctx_idx {
-                    if idx < last_c && matches!(cmd, PlayerCmd::SetContext { .. }) {
-                        continue;
-                    }
-                }
-                if !engine.apply_cmd(cmd) {
-                    engine.stop_playback(false);
-                    return;
-                }
-                dirty = true;
             }
         }
 
         // Poll `scripts/.data/vicewaves.json` on ABI 1.1 hosts (disabled on ABI 1.3+ where host events deliver directly)
         if let Some(poller) = &mut storage_poller {
             if let Some(cmd) = poller.poll() {
-                if !engine.apply_cmd(cmd) {
-                    engine.stop_playback(false);
-                    break;
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    engine.apply_cmd(cmd)
+                }));
+                match res {
+                    Ok(true) => dirty = true,
+                    Ok(false) => {
+                        engine.stop_playback(false);
+                        break;
+                    }
+                    Err(_) => {
+                        engine.last_error = Some("Erro interno recuperado no motor de áudio".into());
+                        dirty = true;
+                    }
                 }
-                dirty = true;
             }
         }
 
         // Auto-advance when current track/vinheta completes, or handle dynamic DJ crossfades / stall recovery
         let mut recovered = false;
         if let Some(sidx) = engine.active_station_idx {
-            let has_tracks = !engine.stations[sidx].tracks.is_empty();
+            let has_tracks = engine
+                .stations
+                .get(sidx)
+                .map(|s| !s.tracks.is_empty())
+                .unwrap_or(false);
             if has_tracks && !engine.user_paused && !engine.auto_paused {
-                if engine.update_dynamic_vinheta() {
-                    dirty = true;
-                }
-                let sink_finished = engine.sink.as_ref().map(|s| s.empty()).unwrap_or(false);
-                if sink_finished && !engine.waiting_next_track_for_vinheta {
-                    if engine.vinheta_sink.is_some() {
-                        let v_rem = (engine.vinheta_duration - engine.vinheta_spatial.load_pos()).max(0.0);
-                        let intro_lead = if engine.vinheta_is_podcast_intro {
-                            compute_podcast_intro_lead(engine.vinheta_duration)
-                        } else {
-                            compute_vinheta_timings(engine.current_duration, engine.vinheta_duration).1
-                        };
-                        if v_rem <= intro_lead {
-                            engine.step_track(true, false);
-                        } else {
-                            engine.sink = None;
-                            engine.is_vinheta = true;
-                            engine.waiting_next_track_for_vinheta = true;
-                        }
-                    } else {
-                        engine.step_track(true, true);
+                let tick_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut d = false;
+                    let mut r = false;
+                    if engine.update_dynamic_vinheta() {
+                        d = true;
                     }
-                    dirty = true;
-                } else if engine.recover_stalled_audio_if_needed() {
-                    recovered = true;
-                    dirty = true;
+                    let sink_finished = engine.sink.as_ref().map(|s| s.empty()).unwrap_or(false);
+                    if sink_finished && !engine.waiting_next_track_for_vinheta {
+                        if engine.vinheta_sink.is_some() {
+                            let v_rem =
+                                (engine.vinheta_duration - engine.vinheta_spatial.load_pos()).max(0.0);
+                            let intro_lead = if engine.vinheta_is_podcast_intro {
+                                compute_podcast_intro_lead(engine.vinheta_duration)
+                            } else {
+                                compute_vinheta_timings(engine.current_duration, engine.vinheta_duration)
+                                    .1
+                            };
+                            if v_rem <= intro_lead {
+                                engine.step_track(true, false);
+                            } else {
+                                engine.sink = None;
+                                engine.is_vinheta = true;
+                                engine.waiting_next_track_for_vinheta = true;
+                            }
+                        } else {
+                            engine.step_track(true, true);
+                        }
+                        d = true;
+                    } else if engine.recover_stalled_audio_if_needed() {
+                        r = true;
+                        d = true;
+                    }
+                    (d, r)
+                }));
+                match tick_res {
+                    Ok((d, r)) => {
+                        if d {
+                            dirty = true;
+                        }
+                        if r {
+                            recovered = true;
+                        }
+                    }
+                    Err(_) => {
+                        engine.last_error = Some("Erro recuperado na reprodução".into());
+                        dirty = true;
+                    }
                 }
             }
         }
@@ -3460,6 +3729,9 @@ fn audio_thread_main(
             dirty = true;
         }
 
+        // Flush debounced progress changes (every >= 2s when dirty)
+        engine.flush_persisted_state(false);
+
         // Periodic progress push while playing (every 400ms) + autosave every 10s
         let is_active = engine.active_station_idx.is_some()
             && !engine.user_paused
@@ -3472,10 +3744,12 @@ fn audio_thread_main(
             engine.last_heartbeat_at = Instant::now();
         }
         if dirty || (is_active && last_tick_emit.elapsed() >= Duration::from_millis(400)) {
-            engine.sync_ui_surfaces();
-            let snap = engine.snapshot();
-            publish_state(&snap);
-            let _ = state_tx.send(serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine.sync_ui_surfaces();
+                let snap = engine.snapshot();
+                publish_state(&snap);
+                let _ = state_tx.send(serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
+            }));
             last_tick_emit = Instant::now();
         }
         if is_active && last_autosave.elapsed() >= Duration::from_secs(10) {
@@ -3891,5 +4165,124 @@ mod tests {
         assert_eq!(compute_podcast_intro_lead(0.8), 0.35);
         assert!((compute_podcast_intro_lead(4.0) - 0.88).abs() < 1e-6);
         assert_eq!(compute_podcast_intro_lead(10.0), 1.4);
+    }
+
+    struct PanickingSource {
+        count: usize,
+    }
+
+    impl Iterator for PanickingSource {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            self.count += 1;
+            if self.count > 4 {
+                panic!("simulated symphonia frame panic");
+            }
+            Some(0.25)
+        }
+    }
+
+    impl Source for PanickingSource {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> u16 {
+            2
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn spatial_source_catches_inner_decoder_panic_gracefully() {
+        let ctrl = Arc::new(SpatialControl::new());
+        let mut src = SpatialSource::new(PanickingSource { count: 0 }, ctrl, 0.0, 100.0, false);
+        let mut collected = Vec::new();
+        while let Some(s) = src.next() {
+            collected.push(s);
+            if collected.len() > 20 {
+                break;
+            }
+        }
+        assert!(!collected.is_empty());
+        assert!(collected.len() <= 4);
+    }
+
+    #[test]
+    fn coalesce_cmd_batch_merges_ui_state_and_collapses_rapid_tuning() {
+        let batch = vec![
+            PlayerCmd::Select {
+                station: "01_CDR_2000".into(),
+                toggle: true,
+                after_current: false,
+            },
+            PlayerCmd::SetUiState {
+                wheel_slots: Some(vec!["01_CDR_2000".into()]),
+                modal_open: Some(true),
+                modal_target: None,
+                modal_idx: Some(2),
+            },
+            PlayerCmd::Select {
+                station: "03_SubZero_140".into(),
+                toggle: true,
+                after_current: false,
+            },
+            PlayerCmd::SetUiState {
+                wheel_slots: None,
+                modal_open: Some(false),
+                modal_target: Some("".into()),
+                modal_idx: None,
+            },
+            PlayerCmd::Next,
+            PlayerCmd::Next,
+            PlayerCmd::Prev,
+            PlayerCmd::Next,
+            PlayerCmd::Next,
+            PlayerCmd::SetDuck {
+                factor: 0.5,
+                auto_pause: false,
+                game_paused: false,
+                car_only: None,
+                pan: 0.0,
+                muffle: 0.0,
+                acoustic_mode: 0,
+                reverb: 0.0,
+            },
+            PlayerCmd::SetDuck {
+                factor: 1.0,
+                auto_pause: false,
+                game_paused: false,
+                car_only: None,
+                pan: 0.0,
+                muffle: 0.0,
+                acoustic_mode: 0,
+                reverb: 0.0,
+            },
+        ];
+
+        let out = coalesce_cmd_batch(batch);
+        assert_eq!(out.len(), 4);
+        assert!(matches!(
+            &out[0],
+            PlayerCmd::Select { station, toggle: true, .. } if station == "03_SubZero_140"
+        ));
+        assert!(matches!(
+            &out[1],
+            PlayerCmd::SetUiState {
+                wheel_slots: Some(ws),
+                modal_open: Some(false),
+                modal_target: Some(mt),
+                modal_idx: Some(2),
+            } if ws == &vec!["01_CDR_2000".to_string()] && mt.is_empty()
+        ));
+        assert!(matches!(&out[2], PlayerCmd::StepDelta { delta: 3 }));
+        assert!(matches!(
+            &out[3],
+            PlayerCmd::SetDuck { factor, .. } if (*factor - 1.0).abs() < 1e-5
+        ));
     }
 }

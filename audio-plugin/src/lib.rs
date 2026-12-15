@@ -20,7 +20,7 @@ use vise_abi::{
 };
 
 const PLUGIN_NAME: &[u8] = b"ViceWaves Audio";
-const PLUGIN_VERSION: &[u8] = b"0.1.0";
+const PLUGIN_VERSION: &[u8] = b"0.4.1";
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
@@ -29,9 +29,11 @@ const EVENT_STATE: &str = "vicewaves:state";
 struct PluginState {
     host: *const ViseHostApiV11,
     has_events: bool,
+    poll_storage: bool,
     tick_handle: ViseHandle,
     event_handle: ViseHandle,
     scripts_dir: PathBuf,
+    stations_dir: PathBuf,
     engine: AudioEngine,
 }
 
@@ -46,9 +48,26 @@ extern "C" fn on_cmd_event(_user: *mut c_void, _name: ViseStrView, payload_json:
     }
     match serde_json::from_str::<PlayerCmd>(raw) {
         Ok(cmd) => {
-            if let Ok(guard) = STATE.lock() {
-                if let Some(st) = guard.as_ref() {
-                    st.engine.send(cmd);
+            if let Ok(mut guard) = STATE.lock() {
+                if let Some(st) = guard.as_mut() {
+                    if !st.engine.send(cmd) {
+                        unsafe {
+                            if !st.host.is_null() {
+                                (*st.host).log_msg(
+                                    VISE_LOG_WARN,
+                                    "ViceWaves: motor de audio reiniciado automaticamente apos falha.",
+                                );
+                            }
+                        }
+                        st.engine = AudioEngine::start(
+                            st.scripts_dir.clone(),
+                            st.stations_dir.clone(),
+                            st.poll_storage,
+                        );
+                        if let Ok(retry_cmd) = serde_json::from_str::<PlayerCmd>(raw) {
+                            let _ = st.engine.send(retry_cmd);
+                        }
+                    }
                 }
             }
         }
@@ -135,7 +154,8 @@ pub extern "C" fn vise_plugin_init(
     }
 
     let has_events = host_ref.has_event_bus();
-    let engine = AudioEngine::start(scripts_dir.clone(), stations_dir.clone(), !has_events);
+    let poll_storage = !has_events;
+    let engine = AudioEngine::start(scripts_dir.clone(), stations_dir.clone(), poll_storage);
     let mut tick_handle = ViseHandle::default();
     let mut event_handle = ViseHandle::default();
 
@@ -163,9 +183,11 @@ pub extern "C" fn vise_plugin_init(
         *guard = Some(PluginState {
             host,
             has_events,
+            poll_storage,
             tick_handle,
             event_handle,
             scripts_dir,
+            stations_dir: stations_dir.clone(),
             engine,
         });
     }
@@ -188,7 +210,7 @@ pub extern "C" fn vise_plugin_init(
     host_ref.log_msg(
         VISE_LOG_INFO,
         &format!(
-            "ViceWaves Audio v0.1.0 inicializado (ABI {}.{}, events={}) | pastas: {}",
+            "ViceWaves Audio v0.4.1 inicializado (ABI {}.{}, events={}) | pastas: {}",
             host_ref.abi_major,
             host_ref.abi_minor,
             has_events,
