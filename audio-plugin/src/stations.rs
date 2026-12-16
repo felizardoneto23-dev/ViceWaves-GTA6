@@ -121,6 +121,8 @@ pub struct PersistedState {
     pub progress: HashMap<String, SavedStationProgress>,
     #[serde(default)]
     pub recent_tracks: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub recent_vinhetas: HashMap<String, Vec<String>>,
 }
 
 /// Resolves `<runner>/scripts/vicewaves_stations` reliably even under shadow-copy plugin loading.

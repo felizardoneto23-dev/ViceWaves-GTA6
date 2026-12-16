@@ -622,16 +622,29 @@ fn compute_visible_tile_window(
     filtered.into_iter().skip(start).take(max_slots).collect()
 }
 
+const VINHETA_CLIP_MIN_COOLDOWN_SECS: f64 = 420.0;
+
 fn vinheta_context_cooldown_secs(ctx: VinhetaContext) -> f64 {
     match ctx {
         VinhetaContext::Wanted => 120.0,
         VinhetaContext::HighSpeed => 150.0,
-        VinhetaContext::Driving => 160.0,
+        VinhetaContext::Driving => 300.0,
         VinhetaContext::Club => 180.0,
-        VinhetaContext::Rain => 210.0,
-        VinhetaContext::Night | VinhetaContext::Morning | VinhetaContext::Afternoon => 220.0,
+        VinhetaContext::Rain => 300.0,
+        VinhetaContext::Night | VinhetaContext::Morning | VinhetaContext::Afternoon => 360.0,
         VinhetaContext::General | VinhetaContext::PodcastIntro | VinhetaContext::PodcastOutro => 0.0,
     }
+}
+
+fn is_vinheta_clip_on_cooldown(
+    path: &PathBuf,
+    clip_last_used: &HashMap<PathBuf, f64>,
+    now_secs: f64,
+) -> bool {
+    clip_last_used
+        .get(path)
+        .map(|&last| now_secs - last < VINHETA_CLIP_MIN_COOLDOWN_SECS)
+        .unwrap_or(false)
 }
 
 fn active_context_weight(ctx: VinhetaContext, g: &GameContext) -> Option<i32> {
@@ -654,8 +667,8 @@ fn active_context_weight(ctx: VinhetaContext, g: &GameContext) -> Option<i32> {
 fn push_recent_vinheta(recent: &mut Vec<PathBuf>, path: PathBuf) {
     recent.retain(|p| p != &path);
     recent.push(path);
-    if recent.len() > 6 {
-        let excess = recent.len() - 6;
+    if recent.len() > 128 {
+        let excess = recent.len() - 128;
         recent.drain(0..excess);
     }
 }
@@ -665,11 +678,11 @@ fn recent_vinheta_penalty(path: &PathBuf, recent_paths: &[PathBuf], total_clips:
         return 0;
     }
     if recent_paths.last() == Some(path) {
-        return -500;
+        return -1000;
     }
     if let Some(pos) = recent_paths.iter().position(|p| p == path) {
-        let recency = (recent_paths.len() - pos) as i32;
-        return -(45 - (recency * 5).min(25));
+        let dist_from_end = (recent_paths.len() - pos) as i32;
+        return -(700 - (dist_from_end * 8).min(120));
     }
     0
 }
@@ -678,6 +691,7 @@ fn score_radio_vinhetas(
     vinhetas: &[VinhetaClip],
     ctx: &GameContext,
     context_last_used: &HashMap<VinhetaContext, f64>,
+    clip_last_used: &HashMap<PathBuf, f64>,
     recent_paths: &[PathBuf],
     now_secs: f64,
     require_specific: bool,
@@ -685,6 +699,9 @@ fn score_radio_vinhetas(
 ) -> Vec<(usize, i32)> {
     let mut scored = Vec::new();
     for (idx, clip) in vinhetas.iter().enumerate() {
+        if is_vinheta_clip_on_cooldown(&clip.track.path, clip_last_used, now_secs) {
+            continue;
+        }
         let has_non_podcast_tag = clip.contexts.iter().any(|&c| {
             !matches!(
                 c,
@@ -761,10 +778,11 @@ fn pick_from_scored(scored: &[(usize, i32)], rng_state: &mut u64) -> Option<usiz
     }
 }
 
-fn select_radio_vinheta_idx(
+fn select_radio_vinheta_idx_with_cooldown(
     vinhetas: &[VinhetaClip],
     ctx: &GameContext,
     context_last_used: &HashMap<VinhetaContext, f64>,
+    clip_last_used: &HashMap<PathBuf, f64>,
     recent_paths: &[PathBuf],
     now_secs: f64,
     require_specific: bool,
@@ -777,6 +795,7 @@ fn select_radio_vinheta_idx(
         vinhetas,
         ctx,
         context_last_used,
+        clip_last_used,
         recent_paths,
         now_secs,
         require_specific,
@@ -792,6 +811,7 @@ fn select_radio_vinheta_idx(
         vinhetas,
         ctx,
         context_last_used,
+        clip_last_used,
         recent_paths,
         now_secs,
         false,
@@ -803,6 +823,7 @@ fn select_radio_vinheta_idx(
     let fallback: Vec<(usize, i32)> = vinhetas
         .iter()
         .enumerate()
+        .filter(|(_, c)| !is_vinheta_clip_on_cooldown(&c.track.path, clip_last_used, now_secs))
         .map(|(idx, c)| {
             (
                 idx,
@@ -811,6 +832,29 @@ fn select_radio_vinheta_idx(
         })
         .collect();
     pick_from_scored(&fallback, rng_state)
+}
+
+#[cfg(test)]
+fn select_radio_vinheta_idx(
+    vinhetas: &[VinhetaClip],
+    ctx: &GameContext,
+    context_last_used: &HashMap<VinhetaContext, f64>,
+    recent_paths: &[PathBuf],
+    now_secs: f64,
+    require_specific: bool,
+    rng_state: &mut u64,
+) -> Option<usize> {
+    let no_clip_cd = HashMap::new();
+    select_radio_vinheta_idx_with_cooldown(
+        vinhetas,
+        ctx,
+        context_last_used,
+        &no_clip_cd,
+        recent_paths,
+        now_secs,
+        require_specific,
+        rng_state,
+    )
 }
 
 fn select_podcast_vinheta_idx(
@@ -2049,6 +2093,7 @@ struct EngineState {
     engine_started_at: Instant,
     game_ctx: GameContext,
     context_last_used: HashMap<VinhetaContext, f64>,
+    clip_last_used: HashMap<PathBuf, f64>,
     recent_vinhetas: Vec<PathBuf>,
     active_vinheta_clip_idx: Option<usize>,
     last_any_vinheta_secs: f64,
@@ -2155,6 +2200,7 @@ impl EngineState {
             engine_started_at: Instant::now(),
             game_ctx: GameContext::default(),
             context_last_used: HashMap::new(),
+            clip_last_used: HashMap::new(),
             recent_vinhetas: Vec::new(),
             active_vinheta_clip_idx: None,
             last_any_vinheta_secs: -999.0,
@@ -2170,6 +2216,17 @@ impl EngineState {
             last_state_save_at: Instant::now(),
             voice_gain_cache: HashMap::new(),
         };
+        for st in &engine.stations {
+            if let Some(names) = engine.persisted.recent_vinhetas.get(&st.id) {
+                for fname in names {
+                    if let Some(clip) = st.vinhetas.iter().find(|v| {
+                        v.track.path.file_name().and_then(|s| s.to_str()) == Some(fname.as_str())
+                    }) {
+                        push_recent_vinheta(&mut engine.recent_vinhetas, clip.track.path.clone());
+                    }
+                }
+            }
+        }
         engine.rebuild_radio_clocks();
         engine
     }
@@ -2666,7 +2723,33 @@ impl EngineState {
                 self.context_last_used.insert(ctx, now);
             }
         }
+        self.clip_last_used.insert(clip.track.path.clone(), now);
         push_recent_vinheta(&mut self.recent_vinhetas, clip.track.path.clone());
+        if let Some(fname) = clip.track.path.file_name().and_then(|s| s.to_str()) {
+            let fname_owned = fname.to_string();
+            let list = self.persisted.recent_vinhetas.entry(st_id.clone()).or_default();
+            list.retain(|item| item != &fname_owned);
+            list.push(fname_owned);
+            if vinheta_count > 1 && list.len() >= vinheta_count {
+                let last_name = list.pop();
+                list.clear();
+                if let Some(last) = last_name {
+                    list.push(last);
+                }
+                if let Some(st) = self.stations.get(sidx) {
+                    self.recent_vinhetas.retain(|p| {
+                        p == &clip.track.path || !st.vinhetas.iter().any(|v| v.track.path == *p)
+                    });
+                }
+            } else {
+                let max_keep = vinheta_count.saturating_sub(1).clamp(1, 32);
+                if list.len() > max_keep {
+                    let excess = list.len() - max_keep;
+                    list.drain(0..excess);
+                }
+            }
+            self.mark_state_dirty();
+        }
 
         self.forced_next_track = None;
         if st_mode == StationMode::Radio {
@@ -2698,11 +2781,18 @@ impl EngineState {
         let mut tmp_rng = self.rng_state;
         let now = self.now_secs();
         let picked = self.stations.get(sidx).and_then(|st| {
-            select_radio_vinheta_idx(
+            let station_recent: Vec<PathBuf> = self
+                .recent_vinhetas
+                .iter()
+                .filter(|p| st.vinhetas.iter().any(|v| &v.track.path == *p))
+                .cloned()
+                .collect();
+            select_radio_vinheta_idx_with_cooldown(
                 &st.vinhetas,
                 &self.game_ctx,
                 &self.context_last_used,
-                &self.recent_vinhetas,
+                &self.clip_last_used,
+                &station_recent,
                 now,
                 require_specific,
                 &mut tmp_rng,
@@ -2710,6 +2800,10 @@ impl EngineState {
         });
         self.rng_state = tmp_rng;
         let Some(clip_idx) = picked else {
+            if !require_specific {
+                self.vinheta_triggered_for_track = true;
+                self.songs_since_vinheta = 0;
+            }
             return false;
         };
         self.start_vinheta_clip(sidx, clip_idx, duck_level)
@@ -2802,7 +2896,7 @@ impl EngineState {
 
             // 2. Cinematic Live Mid-Drive Contextual DJ Moment
             let now = self.now_secs();
-            let live_ready = now - self.last_any_vinheta_secs >= 150.0
+            let live_ready = now - self.last_any_vinheta_secs >= 240.0
                 && now - self.station_tuned_at_secs >= 25.0
                 && elapsed >= 22.0
                 && rem >= 22.0
@@ -5372,6 +5466,83 @@ mod tests {
         assert!(!allow_vinhetas_for_mode(true, 0)); // in_club flag active
         assert!(!allow_vinhetas_for_mode(false, 1)); // ClubPA DSP active
         assert!(!allow_vinhetas_for_mode(true, 1)); // both active
+    }
+
+    #[test]
+    fn vinheta_shuffle_bag_exhausts_all_unplayed_before_repeating() {
+        let clips = vec![
+            mk_vinheta("v0", vec![VinhetaContext::General], None),
+            mk_vinheta("v1", vec![VinhetaContext::General], None),
+            mk_vinheta("v2", vec![VinhetaContext::Night], None),
+            mk_vinheta("v3", vec![VinhetaContext::Driving], None),
+            mk_vinheta("v4", vec![VinhetaContext::Rain], None),
+        ];
+        let ctx = GameContext {
+            hour: 22,
+            rain: 0.5,
+            in_vehicle: true,
+            ..GameContext::default()
+        };
+        let mut rng = 42u64;
+        let cd = HashMap::new();
+        let clip_cd = HashMap::new();
+        let mut recent = Vec::new();
+        let mut seen = Vec::new();
+        for _ in 0..clips.len() {
+            let pick = select_radio_vinheta_idx_with_cooldown(
+                &clips,
+                &ctx,
+                &cd,
+                &clip_cd,
+                &recent,
+                1000.0,
+                false,
+                &mut rng,
+            )
+            .expect("should pick an unplayed clip");
+            assert!(!seen.contains(&pick), "clip {pick} repeated before exhausting shuffle bag");
+            seen.push(pick);
+            push_recent_vinheta(&mut recent, clips[pick].track.path.clone());
+        }
+        assert_eq!(seen.len(), clips.len());
+    }
+
+    #[test]
+    fn vinheta_clip_cooldown_blocks_early_replay() {
+        let clips = vec![
+            mk_vinheta("v0", vec![VinhetaContext::General], None),
+            mk_vinheta("v1", vec![VinhetaContext::General], None),
+        ];
+        let ctx = GameContext::default();
+        let cd = HashMap::new();
+        let mut clip_cd = HashMap::new();
+        let mut rng = 7u64;
+
+        clip_cd.insert(clips[0].track.path.clone(), 500.0);
+        // At t=600 (100s < 420s), only v1 can play
+        assert_eq!(
+            select_radio_vinheta_idx_with_cooldown(
+                &clips, &ctx, &cd, &clip_cd, &[], 600.0, false, &mut rng
+            ),
+            Some(1)
+        );
+
+        // When all clips are within 420s cooldown, return None (skip rather than repeat early)
+        clip_cd.insert(clips[1].track.path.clone(), 550.0);
+        assert_eq!(
+            select_radio_vinheta_idx_with_cooldown(
+                &clips, &ctx, &cd, &clip_cd, &[], 600.0, false, &mut rng
+            ),
+            None
+        );
+
+        // At t=925 (425s >= 420s for v0), v0 becomes eligible again
+        assert_eq!(
+            select_radio_vinheta_idx_with_cooldown(
+                &clips, &ctx, &cd, &clip_cd, &[], 925.0, false, &mut rng
+            ),
+            Some(0)
+        );
     }
 
     #[test]

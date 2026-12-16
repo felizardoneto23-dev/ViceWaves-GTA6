@@ -598,7 +598,7 @@ def _synthesize_persona_clip(
         "-ac",
         "2",
         "-af",
-        f"silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB,{persona.ffmpeg_af}",
+        f"silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB,aresample={SR},{persona.ffmpeg_af}",
         "-c:a",
         "pcm_f32le",
         str(proc_wav),
