@@ -1789,6 +1789,114 @@ local function vehicle_occupant_speaking(dt: number, ped: string?, veh: string?)
     return passenger_speech_cached, passenger_speech_source
 end
 
+-- Pessoas falando na rua (abordagem policial, briga, vendedor, morador reclamando...).
+-- GET_PED_NEARBY_PEDS escreve em out[0] um ponteiro para um array de script: contagem u32 em
+-- +0x08, referencias de 16 bytes a partir de +0x28 (VISE docs/re-deep/entity-lifecycle). O
+-- array some no proximo wait, entao tudo e lido no mesmo tick. Devolve a distancia da pessoa
+-- falando mais perto (ou nil).
+local NEARBY_SPEECH_SCAN_SECS = 0.25
+-- Alcance da leitura de eventos (o jogo lista pessoas ate ~50 m). Abaixar sozinho so vale perto;
+-- de longe, quem decide e o jogador, com o foco do jogo (L3 + R3).
+local NEARBY_SPEECH_MAX_DIST = 40.0
+local STREET_AUTO_FAR_FOOT = 12.0
+local STREET_AUTO_FAR_CAR = 8.0
+local nearby_speech_timer = 0.0
+local nearby_speech_dist: number? = nil
+local nearby_speech_scripted = false
+local nearby_speech_failed = false
+local function read_u64_addr(b: buffer, off: number): number
+    return buffer.readu32(b, off + 4) * 4294967296 + buffer.readu32(b, off)
+end
+-- Devolve (distancia, e_evento). Evento = fala de script (evento de rua, cena, missao):
+-- conta a ate 26 m. Fala ambiente (pedestre resmungando, esbarrao) so conta bem perto.
+local AMBIENT_SPEECH_MAX_DIST = 5.0
+local function nearby_ped_speech(dt: number, ped: string?): (number?, boolean)
+    if nearby_speech_failed or ped == nil or not vise.native.handle_valid(ped) then
+        return nil, false
+    end
+    nearby_speech_timer -= dt
+    if nearby_speech_timer > 0 then
+        return nearby_speech_dist, nearby_speech_scripted
+    end
+    nearby_speech_timer = NEARBY_SPEECH_SCAN_SECS
+    nearby_speech_dist = nil
+    nearby_speech_scripted = false
+
+    local out = buffer.create(16)
+    local ok_n = pcall(vise.native.call, "PED::GET_PED_NEARBY_PEDS", "h,buf,i32->i32", ped, out, -1)
+    if not ok_n then
+        nearby_speech_failed = true
+        vise.log("ViceWaves rua: GET_PED_NEARBY_PEDS falhou; deteccao de falas na rua desligada")
+        return nil, false
+    end
+    local arr = read_u64_addr(out, 0)
+    if arr == 0 then
+        return nil, false
+    end
+    local head = vise.memory.read(arr, 0x28)
+    if head == nil then
+        return nil, false
+    end
+    local count = math.min(buffer.readu32(head, 0x08), 32)
+    if count <= 0 then
+        return nil, false
+    end
+    local refs = vise.memory.read(arr + 0x28, count * 16)
+    if refs == nil then
+        return nil, false
+    end
+    local ok_pp, px, py, pz = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+    if not ok_pp or type(px) ~= "number" then
+        return nil, false
+    end
+    local best: number? = nil
+    local best_event = false
+    for i = 0, count - 1 do
+        local h = buffer.readstring(refs, i * 16, 16)
+        if h ~= ped and vise.native.handle_valid(h) then
+            local ok_s, sp = pcall(vise.native.call, "AUDIO::IS_ANY_SPEECH_PLAYING", "h->b", h)
+            if ok_s and sp == true then
+                local ok_c, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", h, true)
+                if ok_c and type(x) == "number" then
+                    local dx, dy, dz = x - px, y - py, z - pz
+                    local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                    local ok_sc, scripted = pcall(vise.native.call, "AUDIO::IS_SCRIPTED_SPEECH_PLAYING", "h->b", h)
+                    local is_event = ok_sc and scripted == true
+                    local limit = if is_event then NEARBY_SPEECH_MAX_DIST else AMBIENT_SPEECH_MAX_DIST
+                    if d <= limit then
+                        -- evento ganha da fala ambiente mesmo um pouco mais longe
+                        if best == nil or (is_event and not best_event) or (is_event == best_event and d < best) then
+                            best = d
+                            best_event = is_event
+                        end
+                    end
+                end
+            end
+        end
+    end
+    nearby_speech_dist = best
+    nearby_speech_scripted = best_event
+    return best, best_event
+end
+
+-- Quanto a radio abaixa por uma pessoa falando a `d` metros. Curva suave (sem degrau): perto
+-- quase como conversa no carro, longe so um respiro. Dentro do carro a lataria ja abafa a rua,
+-- entao a mesma distancia abaixa menos.
+local function street_speech_duck(d: number, inside_car: boolean): number
+    local near, far = 2.5, STREET_AUTO_FAR_FOOT
+    local strongest = 0.45
+    if inside_car then
+        far = STREET_AUTO_FAR_CAR
+        strongest = 0.62
+    end
+    if d >= far then
+        return 1.0
+    end
+    local t = math.clamp((d - near) / (far - near), 0.0, 1.0)
+    t = t * t * (3.0 - 2.0 * t)
+    return strongest + (1.0 - strongest) * t
+end
+
 local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): number
     local target = 1.0
     local hold_req = 0.0
@@ -1847,11 +1955,47 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
         end
     end
 
+    -- Foco do jogo (L3 + R3): o jogador escolheu ouvir algo. A radio abre espaco de verdade e o
+    -- DJ espera, mesmo que a cena esteja longe.
     local ok_fc, focusing = pcall(vise.native.call, "PLAYER::_IS_PLAYER_INTERACTIVE_FOCUSING", "b->b", false)
-    if ok_fc and focusing == true then
-        target = math.min(target, 0.55)
-        hold_req = math.max(hold_req, 0.70)
+    local player_focusing = ok_fc and focusing == true
+
+    local street_d, street_event = nearby_ped_speech(dt, ped)
+    if player_focusing then
+        target = math.min(target, if street_d ~= nil then 0.32 else 0.5)
+        -- soltou o foco, a musica volta logo (so o tempo da rampa suave)
+        hold_req = math.max(hold_req, 0.2)
+        if speech_source == "" then
+            speech_source = if street_d ~= nil
+                then string.format("foco do jogador, fala a %.0f m", street_d)
+                else "foco do jogador"
+        end
     end
+    -- No carro so conta se o jogador parou ou esta devagar: passar voado por um evento nao mexe.
+    local car_slow = true
+    if veh ~= nil then
+        local ok_sp, spd = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+        car_slow = ok_sp and type(spd) == "number" and spd < 7.0
+    end
+    if street_d ~= nil and not player_focusing and car_slow then
+        local inside_car = veh ~= nil
+        local st = street_speech_duck(street_d, inside_car)
+        if not street_event then
+            -- pedestre comum falando sozinho: so um respiro, e no carro nem isso
+            st = if inside_car then 1.0 else math.max(st, 0.75)
+        end
+        if st < 0.99 then
+            target = math.min(target, st)
+            -- segura entre uma frase e outra, para o som nao ficar subindo e descendo
+            hold_req = math.max(hold_req, 1.4)
+            -- o DJ so se cala quando a cena e perto o bastante para ouvir o que dizem
+            local quiet_dist = if inside_car then 6.0 else 9.0
+            if street_event and street_d <= quiet_dist and speech_source == "" then
+                speech_source = string.format("evento na rua a %.0f m", street_d)
+            end
+        end
+    end
+
 
     if target < 0.99 then
         if target < dialogue_duck_mult then
