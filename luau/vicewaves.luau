@@ -152,6 +152,20 @@ local MAX_VISIBLE_ROWS = 2
 local WHEEL_SLOT_ORDER: { number } = { 20, 19, 18, 17, 16, 15, 14, 13, 12, 10, 9, 8, 7, 6, 5, 4 }
 local WHEEL_PUBLISH_MIN_SLOT = 17
 local MAX_WHEEL_STATIONS = #WHEEL_SLOT_ORDER
+-- A capa do quadradinho pode estar sob um nome diferente do nome da radio. O VISE so guarda
+-- 16 trocas de capa no total, entao cada estacao usa uma so: o nome da capa, se for diferente.
+local WHEEL_PICTURE_NAME_FIX: { [string]: string } = {
+    radio_kaleidoscope_fm = "radio_kaleidoscope",
+}
+local function bind_wheel_picture(g: any, stock_name: string, pic_key: any): boolean
+    local name = WHEEL_PICTURE_NAME_FIX[stock_name] or stock_name
+    local ok_b, res = pcall(g.picture_bind, vise.mm3_64(name), pic_key)
+    if not (ok_b and res == true) then
+        vise.log(string.format("ViceWaves wheel: capa nao ligada em %s (%s)", name, tostring(res)))
+    end
+    return ok_b and res == true
+end
+
 local function wheel_slot_at(i: number): number
     return WHEEL_SLOT_ORDER[i] or -1
 end
@@ -455,6 +469,7 @@ local pending_wheel_timer = 0.0
 local car_radio_muted = false
 local frontend_radio_disabled = false
 local last_sent_mute_stock: boolean? = nil
+local mute_dbg = ""
 local last_sent_mute_world: boolean? = nil
 
 -- Per-entity stock radio mute (cars, house stereos, portable speakers / caixinhas).
@@ -1079,6 +1094,54 @@ local function get_wheel_slot_for_station(station_id: string): number?
     return nil
 end
 
+-- Sonda SO DE LEITURA das radios escondidas (indices depois das liberadas). Nao libera nada,
+-- nao mexe na roda. Grava so codigos numericos, nunca nomes (evita spoiler da historia).
+local hidden_probe_next = -1
+local hidden_probe_timer = 0.0
+local hidden_probe_done = false
+local HIDDEN_PROBE_LAST = 140
+local function tick_hidden_probe(dt: number)
+    if hidden_probe_done or not wheel_setup_done then
+        return
+    end
+    hidden_probe_timer -= dt
+    if hidden_probe_timer > 0 then
+        return
+    end
+    hidden_probe_timer = 0.5
+    if hidden_probe_next < 0 then
+        local ok_u, unlocked = pcall(vise.native.call, "AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS", "->i32")
+        if not ok_u or type(unlocked) ~= "number" then
+            vise.log("ViceWaves sonda: sem contagem de liberadas, sonda cancelada")
+            hidden_probe_done = true
+            return
+        end
+        vise.log(string.format("ViceWaves sonda: %d liberadas; lendo escondidas %d..%d (so codigos)", unlocked, unlocked, HIDDEN_PROBE_LAST))
+        hidden_probe_next = unlocked
+        return
+    end
+    local first = hidden_probe_next
+    local last = math.min(first + 7, HIDDEN_PROBE_LAST)
+    -- Linha antes da leitura: se o jogo cair, o log mostra em qual grupo.
+    vise.log(string.format("ViceWaves sonda: lendo %d..%d", first, last))
+    local parts: { string } = {}
+    local zeros = 0
+    for i = first, last do
+        local ok_n, h = pcall(vise.native.call, "AUDIO::GET_RADIO_STATION_NAME", "i32->u32", i)
+        local hn = if ok_n and type(h) == "number" then h else 0
+        if hn == 0 then
+            zeros += 1
+        end
+        table.insert(parts, string.format("%d=0x%08X", i, hn))
+    end
+    vise.log("ViceWaves sonda: " .. table.concat(parts, " "))
+    hidden_probe_next = last + 1
+    if hidden_probe_next > HIDDEN_PROBE_LAST or zeros == (last - first + 1) then
+        vise.log(string.format("ViceWaves sonda: fim (parou em %d)", last))
+        hidden_probe_done = true
+    end
+end
+
 local function try_setup_native_wheel(dt: number)
     if wheel_setup_done then
         return
@@ -1217,9 +1280,7 @@ local function try_setup_native_wheel(dt: number)
                 added_this_pass = true
                 local bound_pic = false
                 if pic_key ~= nil and stock_name ~= nil and type(g.picture_bind) == "function" then
-                    local asset_key = vise.mm3_64(stock_name)
-                    local ok_b, bound_ok = pcall(g.picture_bind, asset_key, pic_key)
-                    bound_pic = ok_b and bound_ok == true
+                    bound_pic = bind_wheel_picture(g, stock_name, pic_key)
                 end
 
                 local relabeled = false
@@ -1330,7 +1391,7 @@ local function apply_binding_visuals(g: any, binding: WheelSlotBinding, st: Stat
     if pic_key ~= nil then
         binding.pic_key = pic_key
         if binding.stock_name ~= nil and type(g.picture_bind) == "function" then
-            pcall(g.picture_bind, vise.mm3_64(binding.stock_name), pic_key)
+            bind_wheel_picture(g, binding.stock_name, pic_key)
         end
         if binding.vise_id > 0 and type(g.radio) == "table" and type(g.radio.tile_set) == "function" then
             pcall(g.radio.tile_set, binding.vise_id, pic_key)
@@ -2111,11 +2172,12 @@ local function set_frontend_radio_mute(mute: boolean)
     if state.connected and last_sent_mute_stock ~= mute then
         last_sent_mute_stock = mute
         vise.log(string.format(
-            "ViceWaves mute_stock=%s (in_vehicle=%s station=%s paused=%s)",
+            "ViceWaves mute_stock=%s (in_vehicle=%s station=%s paused=%s %s)",
             tostring(mute),
             tostring(in_vehicle),
             tostring(state.active_station),
-            tostring(state.paused)
+            tostring(state.paused),
+            mute_dbg
         ))
         emit_cmd({ action = "set_wheel_meta", mute_stock = mute })
     end
@@ -2356,6 +2418,7 @@ local function poll_game_state(dt: number)
     end
 
     try_setup_native_wheel(dt)
+    tick_hidden_probe(dt)
     sync_native_wheel_track_labels()
 
     local veh = VehicleHelpers.current_vehicle()
@@ -2459,6 +2522,7 @@ local function poll_game_state(dt: number)
                 end
             end
             tuned_to_our_slot = mapped ~= nil
+            mute_dbg = string.format("idx=%d powered=%s tuned=%s", idx_num, tostring(veh_radio_powered), tostring(tuned_to_our_slot))
 
             if had_on_foot_owner and mapped == nil and state.active_station ~= nil then
                 emit_cmd({ action = "stop" })
@@ -2904,6 +2968,11 @@ local function poll_game_state(dt: number)
         end
     end
 
+    -- No carro, com estacao nossa tocando pela roda ou pelo F3, a radio original nunca toca junto
+    -- (nas vagas so renomeadas ela continua viva por baixo).
+    if in_vehicle and state.active_station ~= nil and not state.paused and (wheel_owned or f3_manual_owned or tuned_to_our_slot) then
+        want_frontend_mute = true
+    end
     release_entity_radios(false)
     set_frontend_radio_mute(want_frontend_mute)
     set_world_emitter_mute(want_world_mute)

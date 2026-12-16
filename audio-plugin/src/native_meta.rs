@@ -169,12 +169,16 @@ pub struct ObservedReceiver {
     pub seq: u64,
 }
 
-/// Default 4 safe ViceWaves wheel slot hashes (WKTT, V-Rock, Vice City FM, VCRR).
-static WHEEL_HASHES: [AtomicU32; 4] = [
+/// ViceWaves wheel slot hashes (up to 16). Defaults: the 4 published slots (WKTT, V-Rock,
+/// Vice City FM, VCRR); the script sends the full list once the wheel is set up.
+static WHEEL_HASHES: [AtomicU32; 16] = [
     AtomicU32::new(0x8AA1_5692),
     AtomicU32::new(0xC93A_6878),
     AtomicU32::new(0xF7AA_5DA0),
     AtomicU32::new(0xA7E5_57A1),
+    AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
+    AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
+    AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
 ];
 
 static METADATA_ACTIVE: AtomicBool = AtomicBool::new(false);
