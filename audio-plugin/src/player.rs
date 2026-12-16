@@ -599,18 +599,68 @@ enum RareCarAction {
     QueueOutro,
 }
 
-/// Tracks ramp/stunt jumps so the DJ speaks only *after* landing and exiting slow-mo,
-/// while suppressing false `Crash` triggers from a hard landing.
+/// Salto mais curto que isso no ar (e sem stunt jump) e lombada: nao vale comentario.
+const JUMP_MIN_AIRTIME_SECS: f64 = 1.5;
+/// Salto "monstruoso": muito tempo no ar ou salto de acrobacia do jogo.
+const JUMP_BIG_AIRTIME_SECS: f64 = 2.8;
+/// Chance de o DJ comentar um salto normal / grande (nem todo salto ganha fala).
+const JUMP_COMMENT_CHANCE_NORMAL: f64 = 0.5;
+const JUMP_COMMENT_CHANCE_BIG: f64 = 0.85;
+/// Espera depois do pouso antes de comentar (sorteada nessa faixa, para nao soar robotico).
+const JUMP_COMMENT_DELAY_MIN_SECS: f64 = 3.0;
+const JUMP_COMMENT_DELAY_SPAN_SECS: f64 = 5.0;
+/// Se nao achou um momento calmo ate aqui depois do pouso, desiste: comentario atrasado soa errado.
+const JUMP_COMMENT_GIVE_UP_SECS: f64 = 20.0;
+
+/// Fala do DJ no meio da musica: a musica desce ate aqui (fica audivel por baixo da voz)...
+const VOICE_OVER_DUCK_LEVEL: f32 = 0.35;
+/// ...em uma descida suave dessa duracao...
+const VOICE_OVER_FADE_SECS: f64 = 0.8;
+/// ...e a voz so entra depois que a musica ja baixou (o locutor "chega no microfone").
+const VOICE_OVER_PREROLL_SECS: f64 = 0.6;
+
+/// Um salto que acabou de pousar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LandedJump {
+    landed_at: f64,
+    airtime: f64,
+    stunt: bool,
+}
+
+/// Comentario de salto esperando o momento calmo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PendingJumpComment {
+    speak_at: f64,
+    expires_at: f64,
+    airtime: f64,
+    stunt: bool,
+}
+
+/// Acompanha saltos de rampa/acrobacia. O DJ nao comenta no meio da acao: o salto fica guardado,
+/// espera alguns segundos com o carro no chao e calmo, junta saltos seguidos num comentario so
+/// e desiste se a calma nao chegar. Tambem evita que o pouso dispare a vinheta de batida.
 #[derive(Debug, Default, Clone)]
 struct AirJumpTracker {
     active_since_secs: Option<f64>,
     saw_stunt_or_slow_mo: bool,
-    pending_ready_at: Option<f64>,
-    pending_expires_at: Option<f64>,
+    pending: Option<PendingJumpComment>,
     crash_suppress_until: f64,
 }
 
+fn jump_is_notable(airtime: f64, stunt: bool) -> bool {
+    stunt || airtime >= JUMP_MIN_AIRTIME_SECS
+}
+
+fn jump_comment_chance(airtime: f64, stunt: bool) -> f64 {
+    if stunt || airtime >= JUMP_BIG_AIRTIME_SECS {
+        JUMP_COMMENT_CHANCE_BIG
+    } else {
+        JUMP_COMMENT_CHANCE_NORMAL
+    }
+}
+
 impl AirJumpTracker {
+    /// Atualiza com o estado do jogo. Devolve o salto quando o carro pousa.
     fn update(
         &mut self,
         in_vehicle: bool,
@@ -618,13 +668,12 @@ impl AirJumpTracker {
         stunt_jump: bool,
         slow_mo: bool,
         now: f64,
-    ) {
+    ) -> Option<LandedJump> {
         if !in_vehicle {
             self.active_since_secs = None;
             self.saw_stunt_or_slow_mo = false;
-            self.pending_ready_at = None;
-            self.pending_expires_at = None;
-            return;
+            self.pending = None;
+            return None;
         }
         // Salto so comeca com o carro fora do chao em velocidade (o luau so marca `airborne`
         // acima de 65 km/h). Camera lenta sozinha vem de roda de armas/radio, celular, menu ou
@@ -638,52 +687,65 @@ impl AirJumpTracker {
             if stunt_jump || slow_mo {
                 self.saw_stunt_or_slow_mo = true;
             }
-            self.pending_ready_at = None;
-            self.pending_expires_at = None;
-        } else if let Some(started) = self.active_since_secs.take() {
-            let dur = now - started;
-            let was_stunt = self.saw_stunt_or_slow_mo;
-            self.saw_stunt_or_slow_mo = false;
-            if was_stunt || dur >= 1.1 {
-                let settle_delay = if was_stunt { 0.45 } else { 0.65 };
-                self.pending_ready_at = Some(now + settle_delay);
-                self.pending_expires_at = Some(now + settle_delay + 4.0);
-                self.crash_suppress_until = now + 3.0;
-            }
+            return None;
         }
+        let started = self.active_since_secs.take()?;
+        let airtime = now - started;
+        let stunt = std::mem::take(&mut self.saw_stunt_or_slow_mo);
+        if stunt || airtime >= 1.1 {
+            self.crash_suppress_until = now + 3.0;
+        }
+        Some(LandedJump { landed_at: now, airtime, stunt })
+    }
+
+    /// Decide se o salto ganha comentario e quando. `roll` em 0..1 (sorteio da chance),
+    /// `delay` em segundos depois do pouso. Saltos seguidos viram um comentario so, sobre o maior,
+    /// e o relogio de espera recomeca do ultimo pouso.
+    fn schedule(&mut self, jump: LandedJump, roll: f64, delay: f64) {
+        let (airtime, stunt) = match self.pending {
+            Some(p) => (p.airtime.max(jump.airtime), p.stunt || jump.stunt),
+            None => (jump.airtime, jump.stunt),
+        };
+        if !jump_is_notable(airtime, stunt) {
+            return;
+        }
+        if self.pending.is_none() && roll >= jump_comment_chance(airtime, stunt) {
+            return;
+        }
+        self.pending = Some(PendingJumpComment {
+            speak_at: jump.landed_at + delay,
+            expires_at: jump.landed_at + JUMP_COMMENT_GIVE_UP_SECS,
+            airtime,
+            stunt,
+        });
     }
 
     fn is_crash_suppressed(&self, now: f64) -> bool {
         now < self.crash_suppress_until
     }
 
+    /// Hora de comentar: passou a espera, carro no chao, sem camera lenta e `calm` (sem batida recente).
     fn is_ready(
         &mut self,
         in_vehicle: bool,
         airborne: bool,
         stunt_jump: bool,
         slow_mo: bool,
+        calm: bool,
         now: f64,
     ) -> bool {
-        if !in_vehicle || airborne || stunt_jump || slow_mo {
+        let Some(p) = self.pending else {
+            return false;
+        };
+        if now > p.expires_at {
+            self.pending = None;
             return false;
         }
-        if let (Some(ready), Some(expires)) = (self.pending_ready_at, self.pending_expires_at) {
-            if now > expires {
-                self.pending_ready_at = None;
-                self.pending_expires_at = None;
-                return false;
-            }
-            if now >= ready {
-                return true;
-            }
-        }
-        false
+        in_vehicle && !airborne && !stunt_jump && !slow_mo && calm && now >= p.speak_at
     }
 
     fn consume_ready(&mut self) {
-        self.pending_ready_at = None;
-        self.pending_expires_at = None;
+        self.pending = None;
     }
 }
 
@@ -2375,6 +2437,11 @@ struct EngineState {
     in_active_chase_scene: bool,
     air_jump: AirJumpTracker,
     last_crash_pulse: u64,
+    last_crash_at_secs: f64,
+    /// Entrada suave da voz por cima da musica: (de, para, inicio, duracao) do abaixar da musica.
+    dj_duck_ramp: Option<(f32, f32, f64, f64)>,
+    /// A voz espera a musica baixar antes de comecar (relogio da sessao).
+    pending_voice_play_at: Option<f64>,
     speaker_since_secs: Option<f64>,
     headphones_since_secs: Option<f64>,
     recent_smart_tracks: Vec<PathBuf>,
@@ -2503,6 +2570,9 @@ impl EngineState {
             in_active_chase_scene: false,
             air_jump: AirJumpTracker::default(),
             last_crash_pulse: 0,
+            last_crash_at_secs: -999.0,
+            dj_duck_ramp: None,
+            pending_voice_play_at: None,
             speaker_since_secs: None,
             headphones_since_secs: None,
             recent_smart_tracks: Vec::new(),
@@ -2973,7 +3043,50 @@ impl EngineState {
         self.vinheta_is_podcast_intro = false;
         self.vinheta_handover_started = false;
         self.music_dj_duck = 1.0;
+        self.dj_duck_ramp = None;
+        self.pending_voice_play_at = None;
         self.sync_spatial_controls();
+    }
+
+    /// Transforma a vinheta que acabou de comecar numa fala por cima da musica, como locutor:
+    /// a musica desce devagar ate `VOICE_OVER_DUCK_LEVEL` e a voz so entra depois do pre-roll.
+    /// A volta da musica fica com a subida lenta do envelope (`smooth_gain_step`).
+    fn soften_voice_entry(&mut self) {
+        let now = self.now_secs();
+        let target = self.music_dj_duck.max(VOICE_OVER_DUCK_LEVEL);
+        self.music_dj_duck = 1.0;
+        self.dj_duck_ramp = Some((1.0, target, now, VOICE_OVER_FADE_SECS));
+        if let Some(v_sink) = &self.vinheta_sink {
+            v_sink.pause();
+        }
+        self.pending_voice_play_at = Some(now + VOICE_OVER_PREROLL_SECS);
+        self.sync_spatial_controls();
+    }
+
+    /// Roda a cada volta do laco: anda a descida da musica e solta a voz na hora certa.
+    fn tick_voice_entry(&mut self) {
+        if self.vinheta_sink.is_none() {
+            self.dj_duck_ramp = None;
+            self.pending_voice_play_at = None;
+            return;
+        }
+        let now = self.now_secs();
+        if let Some((from, to, start, dur)) = self.dj_duck_ramp {
+            let t = if dur <= 0.0 { 1.0 } else { ((now - start) / dur) as f32 };
+            self.music_dj_duck = from + (to - from) * smoothstep01(t);
+            if t >= 1.0 {
+                self.dj_duck_ramp = None;
+            }
+            self.sync_spatial_controls();
+        }
+        if let Some(at) = self.pending_voice_play_at {
+            if now >= at && !self.user_paused && !self.auto_paused {
+                if let Some(v_sink) = &self.vinheta_sink {
+                    v_sink.play();
+                }
+                self.pending_voice_play_at = None;
+            }
+        }
     }
 
     fn is_in_club_playback(&self) -> bool {
@@ -3297,7 +3410,7 @@ impl EngineState {
         self.music_dj_duck = duck_level;
         self.forced_next_track = next_track;
         self.waiting_next_track_for_vinheta = self.forced_next_track.is_some();
-        self.sync_spatial_controls();
+        self.soften_voice_entry();
         true
     }
 
@@ -3550,6 +3663,7 @@ impl EngineState {
                     self.game_ctx.airborne,
                     self.game_ctx.stunt_jump,
                     self.game_ctx.slow_mo,
+                    now - self.last_crash_at_secs >= 2.5,
                     now,
                 ) {
                     self.air_jump.consume_ready();
@@ -3590,6 +3704,8 @@ impl EngineState {
                         .unwrap_or(false);
                 if wanted_hit || speed_hit || rain_hit || drive_hit {
                     if self.start_radio_vinheta_contextual(sidx, true, 0.25) {
+                        // Fala no meio da musica: entra como locutor, sem derrubar a musica de uma vez.
+                        self.soften_voice_entry();
                         if self.forced_next_track.is_some() {
                             // DJ announced a specific song ("vou tocar uma música pra tu curtir, receba!"):
                             // duck current track beneath the DJ's voice and crossfade into the announced track!
@@ -4378,13 +4494,21 @@ impl EngineState {
                 self.wanted_clear_since_secs = None;
             }
         }
-        self.air_jump.update(
+        if ctx.in_vehicle && ctx.crash_pulse != self.game_ctx.crash_pulse {
+            self.last_crash_at_secs = now;
+        }
+        if let Some(landed) = self.air_jump.update(
             ctx.in_vehicle,
             ctx.airborne,
             ctx.stunt_jump,
             ctx.slow_mo,
             now,
-        );
+        ) {
+            let roll = (self.next_rand() % 10_000) as f64 / 10_000.0;
+            let delay = JUMP_COMMENT_DELAY_MIN_SECS
+                + JUMP_COMMENT_DELAY_SPAN_SECS * ((self.next_rand() % 10_000) as f64 / 10_000.0);
+            self.air_jump.schedule(landed, roll, delay);
+        }
         if ctx.speaker_active || self.last_acoustic_mode == 2 {
             if self.speaker_since_secs.is_none() {
                 self.speaker_since_secs = Some(now);
@@ -5375,6 +5499,7 @@ fn audio_thread_main(
         }
 
         engine.advance_listen_clock();
+        engine.tick_voice_entry();
         // Flush debounced progress changes (every >= 2s when dirty)
         engine.flush_persisted_state(false);
 
@@ -6904,27 +7029,27 @@ mod tests {
     #[test]
     fn air_jump_waits_for_landing_and_slow_mo_exit_and_suppresses_crash() {
         let mut t = AirJumpTracker::default();
-
-        // 1. Mid-air + stunt jump + slow-mo (for 3+ seconds) -> never ready
-        t.update(true, true, true, true, 10.0);
-        assert!(!t.is_ready(true, true, true, true, 10.0));
-        t.update(true, true, true, true, 13.0);
-        assert!(!t.is_ready(true, true, true, true, 13.0));
-
-        // 2. Touched ground, but slow-mo is still finishing -> still not ready
-        t.update(true, false, true, true, 13.5);
-        assert!(!t.is_ready(true, false, true, true, 13.5));
-
-        // 3. Slow-mo & stunt camera exit at t=14.0 -> settles 0.45s later + suppresses crash for 3.0s
-        t.update(true, false, false, false, 14.0);
-        assert!(t.is_crash_suppressed(14.5));
+        // No ar com stunt jump e camera lenta: nada pousa ainda.
+        assert_eq!(t.update(true, true, true, true, 10.0), None);
+        assert_eq!(t.update(true, true, true, true, 13.0), None);
+        // Tocou o chao mas a camera lenta ainda termina: salto continua aberto.
+        assert_eq!(t.update(true, false, true, true, 13.5), None);
+        // Saiu da camera lenta: pousou, 4 s no ar, acrobacia; a batida do pouso fica abafada 3 s.
+        let landed = t.update(true, false, false, false, 14.0).expect("pousou");
+        assert!(landed.stunt);
+        assert!((landed.airtime - 4.0).abs() < 1e-9);
         assert!(t.is_crash_suppressed(16.9));
         assert!(!t.is_crash_suppressed(17.1));
-        assert!(!t.is_ready(true, false, false, false, 14.2));
-        assert!(t.is_ready(true, false, false, false, 14.46));
 
+        // Agendado para 5 s depois do pouso: antes disso o DJ fica quieto.
+        t.schedule(landed, 0.0, 5.0);
+        assert!(!t.is_ready(true, false, false, false, true, 15.0));
+        assert!(t.is_ready(true, false, false, false, true, 19.0));
+        // Sem calma (batida recente) ou de novo no ar: espera.
+        assert!(!t.is_ready(true, false, false, false, false, 19.0));
+        assert!(!t.is_ready(true, true, false, false, true, 19.0));
         t.consume_ready();
-        assert!(!t.is_ready(true, false, false, false, 14.5));
+        assert!(!t.is_ready(true, false, false, false, true, 19.5));
     }
 
     #[test]
@@ -6932,35 +7057,61 @@ mod tests {
         // Relato: carro parado na garagem e a vinheta de salto tocou.
         let mut t = AirJumpTracker::default();
         // Roda de armas/radio ou menu deixa a camera lenta por varios segundos, carro no chao.
-        t.update(true, false, false, true, 50.0);
-        t.update(true, false, false, true, 53.0);
-        t.update(true, false, false, false, 54.0);
-        assert!(!t.is_ready(true, false, false, false, 54.7));
+        assert_eq!(t.update(true, false, false, true, 50.0), None);
+        assert_eq!(t.update(true, false, false, true, 53.0), None);
+        assert_eq!(t.update(true, false, false, false, 54.0), None);
         assert!(!t.is_crash_suppressed(54.5));
         // Flag de stunt jump vinda do jogo sem o carro sair do chao tambem nao conta.
-        t.update(true, false, true, false, 60.0);
-        t.update(true, false, false, false, 62.0);
-        assert!(!t.is_ready(true, false, false, false, 62.7));
+        assert_eq!(t.update(true, false, true, false, 60.0), None);
+        assert_eq!(t.update(true, false, false, false, 62.0), None);
+        assert!(!t.is_ready(true, false, false, false, true, 70.0));
     }
 
     #[test]
-    fn air_jump_normal_ramp_vs_bump_and_expiration() {
+    fn air_jump_small_bumps_ignored_and_chance_gates_normal_jumps() {
         let mut t = AirJumpTracker::default();
-
-        // Short < 1.1s bump without stunt/slow-mo -> ignored
+        // Lombada (0.8 s no ar): nunca comenta, mesmo com sorteio favoravel.
         t.update(true, true, false, false, 20.0);
-        t.update(true, false, false, false, 20.8);
-        assert!(!t.is_ready(true, false, false, false, 22.0));
-        assert!(!t.is_crash_suppressed(21.0));
+        let bump = t.update(true, false, false, false, 20.8).unwrap();
+        t.schedule(bump, 0.0, 3.0);
+        assert!(!t.is_ready(true, false, false, false, true, 25.0));
 
-        // Normal >= 1.1s ramp jump without stunt cam -> ready 0.65s after landing, expires after 4.0s
+        // Salto normal (2 s): chance de 50%; sorteio 0.7 perde, 0.3 ganha.
         t.update(true, true, false, false, 30.0);
-        assert!(!t.is_ready(true, true, false, false, 31.5));
-        t.update(true, false, false, false, 31.5);
-        assert!(!t.is_ready(true, false, false, false, 32.0));
-        assert!(t.is_ready(true, false, false, false, 32.16));
+        let normal = t.update(true, false, false, false, 32.0).unwrap();
+        t.schedule(normal, 0.7, 3.0);
+        assert!(!t.is_ready(true, false, false, false, true, 36.0));
+        t.schedule(normal, 0.3, 3.0);
+        assert!(t.is_ready(true, false, false, false, true, 36.0));
+    }
 
-        // Expired after settle (0.65s) + 4.0s window -> drops cleanly without firing late
-        assert!(!t.is_ready(true, false, false, false, 36.2));
+    #[test]
+    fn air_jump_chained_jumps_merge_and_gives_up_when_calm_never_comes() {
+        let mut t = AirJumpTracker::default();
+        t.update(true, true, false, false, 100.0);
+        let first = t.update(true, false, false, false, 102.0).unwrap();
+        t.schedule(first, 0.0, 4.0);
+        // Antes de falar, outro salto (pequeno): vira um comentario so e a espera recomeca.
+        t.update(true, true, false, false, 104.0);
+        assert!(!t.is_ready(true, true, false, false, true, 105.0));
+        let second = t.update(true, false, false, false, 105.0).unwrap();
+        t.schedule(second, 0.99, 4.0);
+        assert!(!t.is_ready(true, false, false, false, true, 107.0));
+        assert!(t.is_ready(true, false, false, false, true, 109.5));
+
+        // Sem calma ate 20 s depois do pouso: desiste em vez de comentar atrasado.
+        assert!(!t.is_ready(true, false, false, false, false, 120.0));
+        assert!(!t.is_ready(true, false, false, false, true, 125.5));
+        assert!(!t.is_ready(true, false, false, false, true, 126.0));
+    }
+
+    #[test]
+    fn air_jump_leaving_car_drops_pending_comment() {
+        let mut t = AirJumpTracker::default();
+        t.update(true, true, true, false, 0.0);
+        let j = t.update(true, false, false, false, 3.0).unwrap();
+        t.schedule(j, 0.0, 3.0);
+        t.update(false, false, false, false, 4.0);
+        assert!(!t.is_ready(true, false, false, false, true, 7.0));
     }
 }
