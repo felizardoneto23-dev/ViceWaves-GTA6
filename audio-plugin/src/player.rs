@@ -562,6 +562,8 @@ pub(crate) struct GameContext {
     pub crash_pulse: u64,
     pub speaker_active: bool,
     pub headphones_active: bool,
+    /// Alguem falando: Lucia/passageiro, conversa de missao, o jogador ou cena (vem do luau).
+    pub dialogue: bool,
 }
 
 impl Default for GameContext {
@@ -582,6 +584,7 @@ impl Default for GameContext {
             crash_pulse: 0,
             speaker_active: false,
             headphones_active: false,
+            dialogue: false,
         }
     }
 }
@@ -618,6 +621,15 @@ const VOICE_OVER_DUCK_LEVEL: f32 = 0.35;
 const VOICE_OVER_FADE_SECS: f64 = 0.8;
 /// ...e a voz so entra depois que a musica ja baixou (o locutor "chega no microfone").
 const VOICE_OVER_PREROLL_SECS: f64 = 0.6;
+/// Depois que a conversa do jogo termina, o DJ ainda espera isso antes de poder falar.
+const DIALOGUE_DJ_HOLD_SECS: f64 = 4.0;
+/// Se a conversa comeca com o DJ falando, a voz dele some nesse tempo (o jogo tem prioridade).
+const DIALOGUE_DJ_FADE_OUT_SECS: f64 = 0.6;
+
+/// O DJ fica quieto durante dialogo do jogo e um pouco depois dele.
+fn dialogue_blocks_dj(dialogue_now: bool, last_dialogue_at: f64, now: f64) -> bool {
+    dialogue_now || now - last_dialogue_at < DIALOGUE_DJ_HOLD_SECS
+}
 
 /// Um salto que acabou de pousar.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2214,6 +2226,8 @@ pub enum PlayerCmd {
         speaker_active: bool,
         #[serde(default)]
         headphones_active: bool,
+        #[serde(default)]
+        dialogue: bool,
     },
     SetMode {
         car_only: bool,
@@ -2442,6 +2456,9 @@ struct EngineState {
     dj_duck_ramp: Option<(f32, f32, f64, f64)>,
     /// A voz espera a musica baixar antes de comecar (relogio da sessao).
     pending_voice_play_at: Option<f64>,
+    last_dialogue_at_secs: f64,
+    /// Voz do DJ sumindo porque o jogo comecou um dialogo: (inicio, duracao).
+    dj_voice_fade_out: Option<(f64, f64)>,
     speaker_since_secs: Option<f64>,
     headphones_since_secs: Option<f64>,
     recent_smart_tracks: Vec<PathBuf>,
@@ -2573,6 +2590,8 @@ impl EngineState {
             last_crash_at_secs: -999.0,
             dj_duck_ramp: None,
             pending_voice_play_at: None,
+            last_dialogue_at_secs: -999.0,
+            dj_voice_fade_out: None,
             speaker_since_secs: None,
             headphones_since_secs: None,
             recent_smart_tracks: Vec::new(),
@@ -2767,6 +2786,10 @@ impl EngineState {
 
     fn now_secs(&self) -> f64 {
         self.engine_started_at.elapsed().as_secs_f64()
+    }
+
+    fn dj_must_stay_quiet(&self) -> bool {
+        dialogue_blocks_dj(self.game_ctx.dialogue, self.last_dialogue_at_secs, self.now_secs())
     }
 
     /// Relogio de escuta: so anda com o radio tocando e continua de onde parou na sessao anterior.
@@ -3027,7 +3050,7 @@ impl EngineState {
             self.last_muffle,
             // No extra voice boost here: the +1 dB voice bias is already in the pre-measured
             // static gain (`VOICE_BIAS_DB`). The old `* 1.12` would double it in game.
-            self.duck.clamp(0.0, 1.65),
+            self.duck.clamp(0.0, 1.65) * self.dj_voice_fade_gain(),
             self.last_acoustic_mode,
             self.last_reverb,
         );
@@ -3045,6 +3068,7 @@ impl EngineState {
         self.music_dj_duck = 1.0;
         self.dj_duck_ramp = None;
         self.pending_voice_play_at = None;
+        self.dj_voice_fade_out = None;
         self.sync_spatial_controls();
     }
 
@@ -3063,14 +3087,39 @@ impl EngineState {
         self.sync_spatial_controls();
     }
 
+    /// 1.0 normalmente; cai ate 0 enquanto a voz do DJ some por causa de um dialogo do jogo.
+    fn dj_voice_fade_gain(&self) -> f32 {
+        match self.dj_voice_fade_out {
+            Some((start, dur)) if dur > 0.0 => {
+                1.0 - smoothstep01(((self.now_secs() - start) / dur) as f32)
+            }
+            Some(_) => 0.0,
+            None => 1.0,
+        }
+    }
+
     /// Roda a cada volta do laco: anda a descida da musica e solta a voz na hora certa.
     fn tick_voice_entry(&mut self) {
         if self.vinheta_sink.is_none() {
             self.dj_duck_ramp = None;
             self.pending_voice_play_at = None;
+            self.dj_voice_fade_out = None;
             return;
         }
         let now = self.now_secs();
+        if let Some((start, dur)) = self.dj_voice_fade_out {
+            self.sync_spatial_controls();
+            if now - start >= dur {
+                // Encerra a fala: o laco normal ve a vinheta vazia e segue a musica como sempre.
+                self.pending_voice_play_at = None;
+                self.dj_duck_ramp = None;
+                if let Some(v_sink) = &self.vinheta_sink {
+                    v_sink.stop();
+                }
+                self.dj_voice_fade_out = None;
+            }
+            return;
+        }
         if let Some((from, to, start, dur)) = self.dj_duck_ramp {
             let t = if dur <= 0.0 { 1.0 } else { ((now - start) / dur) as f32 };
             self.music_dj_duck = from + (to - from) * smoothstep01(t);
@@ -3314,6 +3363,7 @@ impl EngineState {
             || self.user_paused
             || self.auto_paused
             || self.volume <= 0.001
+            || self.dj_must_stay_quiet()
         {
             return false;
         }
@@ -3415,6 +3465,9 @@ impl EngineState {
     }
 
     fn start_radio_vinheta_contextual(&mut self, sidx: usize, require_specific: bool, duck_level: f32) -> bool {
+        if self.dj_must_stay_quiet() {
+            return false;
+        }
         let mut tmp_rng = self.rng_state;
         let now = self.listen_now();
         let picked = self.stations.get(sidx).and_then(|st| {
@@ -3663,7 +3716,8 @@ impl EngineState {
                     self.game_ctx.airborne,
                     self.game_ctx.stunt_jump,
                     self.game_ctx.slow_mo,
-                    now - self.last_crash_at_secs >= 2.5,
+                    now - self.last_crash_at_secs >= 2.5
+                        && !dialogue_blocks_dj(self.game_ctx.dialogue, self.last_dialogue_at_secs, now),
                     now,
                 ) {
                     self.air_jump.consume_ready();
@@ -4494,6 +4548,13 @@ impl EngineState {
                 self.wanted_clear_since_secs = None;
             }
         }
+        if ctx.dialogue {
+            self.last_dialogue_at_secs = now;
+            // Conversa comecou com o DJ no ar (ou prestes a entrar): o jogo tem prioridade.
+            if !self.game_ctx.dialogue && self.vinheta_sink.is_some() && self.dj_voice_fade_out.is_none() {
+                self.dj_voice_fade_out = Some((now, DIALOGUE_DJ_FADE_OUT_SECS));
+            }
+        }
         if ctx.in_vehicle && ctx.crash_pulse != self.game_ctx.crash_pulse {
             self.last_crash_at_secs = now;
         }
@@ -5007,6 +5068,7 @@ impl EngineState {
                 crash_pulse,
                 speaker_active,
                 headphones_active,
+                dialogue,
             } => self.set_context(GameContext {
                 hour,
                 rain,
@@ -5023,6 +5085,7 @@ impl EngineState {
                 crash_pulse,
                 speaker_active,
                 headphones_active,
+                dialogue,
             }),
             PlayerCmd::SetMode { car_only, notify } => {
                 self.car_only = car_only;
@@ -7103,6 +7166,36 @@ mod tests {
         assert!(!t.is_ready(true, false, false, false, false, 120.0));
         assert!(!t.is_ready(true, false, false, false, true, 125.5));
         assert!(!t.is_ready(true, false, false, false, true, 126.0));
+    }
+
+    #[test]
+    fn dj_stays_quiet_during_game_dialogue_and_a_bit_after() {
+        // Lucia falando agora: DJ quieto.
+        assert!(dialogue_blocks_dj(true, 100.0, 100.0));
+        // Conversa acabou ha 2 s: ainda espera.
+        assert!(dialogue_blocks_dj(false, 100.0, 102.0));
+        // Passados 4 s: pode voltar a falar.
+        assert!(!dialogue_blocks_dj(false, 100.0, 104.1));
+        // Sem dialogo na sessao: livre.
+        assert!(!dialogue_blocks_dj(false, -999.0, 10.0));
+    }
+
+    #[test]
+    fn set_context_accepts_old_scripts_without_dialogue_field() {
+        let cmd: PlayerCmd = serde_json::from_str(
+            r#"{"action":"set_context","hour":8,"in_vehicle":true}"#,
+        )
+        .expect("script antigo ainda funciona");
+        match cmd {
+            PlayerCmd::SetContext { dialogue, in_vehicle, .. } => {
+                assert!(!dialogue);
+                assert!(in_vehicle);
+            }
+            _ => panic!("esperava SetContext"),
+        }
+        let cmd: PlayerCmd =
+            serde_json::from_str(r#"{"action":"set_context","dialogue":true}"#).unwrap();
+        assert!(matches!(cmd, PlayerCmd::SetContext { dialogue: true, .. }));
     }
 
     #[test]

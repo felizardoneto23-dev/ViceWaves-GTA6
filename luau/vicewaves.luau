@@ -205,6 +205,12 @@ local last_sent_acoustic_mode = -1
 local last_sent_reverb = -1.0
 local dialogue_duck_mult = 1.0
 local dialogue_duck_hold = 0.0
+-- Dialogo de verdade (alguem falando, conversa de missao, cena): o plugin trava o DJ nessa hora.
+local dialogue_active = false
+local dialogue_last_source = ""
+local passenger_speech_timer = 0.0
+local passenger_speech_cached = false
+local passenger_speech_source = ""
 local last_sent_mod_enabled: boolean? = nil
 local sync_retry_timer = 0.0
 local ui_pulse_time = 0.0
@@ -1605,14 +1611,70 @@ end
 
 -- Rockstar-style automatic Voice / NPC Interaction / Cutscene Ducking.
 -- Keeps spoken dialogue crystal clear without abrupt volume pumping between lines.
-local function compute_dialogue_duck(dt: number, ped: string?): number
+-- Alguem no carro do jogador (Lucia no banco do passageiro, parceiro de missao) esta falando?
+-- Pergunta banco por banco: fala solta e fala de conversa de missao. Checado ~8x por segundo.
+local function vehicle_occupant_speaking(dt: number, ped: string?, veh: string?): (boolean, string)
+    passenger_speech_timer -= dt
+    if passenger_speech_timer > 0.0 then
+        return passenger_speech_cached, passenger_speech_source
+    end
+    passenger_speech_timer = 0.12
+    passenger_speech_cached = false
+    passenger_speech_source = ""
+    if veh == nil or not vise.native.handle_valid(veh) then
+        return false, ""
+    end
+    local max_pass = 3
+    local ok_m, m = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS", "h->i32", veh)
+    if ok_m and type(m) == "number" and m >= 0 then
+        max_pass = math.min(math.floor(m), 6)
+    end
+    local conv_playing = false
+    local ok_cv, cv = pcall(vise.native.call, "AUDIO::_IS_ANY_SCRIPTED_CONVERSATION_PLAYING", "b->b", false)
+    if ok_cv and cv == true then
+        conv_playing = true
+    end
+    for seat = -1, max_pass - 1 do
+        local ok_p, occ = pcall(vise.native.call, "VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32,b->h", veh, seat, false)
+        if ok_p and occ ~= nil and occ ~= ped and vise.native.handle_valid(occ) then
+            local ok_s, sp = pcall(vise.native.call, "AUDIO::IS_ANY_SPEECH_PLAYING", "h->b", occ)
+            if ok_s and sp == true then
+                passenger_speech_cached = true
+                passenger_speech_source = "passageiro banco " .. tostring(seat)
+                break
+            end
+            if conv_playing then
+                local ok_c, in_conv = pcall(vise.native.call, "AUDIO::_IS_PED_IN_ANY_CONVERSATION", "h,b->b", occ, false)
+                if ok_c and in_conv == true then
+                    passenger_speech_cached = true
+                    passenger_speech_source = "conversa de missao (banco " .. tostring(seat) .. ")"
+                    break
+                end
+            end
+        end
+    end
+    return passenger_speech_cached, passenger_speech_source
+end
+
+local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): number
     local target = 1.0
     local hold_req = 0.0
+    local speech_source = ""
 
     local ok_cs, cs_on = pcall(vise.native.call, "ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
     if ok_cs and cs_on == true then
         target = math.min(target, 0.10)
         hold_req = math.max(hold_req, 1.0)
+        speech_source = "cena"
+    end
+
+    local occ_speaking, occ_source = vehicle_occupant_speaking(dt, ped, veh)
+    if occ_speaking then
+        target = math.min(target, 0.34)
+        hold_req = math.max(hold_req, 1.0)
+        if speech_source == "" then
+            speech_source = occ_source
+        end
     end
 
     if ped ~= nil and vise.native.handle_valid(ped) then
@@ -1622,6 +1684,9 @@ local function compute_dialogue_duck(dt: number, ped: string?): number
             if ok_cv and conv_on == true then
                 target = math.min(target, 0.34)
                 hold_req = math.max(hold_req, 1.0)
+                if speech_source == "" then
+                    speech_source = "conversa de missao (jogador)"
+                end
             end
         end
 
@@ -1629,6 +1694,9 @@ local function compute_dialogue_duck(dt: number, ped: string?): number
         if ok_ps and ped_sp == true then
             target = math.min(target, 0.42)
             hold_req = math.max(hold_req, 0.95)
+            if speech_source == "" then
+                speech_source = "jogador"
+            end
         end
 
         local ok_ie, inter_ent = pcall(vise.native.call, "PED::_GET_ENTITY_PED_IS_INTERACTING_WITH", "h->h", ped)
@@ -1639,6 +1707,9 @@ local function compute_dialogue_duck(dt: number, ped: string?): number
             if ok_is and inter_sp == true then
                 target = math.min(target, 0.36)
                 hold_req = math.max(hold_req, 1.0)
+                if speech_source == "" then
+                    speech_source = "pessoa com quem interage"
+                end
             end
         end
     end
@@ -1665,6 +1736,17 @@ local function compute_dialogue_duck(dt: number, ped: string?): number
         end
         if dialogue_duck_hold <= 0.0 then
             dialogue_duck_mult = 1.0
+        end
+    end
+
+    local now_speaking = speech_source ~= ""
+    if now_speaking ~= dialogue_active then
+        dialogue_active = now_speaking
+        if now_speaking then
+            dialogue_last_source = speech_source
+            vise.log("ViceWaves dialogo: comecou (" .. speech_source .. ") - DJ em silencio")
+        else
+            vise.log("ViceWaves dialogo: terminou (" .. dialogue_last_source .. ")")
         end
     end
 
@@ -2133,7 +2215,7 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
         elseif speed_kmh >= 30.0 then 1
         else 0
     local ctx_key = string.format(
-        "%d|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%d|%d|%d",
+        "%d|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d",
         hour,
         rain_b,
         spd_b,
@@ -2148,7 +2230,8 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
         if slow_mo then 1 else 0,
         crash_pulse_counter,
         if speaker_active then 1 else 0,
-        if headphones_active then 1 else 0
+        if headphones_active then 1 else 0,
+        if dialogue_active then 1 else 0
     )
     if ctx_key ~= last_ctx_key then
         last_ctx_key = ctx_key
@@ -2169,6 +2252,7 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
             crash_pulse = crash_pulse_counter,
             speaker_active = speaker_active,
             headphones_active = headphones_active,
+            dialogue = dialogue_active,
         })
     end
 end
@@ -2796,7 +2880,7 @@ local function poll_game_state(dt: number)
         f3_manual_owned = false
     end
 
-    local voice_duck = if not grid_open and not game_paused then compute_dialogue_duck(dt, ped) else 1.0
+    local voice_duck = if not grid_open and not game_paused then compute_dialogue_duck(dt, ped, veh) else 1.0
     local want_duck = if want_auto_pause then 0.0 else clamp(base_gain * voice_duck, 0.0, 1.55)
 
     if math.abs(want_duck - last_duck_factor) > 0.015
