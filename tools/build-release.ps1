@@ -3,7 +3,7 @@
     Compila e empacota uma release limpa do ViceWaves pronta para publicar no GitHub / ViceMods6.
 #>
 param(
-    [string]$Version = "0.4.3",
+    [string]$Version = "0.4.4",
     [switch]$Publish
 )
 
@@ -98,6 +98,7 @@ if ($Publish) {
 - Se já instalou antes, basta fechar o GTA VI e dar **duplo clique em `Atualizar_ViceWaves.bat`** dentro da sua pasta do VODKA — **todas as suas músicas, capas, packs e baladas (`clubs.json`) são preservadas!**
 
 ## Novidades da v__VERSION__
+- **Diretor de Vinhetas por Contexto (salto, pouso e batida):** depois de um salto de rampa o DJ espera o carro pousar (e a câmera lenta acabar) para comentar, e um pouso pesado não dispara mais vinheta de batida por engano.
 - **Rotação Equilibrada por Artista (Anti-Repetição v2):** sorteio justo por artista (peso igual por artista em vez de favorecer artistas com muitas faixas), espaçamento ampliado (até 10 artistas diferentes entre repetições) e proteção cruzada entre `hits/` e faixas normais.
 - **Pulo Automático de Silêncio (Intro & Outro):** detecta introduções mudas e finais longos/silenciosos sem recodificar MP3s (preservando podcasts e vinhetas).
 - **Tecla `L` no `F3`, Roda Nativa Resiliente & Calibração BS.1770:** alterna o mod sem conflito com o menu do VISE, reconecta slots nativos da roda de rádios e mantém troca instantânea sem congelamentos.
