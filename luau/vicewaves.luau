@@ -183,6 +183,7 @@ local state: PlaybackState = {
 local grid_open = false
 local selected_idx = 1
 local scroll_row = 0
+local last_sent_scroll_row = 0
 local slot_modal_open = false
 local slot_modal_target: StationSummary? = nil
 local slot_modal_idx = 4
@@ -645,6 +646,10 @@ local function ensure_selection_bounds()
     end
     local max_scroll = math.max(0, math.ceil(count / GRID_COLS) - vis_rows)
     scroll_row = clamp(scroll_row, 0, max_scroll)
+    if scroll_row ~= last_sent_scroll_row then
+        last_sent_scroll_row = scroll_row
+        emit_cmd({ action = "set_scroll", row = scroll_row })
+    end
 end
 
 local function switch_category(delta: number)
@@ -654,6 +659,7 @@ local function switch_category(delta: number)
     active_category_idx = ((active_category_idx - 1 + delta) % #categories) + 1
     selected_idx = 1
     scroll_row = 0
+    last_sent_scroll_row = 0
     ensure_selection_bounds()
     emit_cmd({ action = "set_category", index = active_category_idx - 1 })
 end
@@ -1092,7 +1098,7 @@ local function try_setup_native_wheel(dt: number)
             if #wheel_picks < MAX_WHEEL_STATIONS and type(sid) == "string" and not picked_ids[sid] then
                 for idx, st in ipairs(state.stations) do
                     if st.id == sid then
-                        table.insert(wheel_picks, { st = st, tile_idx = st.cover_slot or (idx - 1) })
+                        table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
                         picked_ids[st.id] = true
                         break
                     end
@@ -1102,13 +1108,13 @@ local function try_setup_native_wheel(dt: number)
     end
     for idx, st in ipairs(state.stations) do
         if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and st.wheel == true then
-            table.insert(wheel_picks, { st = st, tile_idx = st.cover_slot or (idx - 1) })
+            table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
             picked_ids[st.id] = true
         end
     end
     for idx, st in ipairs(state.stations) do
         if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and st.wheel ~= false and not st.club then
-            table.insert(wheel_picks, { st = st, tile_idx = st.cover_slot or (idx - 1) })
+            table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
             picked_ids[st.id] = true
         end
     end
@@ -1209,11 +1215,20 @@ local function save_wheel_slots()
     vise.storage.set("wheel_slots", list)
 end
 
+local function station_index_zero_based(station_id: string): number
+    for idx, st in ipairs(state.stations) do
+        if st.id == station_id then
+            return idx - 1
+        end
+    end
+    return 0
+end
+
 local function apply_binding_visuals(g: any, binding: WheelSlotBinding, st: StationSummary)
     binding.station_id = st.id
     binding.station_name = st.name
 
-    local pic_key = load_wheel_pic(g, st.cover_slot or 0)
+    local pic_key = load_wheel_pic(g, station_index_zero_based(st.id))
     if pic_key ~= nil then
         binding.pic_key = pic_key
         if binding.stock_name ~= nil and type(g.picture_bind) == "function" then

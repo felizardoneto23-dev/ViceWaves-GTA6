@@ -584,6 +584,44 @@ fn allow_vinhetas_for_mode(in_club: bool, acoustic_mode: u8) -> bool {
     !in_club && acoustic_mode != 1
 }
 
+/// Maps visible grid stations (after category filter + scroll row) into the 12 tile canvas slots
+/// so 13+ stations render cleanly without exceeding VISE's 16-canvas limit.
+fn compute_visible_tile_window(
+    station_categories: &[&str],
+    active_category: usize,
+    scroll_row: usize,
+    max_slots: usize,
+) -> Vec<usize> {
+    if max_slots == 0 || station_categories.is_empty() {
+        return Vec::new();
+    }
+    if station_categories.len() <= max_slots {
+        return (0..station_categories.len()).collect();
+    }
+    let mut cats: Vec<&str> = vec!["Todas"];
+    for &c in station_categories {
+        if !c.is_empty() && !cats.contains(&c) {
+            cats.push(c);
+        }
+    }
+    let filtered: Vec<usize> = if active_category == 0 || active_category >= cats.len() {
+        (0..station_categories.len()).collect()
+    } else {
+        let target = cats[active_category];
+        station_categories
+            .iter()
+            .enumerate()
+            .filter(|(_, &c)| c == target)
+            .map(|(i, _)| i)
+            .collect()
+    };
+    if filtered.len() <= max_slots {
+        return filtered;
+    }
+    let start = (scroll_row.saturating_mul(4)).min(filtered.len().saturating_sub(max_slots));
+    filtered.into_iter().skip(start).take(max_slots).collect()
+}
+
 fn vinheta_context_cooldown_secs(ctx: VinhetaContext) -> f64 {
     match ctx {
         VinhetaContext::Wanted => 120.0,
@@ -1837,6 +1875,10 @@ pub enum PlayerCmd {
     SetCategory {
         index: usize,
     },
+    SetScroll {
+        #[serde(default)]
+        row: usize,
+    },
     SetWheelMeta {
         #[serde(default)]
         hashes: Vec<u32>,
@@ -1971,6 +2013,7 @@ struct EngineState {
     mod_enabled: bool,
     car_only: bool,
     active_category: usize,
+    grid_scroll_row: usize,
     volume: f32,
     duck: f32,
     spatial: Arc<SpatialControl>,
@@ -2077,6 +2120,7 @@ impl EngineState {
             mod_enabled: true,
             car_only: true,
             active_category: 0,
+            grid_scroll_row: 0,
             volume,
             duck: 1.0,
             spatial: Arc::new(SpatialControl::new()),
@@ -2289,7 +2333,7 @@ impl EngineState {
     ) {
         let out_dir = scripts_dir.join("vicewaves_tiles");
         let _ = std::fs::create_dir_all(&out_dir);
-        for (idx, st) in stations.iter().take(MAX_TILE_SLOTS).enumerate() {
+        for (idx, st) in stations.iter().enumerate() {
             let cover = covers.get(idx).and_then(|c| c.as_ref());
             let tile = render_wheel_tile(cover, &st.name, &st.accent);
             let _ = tile.save(out_dir.join(format!("tile_{idx}.png")));
@@ -3609,10 +3653,23 @@ impl EngineState {
             self.last_header_key = header_key;
         }
 
-        // 2. Station Tile cards (up to 12 slots, 256 x 256 each)
-        for idx in 0..self.stations.len().min(MAX_TILE_SLOTS) {
-            let st = &self.stations[idx];
-            let is_active = self.active_station_idx == Some(idx);
+        // 2. Station Tile cards (dynamic window of up to 12 slots for 13+ unlimited stations)
+        let st_cats: Vec<&str> = self.stations.iter().map(|s| s.category.as_str()).collect();
+        let window = compute_visible_tile_window(
+            &st_cats,
+            self.active_category,
+            self.grid_scroll_row,
+            MAX_TILE_SLOTS,
+        );
+        for st in &mut self.stations {
+            st.cover_slot = None;
+        }
+        for (slot, &sidx) in window.iter().enumerate() {
+            self.stations[sidx].cover_slot = Some(slot);
+        }
+        for (slot, &sidx) in window.iter().enumerate() {
+            let st = &self.stations[sidx];
+            let is_active = self.active_station_idx == Some(sidx);
             let is_paused = is_active && (self.user_paused || self.auto_paused);
             let saved_pos = self
                 .persisted
@@ -3643,8 +3700,8 @@ impl EngineState {
                 is_paused,
                 wheel_slot,
             );
-            if tile_key != self.last_tile_keys[idx] {
-                let cover = self.station_covers.get(idx).and_then(|c| c.as_ref());
+            if tile_key != self.last_tile_keys[slot] {
+                let cover = self.station_covers.get(sidx).and_then(|c| c.as_ref());
                 let rgba = render_tile_card(&TileRenderArgs {
                     cover,
                     name: &st.name,
@@ -3659,8 +3716,8 @@ impl EngineState {
                     is_paused,
                     wheel_slot,
                 });
-                let _ = write_tile_surface(idx, &rgba);
-                self.last_tile_keys[idx] = tile_key;
+                let _ = write_tile_surface(slot, &rgba);
+                self.last_tile_keys[slot] = tile_key;
             }
         }
 
@@ -4037,6 +4094,10 @@ impl EngineState {
             }
             PlayerCmd::SetCategory { index } => {
                 self.active_category = index;
+                self.grid_scroll_row = 0;
+            }
+            PlayerCmd::SetScroll { row } => {
+                self.grid_scroll_row = row;
             }
             PlayerCmd::SetWheelMeta {
                 hashes,
@@ -5311,6 +5372,31 @@ mod tests {
         assert!(!allow_vinhetas_for_mode(true, 0)); // in_club flag active
         assert!(!allow_vinhetas_for_mode(false, 1)); // ClubPA DSP active
         assert!(!allow_vinhetas_for_mode(true, 1)); // both active
+    }
+
+    #[test]
+    fn visible_tile_window_pages_past_12_stations_and_filters_by_category() {
+        let cats = vec![
+            "Décadas", "Décadas", "Eletrônica", "Eletrônica",
+            "Brasil", "Brasil", "Treino", "Treino",
+            "Eletrônica", "Brasil", "Clima", "Brasil",
+            "Anime", "Rock",
+        ];
+        assert_eq!(
+            compute_visible_tile_window(&cats, 0, 0, 12),
+            (0..12).collect::<Vec<_>>()
+        );
+        // Scrolling to row 1 shifts by 4 so station 12 (Anime) and 13 (Rock) become visible
+        assert_eq!(
+            compute_visible_tile_window(&cats, 0, 1, 12),
+            (2..14).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            compute_visible_tile_window(&cats, 0, 2, 12),
+            (2..14).collect::<Vec<_>>()
+        );
+        // Category index for "Anime" (Todas=0, Décadas=1, Eletrônica=2, Brasil=3, Treino=4, Clima=5, Anime=6)
+        assert_eq!(compute_visible_tile_window(&cats, 6, 0, 12), vec![12]);
     }
 
     struct PanickingSource {

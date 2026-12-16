@@ -102,7 +102,7 @@ if ($Publish) {
 - **Pulo Automático de Silêncio (Intro & Outro):** detecta introduções mudas e finais longos/silenciosos sem recodificar MP3s (preservando podcasts e vinhetas).
 - **Tecla `L` no `F3`, Roda Nativa Resiliente & Calibração BS.1770:** alterna o mod sem conflito com o menu do VISE, reconecta slots nativos da roda de rádios e mantém troca instantânea sem congelamentos.
 - **Modo Balada 3D Sem Interrupções:** nas pistas das baladas (`ClubPA`), as músicas tocam em set contínuo sem vinhetas no meio ou entre faixas (mantendo as vinhetas contextuais normalmente no rádio do carro).
-- **Vinhetas Contextuais e Conectadas (`__<Faixa>`) + 12 Estações Base:** inclui `01_CDR_2000` até `12_MPBrazil`, instalador e atualizador 1-Clique (`Instalar_ViceWaves.bat` / `Atualizar_ViceWaves.bat`) preservando músicas, capas, packs e `clubs.json`.
+- **Vinhetas Contextuais e Conectadas (`__<Faixa>`) + 13 Estações Base:** inclui `01_CDR_2000` até `13_Anime` (Anime FM) com suporte a estações ilimitadas no painel `F3` e na roda do carro, instalador e atualizador 1-Clique (`Instalar_ViceWaves.bat` / `Atualizar_ViceWaves.bat`) preservando músicas, capas, packs e `clubs.json`.
 '@.Replace('__VERSION__', $Version).Replace('__STAGE__', $StageName)
     Set-Content -Path $NotesFile -Value $Notes -Encoding UTF8
 
