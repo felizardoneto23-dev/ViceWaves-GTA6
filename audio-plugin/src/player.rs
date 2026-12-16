@@ -807,6 +807,19 @@ fn compute_visible_tile_window(
 }
 
 const VINHETA_CLIP_MIN_COOLDOWN_SECS: f64 = 420.0;
+/// Acima disso a vinheta e uma piada/fala longa: ouvida com atencao, cansa rapido se repetir.
+const VINHETA_LONG_CLIP_SECS: f64 = 8.0;
+/// Piada longa so volta depois de 3 h de radio tocando (somando sessoes, pelo diario do ouvinte).
+const VINHETA_LONG_REST_SECS: f64 = 3.0 * 3600.0;
+
+/// Quanto tempo de escuta a vinheta descansa antes de poder tocar de novo.
+fn vinheta_rest_secs(duration_secs: f64) -> f64 {
+    if duration_secs > VINHETA_LONG_CLIP_SECS {
+        VINHETA_LONG_REST_SECS
+    } else {
+        VINHETA_CLIP_MIN_COOLDOWN_SECS
+    }
+}
 
 fn vinheta_context_cooldown_secs(ctx: VinhetaContext) -> f64 {
     match ctx {
@@ -824,14 +837,20 @@ fn vinheta_context_cooldown_secs(ctx: VinhetaContext) -> f64 {
     }
 }
 
+/// Tira do diario o que ja descansou o tempo maximo (nao bloqueia mais nada) e entradas
+/// do futuro (diario de outro PC ou relogio zerado), para o arquivo nao crescer sem fim.
+fn prune_heard_at(heard_at: &mut HashMap<String, f64>, listen_now: f64) {
+    heard_at.retain(|_, &mut t| t <= listen_now && listen_now - t < VINHETA_LONG_REST_SECS);
+}
+
 fn is_vinheta_clip_on_cooldown(
-    path: &PathBuf,
+    clip: &VinhetaClip,
     clip_last_used: &HashMap<PathBuf, f64>,
     now_secs: f64,
 ) -> bool {
     clip_last_used
-        .get(path)
-        .map(|&last| now_secs - last < VINHETA_CLIP_MIN_COOLDOWN_SECS)
+        .get(&clip.track.path)
+        .map(|&last| now_secs - last < vinheta_rest_secs(clip.track.duration_secs))
         .unwrap_or(false)
 }
 
@@ -893,7 +912,7 @@ fn score_radio_vinhetas(
 ) -> Vec<(usize, i32)> {
     let mut scored = Vec::new();
     for (idx, clip) in vinhetas.iter().enumerate() {
-        if is_vinheta_clip_on_cooldown(&clip.track.path, clip_last_used, now_secs) {
+        if is_vinheta_clip_on_cooldown(clip, clip_last_used, now_secs) {
             continue;
         }
         let has_non_podcast_tag = clip.contexts.iter().any(|&c| {
@@ -1025,7 +1044,7 @@ fn select_radio_vinheta_idx_with_cooldown(
         .iter()
         .enumerate()
         .filter(|(_, c)| {
-            !is_vinheta_clip_on_cooldown(&c.track.path, clip_last_used, now_secs)
+            !is_vinheta_clip_on_cooldown(c, clip_last_used, now_secs)
                 && c.contexts
                     .iter()
                     .all(|&tag| is_context_allowed_in_env(tag, ctx, if ctx.speaker_active { 2 } else { 0 }))
@@ -2325,8 +2344,13 @@ struct EngineState {
     pending_next_station: Option<String>,
     engine_started_at: Instant,
     game_ctx: GameContext,
+    /// Ambos em segundos do relogio de escuta (`listen_now`), nao do relogio da sessao.
     context_last_used: HashMap<VinhetaContext, f64>,
     clip_last_used: HashMap<PathBuf, f64>,
+    /// Relogio de escuta: o salvo das sessoes anteriores + o tocado nesta sessao.
+    listen_base_secs: f64,
+    listen_session_secs: f64,
+    last_listen_tick: Instant,
     recent_vinhetas: Vec<PathBuf>,
     active_vinheta_clip_idx: Option<usize>,
     last_any_vinheta_secs: f64,
@@ -2452,6 +2476,9 @@ impl EngineState {
             game_ctx: GameContext::default(),
             context_last_used: HashMap::new(),
             clip_last_used: HashMap::new(),
+            listen_base_secs: 0.0,
+            listen_session_secs: 0.0,
+            last_listen_tick: Instant::now(),
             recent_vinhetas: Vec::new(),
             active_vinheta_clip_idx: None,
             last_any_vinheta_secs: -999.0,
@@ -2493,6 +2520,7 @@ impl EngineState {
                 }
             }
         }
+        engine.restore_listener_diary();
         engine.rebuild_radio_clocks();
         engine
     }
@@ -2665,6 +2693,57 @@ impl EngineState {
 
     fn now_secs(&self) -> f64 {
         self.engine_started_at.elapsed().as_secs_f64()
+    }
+
+    /// Relogio de escuta: so anda com o radio tocando e continua de onde parou na sessao anterior.
+    fn listen_now(&self) -> f64 {
+        self.listen_base_secs + self.listen_session_secs
+    }
+
+    /// Chamado a cada volta do laco de audio. Conta so o tempo com estacao ativa e sem pausa.
+    fn advance_listen_clock(&mut self) {
+        let dt = self.last_listen_tick.elapsed().as_secs_f64();
+        self.last_listen_tick = Instant::now();
+        let playing = self.active_station_idx.is_some() && !self.user_paused && !self.auto_paused;
+        // Um salto grande (thread parada, PC suspenso) nao e escuta de verdade.
+        if playing && dt > 0.0 && dt < 5.0 {
+            self.listen_session_secs += dt;
+        }
+    }
+
+    /// Recarrega o diario: o relogio de escuta e quando cada vinheta e musica forcada tocou.
+    fn restore_listener_diary(&mut self) {
+        self.listen_base_secs = self.persisted.listen_secs.max(0.0);
+        let now = self.listen_now();
+        prune_heard_at(&mut self.persisted.vinheta_heard_at, now);
+        let clips = self
+            .stations
+            .iter()
+            .flat_map(|st| st.vinhetas.iter())
+            .chain(self.smart_pool.vinhetas.iter());
+        for clip in clips {
+            let key = clip.track.path.to_string_lossy();
+            if let Some(&heard) = self.persisted.vinheta_heard_at.get(key.as_ref()) {
+                self.clip_last_used.insert(clip.track.path.clone(), heard);
+            }
+        }
+        self.recent_smart_tracks = self
+            .persisted
+            .recent_smart_tracks
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+    }
+
+    /// Marca no diario que a vinheta tocou agora (vale para a sessao e para as proximas).
+    fn remember_vinheta_heard(&mut self, path: &PathBuf) {
+        let now = self.listen_now();
+        self.clip_last_used.insert(path.clone(), now);
+        self.persisted
+            .vinheta_heard_at
+            .insert(path.to_string_lossy().into_owned(), now);
+        prune_heard_at(&mut self.persisted.vinheta_heard_at, now);
+        self.mark_state_dirty();
     }
 
     fn next_rand(&mut self) -> u64 {
@@ -2977,8 +3056,8 @@ impl EngineState {
             v_sink.play();
         }
 
-        let now = self.now_secs();
-        self.last_any_vinheta_secs = now;
+        self.last_any_vinheta_secs = self.now_secs();
+        let listen_now = self.listen_now();
         for &ctx in &clip.contexts {
             if !matches!(
                 ctx,
@@ -2986,10 +3065,10 @@ impl EngineState {
                     | VinhetaContext::PodcastIntro
                     | VinhetaContext::PodcastOutro
             ) {
-                self.context_last_used.insert(ctx, now);
+                self.context_last_used.insert(ctx, listen_now);
             }
         }
-        self.clip_last_used.insert(clip.track.path.clone(), now);
+        self.remember_vinheta_heard(&clip.track.path);
         push_recent_vinheta(&mut self.recent_vinhetas, clip.track.path.clone());
         if let Some(fname) = clip.track.path.file_name().and_then(|s| s.to_str()) {
             let fname_owned = fname.to_string();
@@ -3097,6 +3176,13 @@ impl EngineState {
             let excess = self.recent_smart_tracks.len() - 24;
             self.recent_smart_tracks.drain(0..excess);
         }
+        // Lembra entre sessoes: a primeira perseguicao do dia nao repete a ultima de ontem.
+        self.persisted.recent_smart_tracks = self
+            .recent_smart_tracks
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        self.mark_state_dirty();
         Some(ForcedNextTrack::External(chosen))
     }
 
@@ -3110,13 +3196,14 @@ impl EngineState {
             return false;
         }
         let now = self.now_secs();
+        let listen_now = self.listen_now();
         let mut matching: Vec<&VinhetaClip> = self
             .smart_pool
             .vinhetas
             .iter()
             .filter(|c| {
                 c.contexts.contains(&target_ctx)
-                    && !is_vinheta_clip_on_cooldown(&c.track.path, &self.clip_last_used, now)
+                    && !is_vinheta_clip_on_cooldown(c, &self.clip_last_used, listen_now)
             })
             .collect();
         if matching.is_empty() {
@@ -3127,7 +3214,7 @@ impl EngineState {
                         .iter()
                         .filter(|c| {
                             c.contexts.contains(&target_ctx)
-                                && !is_vinheta_clip_on_cooldown(&c.track.path, &self.clip_last_used, now)
+                                && !is_vinheta_clip_on_cooldown(c, &self.clip_last_used, listen_now)
                         })
                         .collect();
                 }
@@ -3183,8 +3270,8 @@ impl EngineState {
         }
 
         self.last_any_vinheta_secs = now;
-        self.context_last_used.insert(target_ctx, now);
-        self.clip_last_used.insert(clip.track.path.clone(), now);
+        self.context_last_used.insert(target_ctx, listen_now);
+        self.remember_vinheta_heard(&clip.track.path);
         push_recent_vinheta(&mut self.recent_vinhetas, clip.track.path.clone());
         self.vinheta_triggered_for_track = true;
         self.songs_since_vinheta = 0;
@@ -3204,7 +3291,7 @@ impl EngineState {
 
     fn start_radio_vinheta_contextual(&mut self, sidx: usize, require_specific: bool, duck_level: f32) -> bool {
         let mut tmp_rng = self.rng_state;
-        let now = self.now_secs();
+        let now = self.listen_now();
         let picked = self.stations.get(sidx).and_then(|st| {
             let station_recent: Vec<PathBuf> = self
                 .recent_vinhetas
@@ -3529,6 +3616,7 @@ impl EngineState {
             }
         }
         self.persisted.volume = Some(self.volume);
+        self.persisted.listen_secs = self.listen_now();
     }
 
     fn mark_state_dirty(&mut self) {
@@ -5274,6 +5362,7 @@ fn audio_thread_main(
             dirty = true;
         }
 
+        engine.advance_listen_clock();
         // Flush debounced progress changes (every >= 2s when dirty)
         engine.flush_persisted_state(false);
 
@@ -6222,6 +6311,87 @@ mod tests {
             ),
             Some(0)
         );
+    }
+
+    #[test]
+    fn long_joke_rests_three_listening_hours_while_short_id_rests_minutes() {
+        let mut piada = mk_vinheta("piada", vec![VinhetaContext::General], None);
+        piada.track.duration_secs = 17.0;
+        let id_curta = mk_vinheta("id", vec![VinhetaContext::General], None);
+        let clips = vec![piada, id_curta];
+        let ctx = GameContext::default();
+        let cd = HashMap::new();
+        let mut clip_cd = HashMap::new();
+        let mut rng = 11u64;
+
+        // Ambas tocaram no minuto 1000 do relogio de escuta (pode ter sido em outra sessao).
+        clip_cd.insert(clips[0].track.path.clone(), 1000.0);
+        clip_cd.insert(clips[1].track.path.clone(), 1000.0);
+
+        // 10 min depois: a curta ja pode, a piada longa nao.
+        let pick = select_radio_vinheta_idx_with_cooldown(
+            &clips, &ctx, &cd, &clip_cd, &[], 1600.0, false, &mut rng,
+        );
+        assert_eq!(pick, Some(1));
+
+        // 2 h depois, com a curta acabando de tocar: ninguem pode, o DJ fica quieto em vez de repetir.
+        clip_cd.insert(clips[1].track.path.clone(), 1000.0 + 7200.0);
+        assert_eq!(
+            select_radio_vinheta_idx_with_cooldown(
+                &clips, &ctx, &cd, &clip_cd, &[], 1000.0 + 7200.0 + 60.0, false, &mut rng
+            ),
+            None
+        );
+
+        // Passadas as 3 h de escuta, a piada volta.
+        let later = 1000.0 + VINHETA_LONG_REST_SECS + 1.0;
+        clip_cd.insert(clips[1].track.path.clone(), later);
+        assert_eq!(
+            select_radio_vinheta_idx_with_cooldown(
+                &clips, &ctx, &cd, &clip_cd, &[], later, false, &mut rng
+            ),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn first_vinheta_after_reopening_game_is_not_the_same_one_again() {
+        // Relato de jogador: "a primeira vinheta sempre rolava toda vez que eu abria o jogo".
+        // Causa: a vinheta do momento (manha) sempre vence a geral e a memoria zerava ao abrir.
+        let mut manha = mk_vinheta("manha_cafe", vec![VinhetaContext::Morning], None);
+        manha.track.duration_secs = 17.0;
+        let mut geral = mk_vinheta("geral", vec![VinhetaContext::General], None);
+        geral.track.duration_secs = 17.0;
+        let clips = vec![manha, geral];
+        let ctx = GameContext { hour: 8, ..GameContext::default() };
+        let cd = HashMap::new();
+        let mut rng = 3u64;
+
+        // Sessao 1: comeca de manha e toca a vinheta da manha.
+        let first = select_radio_vinheta_idx_with_cooldown(
+            &clips, &ctx, &cd, &HashMap::new(), &[], 120.0, false, &mut rng,
+        );
+        assert_eq!(first, Some(0));
+
+        // Fecha e abre o jogo 10 min de escuta depois: o diario devolve quando ela tocou.
+        let mut diary = HashMap::new();
+        diary.insert(clips[0].track.path.clone(), 120.0);
+        let after_reopen = select_radio_vinheta_idx_with_cooldown(
+            &clips, &ctx, &cd, &diary, &[], 720.0, false, &mut rng,
+        );
+        assert_eq!(after_reopen, Some(1), "a vinheta da manha nao pode abrir a sessao de novo");
+    }
+
+    #[test]
+    fn listener_diary_prune_drops_rested_and_future_entries() {
+        let mut heard = HashMap::new();
+        heard.insert("recente".to_string(), 9_000.0);
+        heard.insert("descansou".to_string(), 9_000.0 - VINHETA_LONG_REST_SECS - 1.0);
+        heard.insert("futuro".to_string(), 99_999.0);
+        prune_heard_at(&mut heard, 10_000.0);
+        assert!(heard.contains_key("recente"));
+        assert!(!heard.contains_key("descansou"));
+        assert!(!heard.contains_key("futuro"));
     }
 
     #[test]

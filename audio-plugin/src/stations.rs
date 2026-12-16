@@ -135,6 +135,16 @@ pub struct PersistedState {
     pub recent_vinhetas: HashMap<String, Vec<String>>,
     #[serde(default = "default_true")]
     pub smart_radio_enabled: bool,
+    /// Diario do ouvinte: segundos de radio tocando somados entre sessoes (nao conta pausa nem menu).
+    #[serde(default)]
+    pub listen_secs: f64,
+    /// Caminho da vinheta -> `listen_secs` de quando ela tocou. Faz a piada lembrar que ja tocou
+    /// mesmo depois de fechar e abrir o jogo.
+    #[serde(default)]
+    pub vinheta_heard_at: HashMap<String, f64>,
+    /// Musicas de perseguicao/corrida ja forcadas, para nao abrir toda sessao com a mesma.
+    #[serde(default)]
+    pub recent_smart_tracks: Vec<String>,
 }
 
 impl Default for PersistedState {
@@ -146,6 +156,9 @@ impl Default for PersistedState {
             recent_tracks: HashMap::new(),
             recent_vinhetas: HashMap::new(),
             smart_radio_enabled: true,
+            listen_secs: 0.0,
+            vinheta_heard_at: HashMap::new(),
+            recent_smart_tracks: Vec::new(),
         }
     }
 }
@@ -356,7 +369,12 @@ pub fn load_persisted_state(stations_dir: &Path) -> PersistedState {
 pub fn save_persisted_state(stations_dir: &Path, state: &PersistedState) {
     let path = stations_dir.join(".vicewaves_state.json");
     if let Ok(json) = serde_json::to_string_pretty(state) {
-        let _ = fs::write(path, json);
+        // Grava ao lado e renomeia: se o jogo cair no meio, o arquivo antigo continua inteiro
+        // (um JSON cortado faria o load voltar ao padrao e apagar o diario do ouvinte).
+        let tmp = stations_dir.join(".vicewaves_state.json.tmp");
+        if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, &path).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -1819,6 +1837,39 @@ mod tests {
         assert_eq!(stations.len(), 1);
         assert_eq!(stations[0].id, "01_CDR_2000");
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn listener_diary_survives_restart_and_old_state_files_still_load() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vicewaves_diary_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        // Arquivo da v0.4.4 (sem diario) continua carregando, com diario vazio.
+        fs::write(
+            tmp.join(".vicewaves_state.json"),
+            r#"{"volume":0.8,"last_station":"01_CDR_2000","progress":{},"recent_tracks":{},"recent_vinhetas":{},"smart_radio_enabled":true}"#,
+        )
+        .unwrap();
+        let mut st = load_persisted_state(&tmp);
+        assert_eq!(st.last_station.as_deref(), Some("01_CDR_2000"));
+        assert_eq!(st.listen_secs, 0.0);
+        assert!(st.vinheta_heard_at.is_empty());
+
+        // Fecha o jogo com o diario preenchido e abre de novo: tudo volta.
+        st.listen_secs = 5400.0;
+        st.vinheta_heard_at.insert("C:/x/vinhetas/piada.mp3".into(), 5000.0);
+        st.recent_smart_tracks.push("C:/x/Tokyo Drift.mp3".into());
+        save_persisted_state(&tmp, &st);
+        assert!(!tmp.join(".vicewaves_state.json.tmp").exists());
+        let back = load_persisted_state(&tmp);
+        assert_eq!(back.listen_secs, 5400.0);
+        assert_eq!(back.vinheta_heard_at.get("C:/x/vinhetas/piada.mp3"), Some(&5000.0));
+        assert_eq!(back.recent_smart_tracks, vec!["C:/x/Tokyo Drift.mp3".to_string()]);
         let _ = fs::remove_dir_all(&tmp);
     }
 
