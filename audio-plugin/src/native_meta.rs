@@ -193,6 +193,10 @@ static MUTE_WORLD_EMITTERS: AtomicBool = AtomicBool::new(false);
 /// while we return -100 dB to silence stock radio. `f32` bits; NaN = never observed.
 static GAME_RADIO_DB_BITS: AtomicU32 = AtomicU32::new(0x7FC0_0000);
 static GAME_RADIO_DB_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Diagnostico do medidor: chamadas ao getter, slot vazio, sem trampolim.
+pub static VOL_HOOK_CALLS: AtomicU64 = AtomicU64::new(0);
+pub static VOL_HOOK_EMPTY: AtomicU64 = AtomicU64::new(0);
+pub static VOL_HOOK_NOTRAMP: AtomicU64 = AtomicU64::new(0);
 
 /// Latest game-requested frontend radio level in dB and a counter that increases on every
 /// observation (so callers can tell a stale value from a live one). Read-only telemetry.
@@ -586,16 +590,20 @@ mod win64 {
     /// When ViceWaves owns the active radio slot (or plays via F3), returns `-100.0 dB`
     /// hardware silence so stock GTA VI stations NEVER bleed underneath our custom audio!
     unsafe extern "C" fn hook_radio_volume_db(radio_mgr: *const u8) -> f32 {
+        VOL_HOOK_CALLS.fetch_add(1, Ordering::Relaxed);
         if radio_mgr.is_null() {
+            VOL_HOOK_EMPTY.fetch_add(1, Ordering::Relaxed);
             return -100.0f32;
         }
         // Replicate the 10-byte null check from bytes 4..14 (`cmp qword [rcx+0x958], 0; jz -100dB`)
         let slot_ptr = *(radio_mgr.add(0x958) as *const u64);
         if slot_ptr == 0 {
+            VOL_HOOK_EMPTY.fetch_add(1, Ordering::Relaxed);
             return -100.0f32;
         }
         let orig = ORIG_VOL_TRAMP.load(Ordering::Acquire);
         if orig == 0 {
+            VOL_HOOK_NOTRAMP.fetch_add(1, Ordering::Relaxed);
             return -100.0f32;
         }
         // Always ask the game what it wants (pure getter, same call it makes unmuted), and

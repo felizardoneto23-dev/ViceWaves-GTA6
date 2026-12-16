@@ -142,6 +142,36 @@ fn calib_should_log(last: Option<(f32, Instant)>, db: f32, now: Instant) -> bool
     }
 }
 
+static VOL_DIAG_LAST: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A cada 2 min, uma linha dizendo se o medidor do volume do radio do jogo esta recebendo dados.
+fn vol_hook_diag_line() -> Option<String> {
+    use std::sync::atomic::Ordering;
+    let now = Instant::now();
+    let mut last = VOL_DIAG_LAST.lock().unwrap_or_else(|p| {
+        VOL_DIAG_LAST.clear_poison();
+        p.into_inner()
+    });
+    match *last {
+        None => {
+            *last = Some(now);
+            return None;
+        }
+        Some(at) if now.duration_since(at) < Duration::from_secs(120) => return None,
+        _ => {}
+    }
+    *last = Some(now);
+    let (db, seq) = native_meta::game_radio_db();
+    Some(format!(
+        "ViceWaves medidor: chamadas={} slot_vazio={} sem_trampolim={} leituras={} ultimo={}",
+        native_meta::VOL_HOOK_CALLS.load(Ordering::Relaxed),
+        native_meta::VOL_HOOK_EMPTY.load(Ordering::Relaxed),
+        native_meta::VOL_HOOK_NOTRAMP.load(Ordering::Relaxed),
+        seq,
+        db.map(|d| format!("{d:+.1} dB")).unwrap_or_else(|| "nenhum".into())
+    ))
+}
+
 fn calibration_log_line() -> Option<String> {
     let (db, _seq) = native_meta::game_radio_db();
     let db = db?;
@@ -259,6 +289,9 @@ extern "C" fn on_tick(_user: *mut c_void, _dt_seconds: f64) {
 
         // Calibration telemetry: what radio level the GAME itself is asking for.
         if let Some(line) = calibration_log_line() {
+            unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
+        }
+        if let Some(line) = vol_hook_diag_line() {
             unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
         }
 
