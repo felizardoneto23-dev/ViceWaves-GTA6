@@ -626,7 +626,11 @@ impl AirJumpTracker {
             self.pending_expires_at = None;
             return;
         }
-        let in_jump = airborne || stunt_jump || slow_mo;
+        // Salto so comeca com o carro fora do chao em velocidade (o luau so marca `airborne`
+        // acima de 65 km/h). Camera lenta sozinha vem de roda de armas/radio, celular, menu ou
+        // cena: com o carro parado na garagem isso disparava a vinheta de salto. Camera lenta
+        // e stunt jump so prolongam um salto que ja comecou no ar.
+        let in_jump = airborne || (self.active_since_secs.is_some() && (stunt_jump || slow_mo));
         if in_jump {
             if self.active_since_secs.is_none() {
                 self.active_since_secs = Some(now);
@@ -6913,6 +6917,22 @@ mod tests {
 
         t.consume_ready();
         assert!(!t.is_ready(true, false, false, false, 14.5));
+    }
+
+    #[test]
+    fn air_jump_ignores_slow_mo_or_stunt_flag_with_car_on_the_ground() {
+        // Relato: carro parado na garagem e a vinheta de salto tocou.
+        let mut t = AirJumpTracker::default();
+        // Roda de armas/radio ou menu deixa a camera lenta por varios segundos, carro no chao.
+        t.update(true, false, false, true, 50.0);
+        t.update(true, false, false, true, 53.0);
+        t.update(true, false, false, false, 54.0);
+        assert!(!t.is_ready(true, false, false, false, 54.7));
+        assert!(!t.is_crash_suppressed(54.5));
+        // Flag de stunt jump vinda do jogo sem o carro sair do chao tambem nao conta.
+        t.update(true, false, true, false, 60.0);
+        t.update(true, false, false, false, 62.0);
+        assert!(!t.is_ready(true, false, false, false, 62.7));
     }
 
     #[test]
