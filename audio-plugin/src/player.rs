@@ -3196,6 +3196,14 @@ impl EngineState {
         duck_level: f32,
         next_track: Option<ForcedNextTrack>,
     ) -> bool {
+        // Radio desligado, pausado (a pe, menu) ou no volume zero: o DJ nunca fala do nada.
+        if self.active_station_idx.is_none()
+            || self.user_paused
+            || self.auto_paused
+            || self.volume <= 0.001
+        {
+            return false;
+        }
         if self.is_in_club_playback() || self.vinheta_sink.is_some() || !self.ensure_audio_device() {
             return false;
         }
