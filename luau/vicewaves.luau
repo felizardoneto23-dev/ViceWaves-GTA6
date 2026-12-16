@@ -210,6 +210,26 @@ local sync_retry_timer = 0.0
 local ui_pulse_time = 0.0
 local context_poll_timer = 0.0
 local last_ctx_key = ""
+local current_veh_model = ""
+local current_veh_id = 0
+local current_veh_is_rare = false
+local prev_veh_handle: any = nil
+local prev_in_veh = false
+local prev_ctx_speed_kmh = 0.0
+local crash_pulse_counter = 0
+local fast_model_cache: { [string]: boolean } = {}
+
+local function entity_numeric_id(ent: any): number
+    if type(ent) == "number" then
+        return math.floor(ent) % 4294967295
+    end
+    local s = tostring(ent or "")
+    local hex = string.match(s, "0[xX]([0-9a-fA-F]+)")
+    if hex ~= nil then
+        return (tonumber(hex, 16) or 0) % 4294967295
+    end
+    return (tonumber(string.match(s, "(%d+)")) or 0) % 4294967295
+end
 
 -- 3D World Audio Environments: Vehicle Exterior (32m), Portable Speakers (28m), Nightclubs (52m)
 local PORTABLE_SPEAKER_RANGE = 28.0
@@ -2029,7 +2049,7 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
     if context_poll_timer > 0.0 then
         return
     end
-    context_poll_timer = 0.50
+    context_poll_timer = 0.25
 
     local ok_h, h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
     local hour = if ok_h and type(h) == "number" then h else -1
@@ -2038,12 +2058,62 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
     local rain = if ok_r and type(r) == "number" then r else 0.0
 
     local speed_kmh = 0.0
+    local veh_model = ""
+    local veh_id = 0
+    local is_rare = false
+    local airborne = false
+    local stunt_jump = false
+    local slow_mo = false
     if in_vehicle and veh ~= nil and vise.native.handle_valid(veh) then
         local ok_s, spd = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
         if ok_s and type(spd) == "number" and spd > 0.0 then
             speed_kmh = spd * 3.6
         end
+        local ok_m, vm = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
+        if ok_m and vm ~= nil then
+            if type(vm) == "number" then
+                veh_model = string.format("0x%016X", vm)
+            else
+                veh_model = tostring(vm)
+            end
+        end
+        veh_id = entity_numeric_id(veh)
+        local ok_cls, cls = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
+        if ok_cls and type(cls) == "number" and (cls == 6 or cls == 7) then
+            is_rare = true
+        end
+        if speed_kmh >= 175.0 and veh_model ~= "" then
+            fast_model_cache[veh_model] = true
+        end
+        if veh_model ~= "" and fast_model_cache[veh_model] then
+            is_rare = true
+        end
+        if speed_kmh >= 65.0 then
+            local ok_w, on_wheels = pcall(vise.native.call, "VEHICLE::IS_VEHICLE_ON_ALL_WHEELS", "h->b", veh)
+            if ok_w and on_wheels == false then
+                airborne = true
+            end
+        end
+        local ok_sj, sj = pcall(vise.native.call, "MISC::IS_STUNT_JUMP_IN_PROGRESS", "->b")
+        if ok_sj and sj == true then
+            stunt_jump = true
+        end
+        if not grid_open and not game_paused then
+            local ok_ts, ts = pcall(vise.native.call, "MISC::_GET_SCRIPT_TIME_SCALE", "->f32")
+            if ok_ts and type(ts) == "number" and ts > 0.05 and ts < 0.92 then
+                slow_mo = true
+            end
+        end
+        if prev_in_veh and prev_veh_handle == veh and prev_ctx_speed_kmh >= 75.0 and (prev_ctx_speed_kmh - speed_kmh) >= 52.0 then
+            crash_pulse_counter += 1
+        end
     end
+    prev_in_veh = in_vehicle
+    prev_veh_handle = veh
+    prev_ctx_speed_kmh = speed_kmh
+    current_veh_model = veh_model
+    current_veh_id = veh_id
+    current_veh_is_rare = is_rare
 
     local wanted = 0
     if ped ~= nil and vise.native.handle_valid(ped) then
@@ -2054,6 +2124,8 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
     end
 
     local in_club = active_club_station ~= nil
+    local speaker_active = (last_sent_acoustic_mode == 2)
+    local headphones_active = (not in_vehicle and not in_club and last_sent_acoustic_mode == 0 and not car_only)
     local rain_b = if rain >= 0.22 then 1 else 0
     local spd_b = if speed_kmh >= 155.0
         then 3
@@ -2061,13 +2133,22 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
         elseif speed_kmh >= 30.0 then 1
         else 0
     local ctx_key = string.format(
-        "%d|%d|%d|%d|%d|%d",
+        "%d|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%d|%d|%d",
         hour,
         rain_b,
         spd_b,
         wanted,
         if in_vehicle then 1 else 0,
-        if in_club then 1 else 0
+        if in_club then 1 else 0,
+        veh_model,
+        veh_id,
+        if is_rare then 1 else 0,
+        if airborne then 1 else 0,
+        if stunt_jump then 1 else 0,
+        if slow_mo then 1 else 0,
+        crash_pulse_counter,
+        if speaker_active then 1 else 0,
+        if headphones_active then 1 else 0
     )
     if ctx_key ~= last_ctx_key then
         last_ctx_key = ctx_key
@@ -2079,6 +2160,15 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
             wanted = wanted,
             in_vehicle = in_vehicle,
             in_club = in_club,
+            vehicle_model = veh_model,
+            vehicle_id = veh_id,
+            vehicle_is_rare = is_rare,
+            airborne = airborne,
+            stunt_jump = stunt_jump,
+            slow_mo = slow_mo,
+            crash_pulse = crash_pulse_counter,
+            speaker_active = speaker_active,
+            headphones_active = headphones_active,
         })
     end
 end
@@ -3004,6 +3094,19 @@ local function handle_input()
         last_auto_pause = nil
         last_sent_car_only = car_only
         emit_cmd({ action = "set_mode", car_only = car_only, notify = true })
+    elseif key_pressed("I") then
+        emit_cmd({ action = "toggle_smart_radio", notify = true })
+    elseif key_pressed("R") then
+        if in_vehicle and current_veh_model ~= "" then
+            emit_cmd({ action = "toggle_rare_vehicle", model = current_veh_model, label = current_veh_model })
+        else
+            emit_cmd({
+                action = "show_toast",
+                title = "Carro Raro [R]",
+                subtitle = "Entre em um carro primeiro para marcar!",
+                accent = "#f59e0b",
+            })
+        end
     elseif key_pressed("F11") then
         emit_cmd({ action = "rescan" })
     end

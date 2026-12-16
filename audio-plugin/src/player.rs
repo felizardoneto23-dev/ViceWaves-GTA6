@@ -8,9 +8,10 @@ use crate::bridge::{
 };
 use crate::native_meta;
 use crate::stations::{
-    load_persisted_state, save_persisted_state, scan_stations, PersistedState,
-    SavedStationProgress, Station, StationMode, StationSummary, TrackInfo, VinhetaClip,
-    VinhetaContext,
+    load_persisted_state, load_smart_radio_config, save_persisted_state,
+    save_smart_radio_config, scan_smart_radio_pool, scan_stations, toggle_rare_vehicle_model,
+    PersistedState, SavedStationProgress, SmartRadioConfig, SmartRadioPool, Station,
+    StationMode, StationSummary, TrackInfo, VinhetaClip, VinhetaContext,
 };
 use crate::ui_render::{
     render_footer, render_header, render_slot_modal, render_tile_card, render_toast,
@@ -544,7 +545,7 @@ fn default_unknown_hour() -> i32 {
 }
 
 /// Live gameplay state reported by `luau/vicewaves.luau` for contextual DJ selection.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GameContext {
     pub hour: i32,
     pub rain: f32,
@@ -552,6 +553,15 @@ pub(crate) struct GameContext {
     pub wanted: i32,
     pub in_vehicle: bool,
     pub in_club: bool,
+    pub vehicle_model: String,
+    pub vehicle_id: u64,
+    pub vehicle_is_rare: bool,
+    pub airborne: bool,
+    pub stunt_jump: bool,
+    pub slow_mo: bool,
+    pub crash_pulse: u64,
+    pub speaker_active: bool,
+    pub headphones_active: bool,
 }
 
 impl Default for GameContext {
@@ -563,7 +573,181 @@ impl Default for GameContext {
             wanted: 0,
             in_vehicle: false,
             in_club: false,
+            vehicle_model: String::new(),
+            vehicle_id: 0,
+            vehicle_is_rare: false,
+            airborne: false,
+            stunt_jump: false,
+            slow_mo: false,
+            crash_pulse: 0,
+            speaker_active: false,
+            headphones_active: false,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingSmartScene {
+    RareCarRace,
+    ChaseEscaped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RareCarAction {
+    Ignore,
+    TriggerNow,
+    QueueOutro,
+}
+
+/// Tracks ramp/stunt jumps so the DJ speaks only *after* landing and exiting slow-mo,
+/// while suppressing false `Crash` triggers from a hard landing.
+#[derive(Debug, Default, Clone)]
+struct AirJumpTracker {
+    active_since_secs: Option<f64>,
+    saw_stunt_or_slow_mo: bool,
+    pending_ready_at: Option<f64>,
+    pending_expires_at: Option<f64>,
+    crash_suppress_until: f64,
+}
+
+impl AirJumpTracker {
+    fn update(
+        &mut self,
+        in_vehicle: bool,
+        airborne: bool,
+        stunt_jump: bool,
+        slow_mo: bool,
+        now: f64,
+    ) {
+        if !in_vehicle {
+            self.active_since_secs = None;
+            self.saw_stunt_or_slow_mo = false;
+            self.pending_ready_at = None;
+            self.pending_expires_at = None;
+            return;
+        }
+        let in_jump = airborne || stunt_jump || slow_mo;
+        if in_jump {
+            if self.active_since_secs.is_none() {
+                self.active_since_secs = Some(now);
+            }
+            if stunt_jump || slow_mo {
+                self.saw_stunt_or_slow_mo = true;
+            }
+            self.pending_ready_at = None;
+            self.pending_expires_at = None;
+        } else if let Some(started) = self.active_since_secs.take() {
+            let dur = now - started;
+            let was_stunt = self.saw_stunt_or_slow_mo;
+            self.saw_stunt_or_slow_mo = false;
+            if was_stunt || dur >= 1.1 {
+                let settle_delay = if was_stunt { 0.45 } else { 0.65 };
+                self.pending_ready_at = Some(now + settle_delay);
+                self.pending_expires_at = Some(now + settle_delay + 4.0);
+                self.crash_suppress_until = now + 3.0;
+            }
+        }
+    }
+
+    fn is_crash_suppressed(&self, now: f64) -> bool {
+        now < self.crash_suppress_until
+    }
+
+    fn is_ready(
+        &mut self,
+        in_vehicle: bool,
+        airborne: bool,
+        stunt_jump: bool,
+        slow_mo: bool,
+        now: f64,
+    ) -> bool {
+        if !in_vehicle || airborne || stunt_jump || slow_mo {
+            return false;
+        }
+        if let (Some(ready), Some(expires)) = (self.pending_ready_at, self.pending_expires_at) {
+            if now > expires {
+                self.pending_ready_at = None;
+                self.pending_expires_at = None;
+                return false;
+            }
+            if now >= ready {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn consume_ready(&mut self) {
+        self.pending_ready_at = None;
+        self.pending_expires_at = None;
+    }
+}
+
+#[derive(Clone)]
+enum ForcedNextTrack {
+    Station(usize, usize),
+    External(TrackInfo),
+}
+
+fn is_context_allowed_in_env(ctx: VinhetaContext, g: &GameContext, acoustic_mode: u8) -> bool {
+    if !allow_vinhetas_for_mode(g.in_club, acoustic_mode) {
+        return false;
+    }
+    if matches!(ctx, VinhetaContext::PodcastIntro | VinhetaContext::PodcastOutro) {
+        return false;
+    }
+    if acoustic_mode == 2 || g.speaker_active {
+        return matches!(
+            ctx,
+            VinhetaContext::General
+                | VinhetaContext::Speaker
+                | VinhetaContext::Rain
+                | VinhetaContext::Night
+                | VinhetaContext::Morning
+                | VinhetaContext::Afternoon
+        );
+    }
+    if g.headphones_active && !g.in_vehicle {
+        return matches!(
+            ctx,
+            VinhetaContext::General
+                | VinhetaContext::Headphones
+                | VinhetaContext::Wanted
+                | VinhetaContext::Rain
+                | VinhetaContext::Night
+                | VinhetaContext::Morning
+                | VinhetaContext::Afternoon
+        );
+    }
+    !matches!(ctx, VinhetaContext::Speaker | VinhetaContext::Headphones)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decide_rare_car_action(
+    smart_enabled: bool,
+    in_vehicle: bool,
+    is_rare: bool,
+    vehicle_id: u64,
+    seen_vehicle_ids: &[u64],
+    now_secs: f64,
+    last_scene_secs: f64,
+    scene_cooldown_secs: f64,
+    track_elapsed_secs: f64,
+    station_tuned_at_secs: f64,
+) -> RareCarAction {
+    if !smart_enabled || !in_vehicle || !is_rare {
+        return RareCarAction::Ignore;
+    }
+    if vehicle_id != 0 && seen_vehicle_ids.contains(&vehicle_id) {
+        return RareCarAction::Ignore;
+    }
+    if now_secs - last_scene_secs < scene_cooldown_secs {
+        return RareCarAction::Ignore;
+    }
+    if track_elapsed_secs <= 14.0 || now_secs - station_tuned_at_secs <= 14.0 {
+        RareCarAction::TriggerNow
+    } else {
+        RareCarAction::QueueOutro
     }
 }
 
@@ -626,6 +810,10 @@ const VINHETA_CLIP_MIN_COOLDOWN_SECS: f64 = 420.0;
 
 fn vinheta_context_cooldown_secs(ctx: VinhetaContext) -> f64 {
     match ctx {
+        VinhetaContext::RareCar => 480.0,
+        VinhetaContext::ChaseEscaped => 240.0,
+        VinhetaContext::Speaker | VinhetaContext::Headphones => 240.0,
+        VinhetaContext::AirJump | VinhetaContext::Crash => 180.0,
         VinhetaContext::Wanted => 120.0,
         VinhetaContext::HighSpeed => 150.0,
         VinhetaContext::Driving => 300.0,
@@ -649,9 +837,15 @@ fn is_vinheta_clip_on_cooldown(
 
 fn active_context_weight(ctx: VinhetaContext, g: &GameContext) -> Option<i32> {
     match ctx {
+        VinhetaContext::RareCar => (g.in_vehicle && g.vehicle_is_rare).then_some(130),
+        VinhetaContext::ChaseEscaped => None,
+        VinhetaContext::AirJump => None,
+        VinhetaContext::Crash => (g.in_vehicle && g.crash_pulse > 0).then_some(105),
         VinhetaContext::Wanted => (g.wanted > 0).then_some(110),
         VinhetaContext::Club => g.in_club.then_some(100),
         VinhetaContext::HighSpeed => (g.in_vehicle && g.speed_kmh >= 135.0).then_some(90),
+        VinhetaContext::Speaker => g.speaker_active.then_some(85),
+        VinhetaContext::Headphones => (g.headphones_active && !g.in_vehicle).then_some(85),
         VinhetaContext::Rain => (g.rain >= 0.22).then_some(80),
         VinhetaContext::Night => {
             (g.hour >= 0 && (g.hour >= 19 || g.hour <= 4)).then_some(65)
@@ -725,6 +919,13 @@ fn score_radio_vinhetas(
                 )
             })
             .collect();
+        let env_ok = clip
+            .contexts
+            .iter()
+            .all(|&c| is_context_allowed_in_env(c, ctx, if ctx.speaker_active { 2 } else { 0 }));
+        if !env_ok {
+            continue;
+        }
 
         let base_score = if !specific.is_empty() {
             let mut sum = 0i32;
@@ -823,7 +1024,12 @@ fn select_radio_vinheta_idx_with_cooldown(
     let fallback: Vec<(usize, i32)> = vinhetas
         .iter()
         .enumerate()
-        .filter(|(_, c)| !is_vinheta_clip_on_cooldown(&c.track.path, clip_last_used, now_secs))
+        .filter(|(_, c)| {
+            !is_vinheta_clip_on_cooldown(&c.track.path, clip_last_used, now_secs)
+                && c.contexts
+                    .iter()
+                    .all(|&tag| is_context_allowed_in_env(tag, ctx, if ctx.speaker_active { 2 } else { 0 }))
+        })
         .map(|(idx, c)| {
             (
                 idx,
@@ -1905,11 +2111,38 @@ pub enum PlayerCmd {
         in_vehicle: bool,
         #[serde(default)]
         in_club: bool,
+        #[serde(default)]
+        vehicle_model: String,
+        #[serde(default)]
+        vehicle_id: u64,
+        #[serde(default)]
+        vehicle_is_rare: bool,
+        #[serde(default)]
+        airborne: bool,
+        #[serde(default)]
+        stunt_jump: bool,
+        #[serde(default)]
+        slow_mo: bool,
+        #[serde(default)]
+        crash_pulse: u64,
+        #[serde(default)]
+        speaker_active: bool,
+        #[serde(default)]
+        headphones_active: bool,
     },
     SetMode {
         car_only: bool,
         #[serde(default)]
         notify: bool,
+    },
+    ToggleSmartRadio {
+        #[serde(default)]
+        notify: bool,
+    },
+    ToggleRareVehicle {
+        model: String,
+        #[serde(default)]
+        label: String,
     },
     SetEnabled {
         enabled: bool,
@@ -2101,7 +2334,22 @@ struct EngineState {
     high_speed_since_secs: Option<f64>,
     rain_since_secs: Option<f64>,
     driving_since_secs: Option<f64>,
-    forced_next_track: Option<(usize, usize)>,
+    forced_next_track: Option<ForcedNextTrack>,
+    smart_cfg: SmartRadioConfig,
+    smart_pool: SmartRadioPool,
+    smart_radio_enabled: bool,
+    queued_smart_scene: Option<PendingSmartScene>,
+    last_smart_scene_secs: f64,
+    last_smart_reaction_secs: f64,
+    seen_rare_vehicle_ids: Vec<u64>,
+    wanted_high_since_secs: Option<f64>,
+    wanted_clear_since_secs: Option<f64>,
+    in_active_chase_scene: bool,
+    air_jump: AirJumpTracker,
+    last_crash_pulse: u64,
+    speaker_since_secs: Option<f64>,
+    headphones_since_secs: Option<f64>,
+    recent_smart_tracks: Vec<PathBuf>,
     podcast_pending_episode: Option<(usize, f64)>,
     vinheta_is_podcast_intro: bool,
     vinheta_handover_started: bool,
@@ -2119,6 +2367,9 @@ impl EngineState {
             crate::ui_render::set_ui_ss(1);
         }
         let persisted = load_persisted_state(&stations_dir);
+        let smart_cfg = load_smart_radio_config(&stations_dir);
+        let smart_pool = scan_smart_radio_pool(&stations_dir);
+        let smart_radio_enabled = persisted.smart_radio_enabled && smart_cfg.enabled;
         let volume = persisted.volume.unwrap_or(0.75).clamp(0.0, 1.0);
         let mut stations = scan_stations(&stations_dir);
         let station_covers = Self::decode_station_covers(&mut stations);
@@ -2209,6 +2460,21 @@ impl EngineState {
             rain_since_secs: None,
             driving_since_secs: None,
             forced_next_track: None,
+            smart_cfg,
+            smart_pool,
+            smart_radio_enabled,
+            queued_smart_scene: None,
+            last_smart_scene_secs: -999.0,
+            last_smart_reaction_secs: -999.0,
+            seen_rare_vehicle_ids: Vec::new(),
+            wanted_high_since_secs: None,
+            wanted_clear_since_secs: None,
+            in_active_chase_scene: false,
+            air_jump: AirJumpTracker::default(),
+            last_crash_pulse: 0,
+            speaker_since_secs: None,
+            headphones_since_secs: None,
+            recent_smart_tracks: Vec::new(),
             podcast_pending_episode: None,
             vinheta_is_podcast_intro: false,
             vinheta_handover_started: false,
@@ -2757,7 +3023,7 @@ impl EngineState {
                 if let Some((target_sidx, target_tidx)) =
                     resolve_track_query_candidates(&self.stations, &st_id, q)
                 {
-                    self.forced_next_track = Some((target_sidx, target_tidx));
+                    self.forced_next_track = Some(ForcedNextTrack::Station(target_sidx, target_tidx));
                 }
             }
         }
@@ -2773,6 +3039,165 @@ impl EngineState {
             format!("[Locução] {}", clip.track.title)
         };
         self.music_dj_duck = duck_level;
+        self.sync_spatial_controls();
+        true
+    }
+
+    fn resolve_smart_track(&mut self, race: bool) -> Option<ForcedNextTrack> {
+        let mut pool: Vec<TrackInfo> = if race {
+            self.smart_pool.race_tracks.clone()
+        } else {
+            self.smart_pool.chase_tracks.clone()
+        };
+        let queries = if race {
+            &self.smart_cfg.race_track_queries
+        } else {
+            &self.smart_cfg.chase_track_queries
+        };
+        for st in &self.stations {
+            if st.mode != StationMode::Radio || st.club {
+                continue;
+            }
+            for tr in &st.tracks {
+                if queries.iter().any(|q| {
+                    let ql = q.to_lowercase();
+                    !ql.is_empty()
+                        && (tr.title.to_lowercase().contains(&ql)
+                            || tr.artist.to_lowercase().contains(&ql)
+                            || tr
+                                .path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .map(|s| s.to_lowercase().contains(&ql))
+                                .unwrap_or(false))
+                }) && !pool.iter().any(|p| p.path == tr.path)
+                {
+                    pool.push(tr.clone());
+                }
+            }
+        }
+        if pool.is_empty() {
+            return None;
+        }
+        let unplayed: Vec<TrackInfo> = pool
+            .iter()
+            .filter(|t| !self.recent_smart_tracks.contains(&t.path))
+            .cloned()
+            .collect();
+        let candidates = if !unplayed.is_empty() {
+            unplayed
+        } else {
+            self.recent_smart_tracks.clear();
+            pool
+        };
+        let pick = (self.next_rand() as usize) % candidates.len();
+        let chosen = candidates[pick].clone();
+        self.recent_smart_tracks.push(chosen.path.clone());
+        if self.recent_smart_tracks.len() > 24 {
+            let excess = self.recent_smart_tracks.len() - 24;
+            self.recent_smart_tracks.drain(0..excess);
+        }
+        Some(ForcedNextTrack::External(chosen))
+    }
+
+    fn start_smart_vinheta(
+        &mut self,
+        target_ctx: VinhetaContext,
+        duck_level: f32,
+        next_track: Option<ForcedNextTrack>,
+    ) -> bool {
+        if self.is_in_club_playback() || self.vinheta_sink.is_some() || !self.ensure_audio_device() {
+            return false;
+        }
+        let now = self.now_secs();
+        let mut matching: Vec<&VinhetaClip> = self
+            .smart_pool
+            .vinhetas
+            .iter()
+            .filter(|c| {
+                c.contexts.contains(&target_ctx)
+                    && !is_vinheta_clip_on_cooldown(&c.track.path, &self.clip_last_used, now)
+            })
+            .collect();
+        if matching.is_empty() {
+            if let Some(sidx) = self.active_station_idx {
+                if let Some(st) = self.stations.get(sidx) {
+                    matching = st
+                        .vinhetas
+                        .iter()
+                        .filter(|c| {
+                            c.contexts.contains(&target_ctx)
+                                && !is_vinheta_clip_on_cooldown(&c.track.path, &self.clip_last_used, now)
+                        })
+                        .collect();
+                }
+            }
+        }
+        if matching.is_empty() {
+            return false;
+        }
+        let unplayed: Vec<&VinhetaClip> = matching
+            .iter()
+            .copied()
+            .filter(|c| !self.recent_vinhetas.contains(&c.track.path))
+            .collect();
+        let pool = if !unplayed.is_empty() { unplayed } else { matching };
+        let mut tmp_rng = self.rng_state;
+        let pick_idx = (xorshift64(&mut tmp_rng) as usize) % pool.len();
+        let clip = pool[pick_idx].clone();
+        self.rng_state = tmp_rng;
+
+        let Ok(decoder) = Self::open_decoder_safe(&clip.track.path) else {
+            return false;
+        };
+        let known_dur = if clip.track.duration_secs > 0.5 {
+            clip.track.duration_secs
+        } else {
+            decoder
+                .total_duration()
+                .map(|d| d.as_secs_f64())
+                .filter(|&d| d > 0.5)
+                .unwrap_or(4.0)
+        };
+        let Some(handle) = self.stream_handle.as_ref() else {
+            return false;
+        };
+        let Ok(v_sink) = Sink::try_new(handle) else {
+            return false;
+        };
+        let voice_gain = self.voice_gain_for(&clip.track.path);
+        let spatial_v = SpatialSource::new(
+            decoder.convert_samples::<f32>(),
+            Arc::clone(&self.vinheta_spatial),
+            0.0,
+            known_dur,
+            false,
+        )
+        .with_static_gain(voice_gain);
+        v_sink.append(spatial_v);
+        v_sink.set_volume(self.effective_volume());
+        if self.user_paused || self.auto_paused {
+            v_sink.pause();
+        } else {
+            v_sink.play();
+        }
+
+        self.last_any_vinheta_secs = now;
+        self.context_last_used.insert(target_ctx, now);
+        self.clip_last_used.insert(clip.track.path.clone(), now);
+        push_recent_vinheta(&mut self.recent_vinhetas, clip.track.path.clone());
+        self.vinheta_triggered_for_track = true;
+        self.songs_since_vinheta = 0;
+
+        self.vinheta_sink = Some(v_sink);
+        self.vinheta_duration = known_dur;
+        self.active_vinheta_clip_idx = None;
+        self.vinheta_is_podcast_intro = false;
+        self.vinheta_handover_started = false;
+        self.vinheta_title = format!("[DJ Ao Vivo] {}", clip.track.title);
+        self.music_dj_duck = duck_level;
+        self.forced_next_track = next_track;
+        self.waiting_next_track_for_vinheta = self.forced_next_track.is_some();
         self.sync_spatial_controls();
         true
     }
@@ -2870,22 +3295,117 @@ impl EngineState {
             }
         }
 
-        let Some(st) = self.stations.get(sidx) else {
+        let Some((st_mode, st_vinheta_every, has_station_vinhetas)) = self
+            .stations
+            .get(sidx)
+            .map(|s| (s.mode, s.vinheta_every, !s.vinhetas.is_empty()))
+        else {
             return false;
         };
         let has_active_sink = self.sink.as_ref().map(|s| !s.empty()).unwrap_or(false);
         if self.vinheta_sink.is_none()
             && !self.waiting_next_track_for_vinheta
-            && st.mode == StationMode::Radio
-            && !st.vinhetas.is_empty()
+            && st_mode == StationMode::Radio
             && has_active_sink
         {
             let elapsed = self.current_elapsed();
             let rem = (self.current_duration - elapsed).max(0.0);
+            let now = self.now_secs();
+
+            // 0. Smooth Queued Smart Director Scene at natural outro (Rare Car / Chase Escaped)
+            if self.smart_radio_enabled && self.current_duration >= 10.0 {
+                if let Some(scene) = self.queued_smart_scene {
+                    let (outro_lead, _) = compute_vinheta_timings(self.current_duration, 4.0);
+                    if outro_lead > 0.0 && rem <= outro_lead && rem > 0.35 {
+                        self.queued_smart_scene = None;
+                        match scene {
+                            PendingSmartScene::RareCarRace => {
+                                let race_track = self.resolve_smart_track(true);
+                                if race_track.is_some()
+                                    && self.start_smart_vinheta(VinhetaContext::RareCar, 0.24, race_track)
+                                {
+                                    self.last_smart_scene_secs = now;
+                                    return true;
+                                }
+                            }
+                            PendingSmartScene::ChaseEscaped => {
+                                if self.start_smart_vinheta(VinhetaContext::ChaseEscaped, 0.26, None) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 0b. Immediate Smart Director Triggers (Smooth rule: only when newly entered rare car or active 2+ star chase)
+            if self.smart_radio_enabled
+                && !self.vinheta_triggered_for_track
+                && self.current_duration >= 20.0
+                && rem >= 6.0
+            {
+                let is_rare = self.game_ctx.vehicle_is_rare
+                    || self.smart_cfg.is_rare_model(&self.game_ctx.vehicle_model);
+                match decide_rare_car_action(
+                    self.smart_radio_enabled,
+                    self.game_ctx.in_vehicle,
+                    is_rare,
+                    self.game_ctx.vehicle_id,
+                    &self.seen_rare_vehicle_ids,
+                    now,
+                    self.last_smart_scene_secs,
+                    self.smart_cfg.scene_cooldown_secs,
+                    elapsed,
+                    self.station_tuned_at_secs,
+                ) {
+                    RareCarAction::TriggerNow => {
+                        if self.game_ctx.vehicle_id != 0 {
+                            self.seen_rare_vehicle_ids.push(self.game_ctx.vehicle_id);
+                            if self.seen_rare_vehicle_ids.len() > 32 {
+                                self.seen_rare_vehicle_ids.remove(0);
+                            }
+                        }
+                        if let Some(race_track) = self.resolve_smart_track(true) {
+                            if self.start_smart_vinheta(VinhetaContext::RareCar, 0.24, Some(race_track)) {
+                                self.last_smart_scene_secs = now;
+                                return true;
+                            }
+                        }
+                    }
+                    RareCarAction::QueueOutro => {
+                        if self.game_ctx.vehicle_id != 0 {
+                            self.seen_rare_vehicle_ids.push(self.game_ctx.vehicle_id);
+                            if self.seen_rare_vehicle_ids.len() > 32 {
+                                self.seen_rare_vehicle_ids.remove(0);
+                            }
+                        }
+                        self.queued_smart_scene = Some(PendingSmartScene::RareCarRace);
+                    }
+                    RareCarAction::Ignore => {}
+                }
+
+                if self.game_ctx.in_vehicle
+                    && !self.in_active_chase_scene
+                    && self
+                        .wanted_high_since_secs
+                        .map(|t| now - t >= 6.0)
+                        .unwrap_or(false)
+                    && now - self.last_smart_scene_secs >= self.smart_cfg.scene_cooldown_secs
+                {
+                    if let Some(chase_track) = self.resolve_smart_track(false) {
+                        if self.start_smart_vinheta(VinhetaContext::Wanted, 0.24, Some(chase_track)) {
+                            self.in_active_chase_scene = true;
+                            self.last_smart_scene_secs = now;
+                            return true;
+                        }
+                    }
+                }
+            }
 
             // 1. Standard Broadcast DJ Outro-to-Intro Crossfade
-            if !self.vinheta_triggered_for_track
-                && self.songs_since_vinheta + 1 >= st.vinheta_every
+            if has_station_vinhetas
+                && !self.vinheta_triggered_for_track
+                && self.songs_since_vinheta + 1 >= st_vinheta_every
                 && self.current_duration >= 10.0
             {
                 let (outro_lead, _) = compute_vinheta_timings(self.current_duration, 4.0);
@@ -2894,21 +3414,77 @@ impl EngineState {
                 }
             }
 
-            // 2. Cinematic Live Mid-Drive Contextual DJ Moment
-            let now = self.now_secs();
-            let live_ready = now - self.last_any_vinheta_secs >= 240.0
+            let slow_mo_cinematic = self.game_ctx.stunt_jump || self.game_ctx.slow_mo;
+
+            // 2. Smart Reactions Without Cutting Music (Speaker, Headphones, AirJump, Crash)
+            if self.smart_radio_enabled
+                && !slow_mo_cinematic
+                && !self.vinheta_triggered_for_track
+                && now - self.last_smart_reaction_secs >= self.smart_cfg.reaction_cooldown_secs
+                && now - self.last_any_vinheta_secs >= 120.0
+                && rem >= 12.0
+                && self.current_duration >= 30.0
+            {
+                if self
+                    .speaker_since_secs
+                    .map(|t| now - t >= 22.0)
+                    .unwrap_or(false)
+                    && (self.last_acoustic_mode == 2 || self.game_ctx.speaker_active)
+                {
+                    if self.start_smart_vinheta(VinhetaContext::Speaker, 0.28, None) {
+                        self.last_smart_reaction_secs = now;
+                        return true;
+                    }
+                } else if self
+                    .headphones_since_secs
+                    .map(|t| now - t >= 25.0)
+                    .unwrap_or(false)
+                    && self.game_ctx.headphones_active
+                    && !self.game_ctx.in_vehicle
+                {
+                    if self.start_smart_vinheta(VinhetaContext::Headphones, 0.28, None) {
+                        self.last_smart_reaction_secs = now;
+                        return true;
+                    }
+                } else if self.air_jump.is_ready(
+                    self.game_ctx.in_vehicle,
+                    self.game_ctx.airborne,
+                    self.game_ctx.stunt_jump,
+                    self.game_ctx.slow_mo,
+                    now,
+                ) {
+                    self.air_jump.consume_ready();
+                    if self.start_smart_vinheta(VinhetaContext::AirJump, 0.28, None) {
+                        self.last_smart_reaction_secs = now;
+                        return true;
+                    }
+                } else if self.game_ctx.crash_pulse > self.last_crash_pulse && self.game_ctx.in_vehicle {
+                    self.last_crash_pulse = self.game_ctx.crash_pulse;
+                    if !self.air_jump.is_crash_suppressed(now)
+                        && self.start_smart_vinheta(VinhetaContext::Crash, 0.28, None)
+                    {
+                        self.last_smart_reaction_secs = now;
+                        return true;
+                    }
+                }
+            }
+
+            // 3. Cinematic Live Mid-Drive Contextual DJ Moment
+            let live_ready = !slow_mo_cinematic
+                && now - self.last_any_vinheta_secs >= 240.0
                 && now - self.station_tuned_at_secs >= 25.0
                 && elapsed >= 22.0
                 && rem >= 22.0
                 && self.current_duration >= 48.0;
-            if live_ready && !self.vinheta_triggered_for_track {
+            if has_station_vinhetas && live_ready && !self.vinheta_triggered_for_track {
                 let wanted_hit = self.game_ctx.wanted > 0;
                 let speed_hit = self
                     .high_speed_since_secs
                     .map(|t| now - t >= 2.5)
                     .unwrap_or(false);
                 let rain_hit = self.rain_since_secs.map(|t| now - t >= 2.0).unwrap_or(false);
-                let drive_hit = self.game_ctx.speed_kmh >= 30.0
+                let drive_hit = self.game_ctx.in_vehicle
+                    && self.game_ctx.speed_kmh >= 30.0
                     && self
                         .driving_since_secs
                         .map(|t| now - t >= 4.0)
@@ -3347,32 +3923,41 @@ impl EngineState {
         }
         let forward = delta > 0;
         if forward {
-            if let Some((target_sidx, target_tidx)) = self.forced_next_track.take() {
-                if let (Some(cur_sidx), Some(target_st)) =
-                    (self.active_station_idx, self.stations.get(target_sidx))
-                {
-                    if let Some(track) = target_st.tracks.get(target_tidx).cloned() {
-                        if target_sidx != cur_sidx {
-                            self.pending_next_station = Some(self.stations[cur_sidx].id.clone());
-                        }
-                        self.active_station_idx = Some(target_sidx);
-                        self.track_index = target_tidx;
-                        self.user_paused = false;
-                        if let Some(Some(clock)) = self.radio_clocks.get_mut(target_sidx) {
-                            if let Some(cpos) =
-                                clock.order.iter().position(|&id| id == target_tidx)
-                            {
-                                clock.cursor = cpos;
+            if let Some(forced) = self.forced_next_track.take() {
+                match forced {
+                    ForcedNextTrack::Station(target_sidx, target_tidx) => {
+                        if let (Some(cur_sidx), Some(target_st)) =
+                            (self.active_station_idx, self.stations.get(target_sidx))
+                        {
+                            if let Some(track) = target_st.tracks.get(target_tidx).cloned() {
+                                if target_sidx != cur_sidx {
+                                    self.pending_next_station = Some(self.stations[cur_sidx].id.clone());
+                                }
+                                self.active_station_idx = Some(target_sidx);
+                                self.track_index = target_tidx;
+                                self.user_paused = false;
+                                if let Some(Some(clock)) = self.radio_clocks.get_mut(target_sidx) {
+                                    if let Some(cpos) =
+                                        clock.order.iter().position(|&id| id == target_tidx)
+                                    {
+                                        clock.cursor = cpos;
+                                    }
+                                    clock.paused_elapsed = None;
+                                    clock.track_started_at = Instant::now();
+                                }
+                                let is_radio = target_st.mode == StationMode::Radio;
+                                if is_radio {
+                                    self.record_recent_track(target_sidx, &track);
+                                }
+                                let _ = self.play_track_info(&track, 0.0, false, false, is_radio);
+                                self.mark_state_dirty();
+                                return;
                             }
-                            clock.paused_elapsed = None;
-                            clock.track_started_at = Instant::now();
                         }
-                        let is_radio = target_st.mode == StationMode::Radio;
-                        if is_radio {
-                            self.record_recent_track(target_sidx, &track);
-                        }
-                        let _ = self.play_track_info(&track, 0.0, false, false, is_radio);
-                        self.mark_state_dirty();
+                    }
+                    ForcedNextTrack::External(track) => {
+                        self.user_paused = false;
+                        let _ = self.play_track_info(&track, 0.0, false, false, false);
                         return;
                     }
                 }
@@ -3673,6 +4258,50 @@ impl EngineState {
         } else {
             self.driving_since_secs = None;
         }
+        if ctx.in_vehicle && ctx.wanted >= 2 {
+            if self.wanted_high_since_secs.is_none() {
+                self.wanted_high_since_secs = Some(now);
+            }
+            self.wanted_clear_since_secs = None;
+        } else {
+            self.wanted_high_since_secs = None;
+            if self.in_active_chase_scene && ctx.wanted == 0 {
+                let clear_since = *self.wanted_clear_since_secs.get_or_insert(now);
+                if now - clear_since >= 4.0 {
+                    self.in_active_chase_scene = false;
+                    self.wanted_clear_since_secs = None;
+                    if self.smart_radio_enabled {
+                        self.queued_smart_scene = Some(PendingSmartScene::ChaseEscaped);
+                    }
+                }
+            } else {
+                self.wanted_clear_since_secs = None;
+            }
+        }
+        self.air_jump.update(
+            ctx.in_vehicle,
+            ctx.airborne,
+            ctx.stunt_jump,
+            ctx.slow_mo,
+            now,
+        );
+        if ctx.speaker_active || self.last_acoustic_mode == 2 {
+            if self.speaker_since_secs.is_none() {
+                self.speaker_since_secs = Some(now);
+            }
+        } else {
+            self.speaker_since_secs = None;
+        }
+        if ctx.headphones_active && !ctx.in_vehicle {
+            if self.headphones_since_secs.is_none() {
+                self.headphones_since_secs = Some(now);
+            }
+        } else {
+            self.headphones_since_secs = None;
+        }
+        if !ctx.in_vehicle {
+            self.last_crash_pulse = ctx.crash_pulse;
+        }
         self.game_ctx = ctx;
         if self.is_in_club_playback() {
             self.cancel_active_vinheta_for_club();
@@ -3691,6 +4320,8 @@ impl EngineState {
         let unpacked = crate::stations::unpack_dropped_packs(&self.stations_dir);
         crate::stations::sync_clubs_json(&self.scripts_dir, &self.stations_dir);
         self.clubs_gen = self.clubs_gen.wrapping_add(1);
+        self.smart_cfg = load_smart_radio_config(&self.stations_dir);
+        self.smart_pool = scan_smart_radio_pool(&self.stations_dir);
         self.stations = scan_stations(&self.stations_dir);
         self.station_covers = Self::decode_station_covers(&mut self.stations);
         Self::export_wheel_tiles(&self.scripts_dir, &self.stations, &self.station_covers);
@@ -4143,6 +4774,15 @@ impl EngineState {
                 wanted,
                 in_vehicle,
                 in_club,
+                vehicle_model,
+                vehicle_id,
+                vehicle_is_rare,
+                airborne,
+                stunt_jump,
+                slow_mo,
+                crash_pulse,
+                speaker_active,
+                headphones_active,
             } => self.set_context(GameContext {
                 hour,
                 rain,
@@ -4150,6 +4790,15 @@ impl EngineState {
                 wanted,
                 in_vehicle,
                 in_club,
+                vehicle_model,
+                vehicle_id,
+                vehicle_is_rare,
+                airborne,
+                stunt_jump,
+                slow_mo,
+                crash_pulse,
+                speaker_active,
+                headphones_active,
             }),
             PlayerCmd::SetMode { car_only, notify } => {
                 self.car_only = car_only;
@@ -4161,6 +4810,35 @@ impl EngineState {
                     };
                     self.render_custom_toast("ViceWaves", msg, Some("#38bdf8"));
                 }
+            }
+            PlayerCmd::ToggleSmartRadio { notify } => {
+                self.smart_radio_enabled = !self.smart_radio_enabled;
+                self.persisted.smart_radio_enabled = self.smart_radio_enabled;
+                self.smart_cfg.enabled = self.smart_radio_enabled;
+                save_smart_radio_config(&self.stations_dir, &self.smart_cfg);
+                if !self.smart_radio_enabled {
+                    self.queued_smart_scene = None;
+                }
+                self.mark_state_dirty();
+                if notify {
+                    let (msg, accent) = if self.smart_radio_enabled {
+                        ("Rádio Inteligente: Suave (Ativado)", "#22c55e")
+                    } else {
+                        ("Rádio Inteligente: Desligado", "#f59e0b")
+                    };
+                    self.render_custom_toast("ViceWaves [I]", msg, Some(accent));
+                }
+            }
+            PlayerCmd::ToggleRareVehicle { model, label } => {
+                let added = toggle_rare_vehicle_model(&mut self.smart_cfg, &model);
+                save_smart_radio_config(&self.stations_dir, &self.smart_cfg);
+                let disp = if label.trim().is_empty() { model.trim() } else { label.trim() };
+                let (title, msg, accent) = if added {
+                    ("Carro Raro Salvo [R]", format!("{disp} agora toca som de corrida!"), "#ff2e93")
+                } else {
+                    ("Carro Raro Removido [R]", format!("{disp} voltou para carro comum"), "#94a3b8")
+                };
+                self.render_custom_toast(title, &msg, Some(accent));
             }
             PlayerCmd::SetEnabled { enabled, notify } => {
                 self.mod_enabled = enabled;
@@ -5326,6 +6004,7 @@ mod tests {
             wanted: 2,
             in_vehicle: true,
             in_club: false,
+            ..GameContext::default()
         };
         assert_eq!(
             select_radio_vinheta_idx(&clips, &wanted_ctx, &cd, &[], 300.0, false, &mut rng),
@@ -5542,6 +6221,67 @@ mod tests {
                 &clips, &ctx, &cd, &clip_cd, &[], 925.0, false, &mut rng
             ),
             Some(0)
+        );
+    }
+
+    #[test]
+    fn smart_env_gate_blocks_car_tags_on_speaker_and_headphones_and_blocks_all_in_club() {
+        let speaker_ctx = GameContext {
+            speaker_active: true,
+            speed_kmh: 150.0,
+            ..GameContext::default()
+        };
+        assert!(is_context_allowed_in_env(VinhetaContext::Speaker, &speaker_ctx, 2));
+        assert!(is_context_allowed_in_env(VinhetaContext::General, &speaker_ctx, 2));
+        assert!(!is_context_allowed_in_env(VinhetaContext::Driving, &speaker_ctx, 2));
+        assert!(!is_context_allowed_in_env(VinhetaContext::RareCar, &speaker_ctx, 2));
+        assert!(!is_context_allowed_in_env(VinhetaContext::Headphones, &speaker_ctx, 2));
+
+        let phone_ctx = GameContext {
+            headphones_active: true,
+            in_vehicle: false,
+            ..GameContext::default()
+        };
+        assert!(is_context_allowed_in_env(VinhetaContext::Headphones, &phone_ctx, 0));
+        assert!(is_context_allowed_in_env(VinhetaContext::Wanted, &phone_ctx, 0));
+        assert!(!is_context_allowed_in_env(VinhetaContext::Speaker, &phone_ctx, 0));
+        assert!(!is_context_allowed_in_env(VinhetaContext::Driving, &phone_ctx, 0));
+
+        let club_ctx = GameContext {
+            in_club: true,
+            speaker_active: true,
+            ..GameContext::default()
+        };
+        assert!(!is_context_allowed_in_env(VinhetaContext::General, &club_ctx, 1));
+        assert!(!is_context_allowed_in_env(VinhetaContext::Speaker, &club_ctx, 0));
+    }
+
+    #[test]
+    fn rare_car_smooth_rule_immediate_early_and_queued_mid_song() {
+        assert_eq!(
+            decide_rare_car_action(true, true, true, 101, &[], 500.0, 0.0, 480.0, 8.0, 100.0),
+            RareCarAction::TriggerNow
+        );
+        assert_eq!(
+            decide_rare_car_action(true, true, true, 102, &[], 500.0, 0.0, 480.0, 75.0, 100.0),
+            RareCarAction::QueueOutro
+        );
+        assert_eq!(
+            decide_rare_car_action(false, true, true, 103, &[], 500.0, 0.0, 480.0, 4.0, 100.0),
+            RareCarAction::Ignore
+        );
+    }
+
+    #[test]
+    fn rare_car_memory_prevents_retrigger_for_same_vehicle() {
+        let seen = vec![777u64, 888u64];
+        assert_eq!(
+            decide_rare_car_action(true, true, true, 777, &seen, 900.0, 0.0, 480.0, 3.0, 100.0),
+            RareCarAction::Ignore
+        );
+        assert_eq!(
+            decide_rare_car_action(true, true, true, 999, &seen, 900.0, 0.0, 480.0, 3.0, 100.0),
+            RareCarAction::TriggerNow
         );
     }
 
@@ -5977,5 +6717,52 @@ mod tests {
             (out_secs - 30.0).abs() < 0.05,
             "podcast/non-smooth track should not be trimmed early, got {out_secs:.2}s"
         );
+    }
+
+    #[test]
+    fn air_jump_waits_for_landing_and_slow_mo_exit_and_suppresses_crash() {
+        let mut t = AirJumpTracker::default();
+
+        // 1. Mid-air + stunt jump + slow-mo (for 3+ seconds) -> never ready
+        t.update(true, true, true, true, 10.0);
+        assert!(!t.is_ready(true, true, true, true, 10.0));
+        t.update(true, true, true, true, 13.0);
+        assert!(!t.is_ready(true, true, true, true, 13.0));
+
+        // 2. Touched ground, but slow-mo is still finishing -> still not ready
+        t.update(true, false, true, true, 13.5);
+        assert!(!t.is_ready(true, false, true, true, 13.5));
+
+        // 3. Slow-mo & stunt camera exit at t=14.0 -> settles 0.45s later + suppresses crash for 3.0s
+        t.update(true, false, false, false, 14.0);
+        assert!(t.is_crash_suppressed(14.5));
+        assert!(t.is_crash_suppressed(16.9));
+        assert!(!t.is_crash_suppressed(17.1));
+        assert!(!t.is_ready(true, false, false, false, 14.2));
+        assert!(t.is_ready(true, false, false, false, 14.46));
+
+        t.consume_ready();
+        assert!(!t.is_ready(true, false, false, false, 14.5));
+    }
+
+    #[test]
+    fn air_jump_normal_ramp_vs_bump_and_expiration() {
+        let mut t = AirJumpTracker::default();
+
+        // Short < 1.1s bump without stunt/slow-mo -> ignored
+        t.update(true, true, false, false, 20.0);
+        t.update(true, false, false, false, 20.8);
+        assert!(!t.is_ready(true, false, false, false, 22.0));
+        assert!(!t.is_crash_suppressed(21.0));
+
+        // Normal >= 1.1s ramp jump without stunt cam -> ready 0.65s after landing, expires after 4.0s
+        t.update(true, true, false, false, 30.0);
+        assert!(!t.is_ready(true, true, false, false, 31.5));
+        t.update(true, false, false, false, 31.5);
+        assert!(!t.is_ready(true, false, false, false, 32.0));
+        assert!(t.is_ready(true, false, false, false, 32.16));
+
+        // Expired after settle (0.65s) + 4.0s window -> drops cleanly without firing late
+        assert!(!t.is_ready(true, false, false, false, 36.2));
     }
 }

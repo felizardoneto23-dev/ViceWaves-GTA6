@@ -58,6 +58,12 @@ pub enum VinhetaContext {
     Wanted,
     Club,
     Driving,
+    Speaker,
+    Headphones,
+    RareCar,
+    ChaseEscaped,
+    AirJump,
+    Crash,
     PodcastIntro,
     PodcastOutro,
 }
@@ -114,7 +120,11 @@ pub struct SavedStationProgress {
     pub position_secs: f64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
     pub volume: Option<f32>,
     pub last_station: Option<String>,
@@ -123,6 +133,194 @@ pub struct PersistedState {
     pub recent_tracks: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub recent_vinhetas: HashMap<String, Vec<String>>,
+    #[serde(default = "default_true")]
+    pub smart_radio_enabled: bool,
+}
+
+impl Default for PersistedState {
+    fn default() -> Self {
+        Self {
+            volume: None,
+            last_station: None,
+            progress: HashMap::new(),
+            recent_tracks: HashMap::new(),
+            recent_vinhetas: HashMap::new(),
+            smart_radio_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmartRadioConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub rare_vehicle_models: Vec<String>,
+    #[serde(default)]
+    pub race_track_queries: Vec<String>,
+    #[serde(default)]
+    pub chase_track_queries: Vec<String>,
+    #[serde(default = "default_scene_cooldown_secs")]
+    pub scene_cooldown_secs: f64,
+    #[serde(default = "default_reaction_cooldown_secs")]
+    pub reaction_cooldown_secs: f64,
+}
+
+fn default_scene_cooldown_secs() -> f64 {
+    480.0
+}
+
+fn default_reaction_cooldown_secs() -> f64 {
+    180.0
+}
+
+impl Default for SmartRadioConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rare_vehicle_models: Vec::new(),
+            race_track_queries: vec![
+                "Tokyo Drift".to_string(),
+                "Six Days".to_string(),
+                "Gasolina".to_string(),
+                "Danza Kuduro".to_string(),
+                "Bandolero".to_string(),
+                "See You Again".to_string(),
+                "Sandstorm".to_string(),
+                "Numb Encore".to_string(),
+            ],
+            chase_track_queries: vec![
+                "Six Days".to_string(),
+                "Tokyo Drift".to_string(),
+                "Highway to Hell".to_string(),
+                "Smells Like Teen Spirit".to_string(),
+                "In The End".to_string(),
+                "Rock The House".to_string(),
+                "Levels".to_string(),
+                "Animals".to_string(),
+            ],
+            scene_cooldown_secs: 480.0,
+            reaction_cooldown_secs: 180.0,
+        }
+    }
+}
+
+impl SmartRadioConfig {
+    pub fn is_rare_model(&self, model: &str) -> bool {
+        let trimmed = model.trim();
+        !trimmed.is_empty()
+            && self
+                .rare_vehicle_models
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(trimmed))
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SmartRadioPool {
+    pub race_tracks: Vec<TrackInfo>,
+    pub chase_tracks: Vec<TrackInfo>,
+    pub vinhetas: Vec<VinhetaClip>,
+}
+
+fn smart_dir_path(stations_dir: &Path) -> PathBuf {
+    stations_dir.join("_smart")
+}
+
+pub fn load_smart_radio_config(stations_dir: &Path) -> SmartRadioConfig {
+    let smart_dir = smart_dir_path(stations_dir);
+    for sub in ["corrida", "fuga", "vinhetas"] {
+        let _ = fs::create_dir_all(smart_dir.join(sub));
+    }
+    let cfg_path = smart_dir.join("smart_radio.json");
+    if let Ok(raw) = fs::read_to_string(&cfg_path) {
+        if let Ok(parsed) = serde_json::from_str::<SmartRadioConfig>(&raw) {
+            return parsed;
+        }
+    }
+    let def = SmartRadioConfig::default();
+    save_smart_radio_config(stations_dir, &def);
+    def
+}
+
+pub fn save_smart_radio_config(stations_dir: &Path, cfg: &SmartRadioConfig) {
+    let smart_dir = smart_dir_path(stations_dir);
+    let _ = fs::create_dir_all(&smart_dir);
+    let cfg_path = smart_dir.join("smart_radio.json");
+    if let Ok(json) = serde_json::to_string_pretty(cfg) {
+        let _ = fs::write(cfg_path, json);
+    }
+}
+
+pub fn toggle_rare_vehicle_model(cfg: &mut SmartRadioConfig, model: &str) -> bool {
+    let normalized = model.trim().to_ascii_uppercase();
+    if normalized.is_empty() {
+        return false;
+    }
+    if let Some(pos) = cfg
+        .rare_vehicle_models
+        .iter()
+        .position(|m| m.eq_ignore_ascii_case(&normalized))
+    {
+        cfg.rare_vehicle_models.remove(pos);
+        false
+    } else {
+        cfg.rare_vehicle_models.push(normalized);
+        true
+    }
+}
+
+fn build_track_info_from_path(path: PathBuf, is_hit: bool) -> TrackInfo {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Faixa");
+    let (fb_title, fb_artist) = split_filename_artist_title(stem);
+    let (tag_title, tag_artist, duration_secs) = probe_track_meta(&path);
+    let (title, artist) = normalize_title_artist(tag_title, tag_artist, fb_title, fb_artist);
+    TrackInfo {
+        path,
+        title,
+        artist,
+        duration_secs,
+        is_hit,
+    }
+}
+
+pub fn scan_smart_radio_pool(stations_dir: &Path) -> SmartRadioPool {
+    let smart_dir = smart_dir_path(stations_dir);
+    let race_tracks = collect_sorted_audio_paths(&smart_dir.join("corrida"))
+        .into_iter()
+        .map(|p| build_track_info_from_path(p, true))
+        .collect();
+    let chase_tracks = collect_sorted_audio_paths(&smart_dir.join("fuga"))
+        .into_iter()
+        .map(|p| build_track_info_from_path(p, true))
+        .collect();
+    let v_dir = smart_dir.join("vinhetas");
+    let mut vinhetas = scan_vinheta_dir(&v_dir, &[]);
+    if let Ok(rd) = fs::read_dir(&v_dir) {
+        let mut child_dirs: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        child_dirs.sort_by(|a, b| {
+            let an = a.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let bn = b.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            natural_cmp(an, bn)
+        });
+        for child in child_dirs {
+            let cname = child.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let ctxs = parse_context_folder(cname);
+            vinhetas.extend(scan_vinheta_dir(&child, &ctxs));
+        }
+    }
+    SmartRadioPool {
+        race_tracks,
+        chase_tracks,
+        vinhetas,
+    }
 }
 
 /// Resolves `<runner>/scripts/vicewaves_stations` reliably even under shadow-copy plugin loading.
@@ -168,12 +366,14 @@ pub fn scan_stations(stations_dir: &Path) -> Vec<Station> {
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| {
-                p.is_dir()
-                    && !p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("")
-                        .starts_with('.')
+                if !p.is_dir() {
+                    return false;
+                }
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                !name.is_empty()
+                    && !name.starts_with('.')
+                    && !name.starts_with('_')
+                    && !name.eq_ignore_ascii_case("packs")
             })
             .collect(),
         Err(_) => return Vec::new(),
@@ -411,6 +611,12 @@ pub fn parse_vinheta_context_token(raw: &str) -> Option<VinhetaContext> {
         "carro" | "driving" | "dirigindo" | "estrada" | "volante" | "role" => {
             Some(VinhetaContext::Driving)
         }
+        "caixinha" | "speaker" | "boombox" => Some(VinhetaContext::Speaker),
+        "fone" | "fones" | "ape" | "headphones" => Some(VinhetaContext::Headphones),
+        "raro" | "supercarro" | "nave" | "velozes" => Some(VinhetaContext::RareCar),
+        "escapou" | "despistou" | "alivio" => Some(VinhetaContext::ChaseEscaped),
+        "salto" | "rampa" | "voo" => Some(VinhetaContext::AirJump),
+        "batida" | "colisao" | "pancada" => Some(VinhetaContext::Crash),
         "abertura" | "intro" | "inicio" | "comeco" | "opening" => {
             Some(VinhetaContext::PodcastIntro)
         }
@@ -1592,6 +1798,47 @@ mod tests {
         assert_eq!(by_name("sirene").contexts, vec![VinhetaContext::Wanted]);
         assert_eq!(by_name("inicio_ep").contexts, vec![VinhetaContext::PodcastIntro]);
         assert_eq!(by_name("fim_ep").contexts, vec![VinhetaContext::PodcastOutro]);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scan_stations_ignores_smart_and_packs_directories() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vicewaves_smart_ignore_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("01_CDR_2000")).unwrap();
+        fs::create_dir_all(tmp.join("_smart").join("corrida")).unwrap();
+        fs::create_dir_all(tmp.join("packs")).unwrap();
+        fs::write(tmp.join("01_CDR_2000").join("song.wav"), b"notwav").unwrap();
+        fs::write(tmp.join("_smart").join("corrida").join("race.wav"), b"notwav").unwrap();
+
+        let stations = scan_stations(&tmp);
+        assert_eq!(stations.len(), 1);
+        assert_eq!(stations[0].id, "01_CDR_2000");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn smart_radio_toggle_rare_model_persists_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vicewaves_smart_cfg_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let mut cfg = load_smart_radio_config(&tmp);
+        assert!(cfg.enabled);
+        assert!(toggle_rare_vehicle_model(&mut cfg, "0x1a2b3c"));
+        assert!(cfg.is_rare_model("0x1A2B3C"));
+        save_smart_radio_config(&tmp, &cfg);
+
+        let reloaded = load_smart_radio_config(&tmp);
+        assert!(reloaded.is_rare_model("0x1a2b3c"));
+        assert!(!toggle_rare_vehicle_model(&mut cfg, "0X1A2B3C"));
+        assert!(!cfg.is_rare_model("0x1A2B3C"));
 
         let _ = fs::remove_dir_all(&tmp);
     }
