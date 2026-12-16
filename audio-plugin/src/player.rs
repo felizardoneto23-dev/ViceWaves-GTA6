@@ -578,6 +578,12 @@ fn compute_podcast_intro_lead(vinheta_dur: f64) -> f64 {
     }
 }
 
+/// Returns `true` when DJ vinhetas are allowed for the current playback mode.
+/// Nightclubs/bars (`in_club` or `acoustic_mode == 1` / `ClubPA`) play continuous non-stop music.
+fn allow_vinhetas_for_mode(in_club: bool, acoustic_mode: u8) -> bool {
+    !in_club && acoustic_mode != 1
+}
+
 fn vinheta_context_cooldown_secs(ctx: VinhetaContext) -> f64 {
     match ctx {
         VinhetaContext::Wanted => 120.0,
@@ -2007,7 +2013,6 @@ struct EngineState {
     high_speed_since_secs: Option<f64>,
     rain_since_secs: Option<f64>,
     driving_since_secs: Option<f64>,
-    club_since_secs: Option<f64>,
     forced_next_track: Option<(usize, usize)>,
     podcast_pending_episode: Option<(usize, f64)>,
     vinheta_is_podcast_intro: bool,
@@ -2113,7 +2118,6 @@ impl EngineState {
             high_speed_since_secs: None,
             rain_since_secs: None,
             driving_since_secs: None,
-            club_since_secs: None,
             forced_next_track: None,
             podcast_pending_episode: None,
             vinheta_is_podcast_intro: false,
@@ -2522,7 +2526,26 @@ impl EngineState {
         self.sync_spatial_controls();
     }
 
+    fn is_in_club_playback(&self) -> bool {
+        !allow_vinhetas_for_mode(self.game_ctx.in_club, self.last_acoustic_mode)
+    }
+
+    fn cancel_active_vinheta_for_club(&mut self) {
+        if self.vinheta_sink.is_some() || self.is_vinheta || self.waiting_next_track_for_vinheta {
+            let need_track = self.sink.is_none() || self.waiting_next_track_for_vinheta;
+            self.forced_next_track = None;
+            self.podcast_pending_episode = None;
+            self.clear_vinheta();
+            if need_track && self.active_station_idx.is_some() && self.sink.is_none() {
+                self.step_track(true, false);
+            }
+        }
+    }
+
     fn start_vinheta_clip(&mut self, sidx: usize, clip_idx: usize, duck_level: f32) -> bool {
+        if self.is_in_club_playback() {
+            return false;
+        }
         let Some(clip) = self
             .stations
             .get(sidx)
@@ -2655,6 +2678,13 @@ impl EngineState {
         if self.user_paused || self.auto_paused {
             return false;
         }
+        if self.is_in_club_playback() {
+            if self.vinheta_sink.is_some() || self.is_vinheta || self.waiting_next_track_for_vinheta {
+                self.cancel_active_vinheta_for_club();
+                return true;
+            }
+            return false;
+        }
 
         if self.vinheta_sink.as_ref().map(|s| s.empty()).unwrap_or(false) {
             let need_next = self.waiting_next_track_for_vinheta;
@@ -2740,13 +2770,12 @@ impl EngineState {
                     .map(|t| now - t >= 2.5)
                     .unwrap_or(false);
                 let rain_hit = self.rain_since_secs.map(|t| now - t >= 2.0).unwrap_or(false);
-                let club_hit = self.club_since_secs.map(|t| now - t >= 4.0).unwrap_or(false);
                 let drive_hit = self.game_ctx.speed_kmh >= 30.0
                     && self
                         .driving_since_secs
                         .map(|t| now - t >= 4.0)
                         .unwrap_or(false);
-                if wanted_hit || speed_hit || rain_hit || club_hit || drive_hit {
+                if wanted_hit || speed_hit || rain_hit || drive_hit {
                     if self.start_radio_vinheta_contextual(sidx, true, 0.25) {
                         if self.forced_next_track.is_some() {
                             // DJ announced a specific song ("vou tocar uma música pra tu curtir, receba!"):
@@ -3233,6 +3262,7 @@ impl EngineState {
         }
 
         if allow_vinheta
+            && !self.is_in_club_playback()
             && delta.abs() == 1
             && !self.vinheta_triggered_for_track
             && mode == StationMode::Radio
@@ -3248,6 +3278,7 @@ impl EngineState {
         }
 
         if allow_vinheta
+            && !self.is_in_club_playback()
             && delta == 1
             && !self.vinheta_triggered_for_track
             && mode == StationMode::Podcast
@@ -3438,6 +3469,9 @@ impl EngineState {
         self.last_acoustic_mode = acoustic_mode;
         self.last_reverb = reverb;
         self.sync_spatial_controls();
+        if self.is_in_club_playback() {
+            self.cancel_active_vinheta_for_club();
+        }
         let prev_auto = self.auto_paused;
         self.auto_paused = auto_pause;
         if prev_auto != auto_pause {
@@ -3501,14 +3535,10 @@ impl EngineState {
         } else {
             self.driving_since_secs = None;
         }
-        if ctx.in_club {
-            if self.club_since_secs.is_none() {
-                self.club_since_secs = Some(now);
-            }
-        } else {
-            self.club_since_secs = None;
-        }
         self.game_ctx = ctx;
+        if self.is_in_club_playback() {
+            self.cancel_active_vinheta_for_club();
+        }
     }
 
     fn rescan(&mut self) -> usize {
@@ -5272,6 +5302,15 @@ mod tests {
         assert_eq!(compute_podcast_intro_lead(0.8), 0.35);
         assert!((compute_podcast_intro_lead(4.0) - 0.88).abs() < 1e-6);
         assert_eq!(compute_podcast_intro_lead(10.0), 1.4);
+    }
+
+    #[test]
+    fn club_mode_disables_vinhetas_while_car_and_speaker_allow_them() {
+        assert!(allow_vinhetas_for_mode(false, 0)); // CarCabin
+        assert!(allow_vinhetas_for_mode(false, 2)); // SmallSpeaker
+        assert!(!allow_vinhetas_for_mode(true, 0)); // in_club flag active
+        assert!(!allow_vinhetas_for_mode(false, 1)); // ClubPA DSP active
+        assert!(!allow_vinhetas_for_mode(true, 1)); // both active
     }
 
     struct PanickingSource {
