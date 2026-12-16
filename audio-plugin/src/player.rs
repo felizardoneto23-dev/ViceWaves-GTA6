@@ -2488,12 +2488,12 @@ impl EngineState {
         Self::export_wheel_tiles(&scripts_dir, &stations, &station_covers);
         let mut default_wheel_slots: Vec<String> = Vec::new();
         for st in &stations {
-            if default_wheel_slots.len() < 4 && st.wheel == Some(true) {
+            if default_wheel_slots.len() < 16 && st.wheel == Some(true) {
                 default_wheel_slots.push(st.id.clone());
             }
         }
         for st in &stations {
-            if default_wheel_slots.len() < 4
+            if default_wheel_slots.len() < 16
                 && !default_wheel_slots.contains(&st.id)
                 && st.wheel != Some(false)
                 && !st.club

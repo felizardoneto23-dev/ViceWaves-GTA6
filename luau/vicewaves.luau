@@ -143,7 +143,20 @@ type WheelSlotBinding = {
 
 local GRID_COLS = 4
 local MAX_VISIBLE_ROWS = 2
-local MAX_WHEEL_STATIONS = 4
+-- VISE aceita ate 16 estacoes nossas na roda nativa (docs/ui/radio.md): cada uma toma o lugar
+-- de uma radio original, da vaga 20 (WKTT) descendo, sempre vizinhas.
+-- Vagas da roda que o ViceWaves usa, em ordem. 20..17: o VISE troca a radio na tabela do jogo
+-- (station_add). Abaixo de 17 essa troca derruba o jogo (testado: vaga 16 = radio_the_wipe), entao
+-- nelas so trocamos nome e capa da radio original, sem mexer na tabela. A 11 fica de fora: o mod nao
+-- sabe o nome dela, e sem nome nao da para trocar a capa.
+local WHEEL_SLOT_ORDER: { number } = { 20, 19, 18, 17, 16, 15, 14, 13, 12, 10, 9, 8, 7, 6, 5, 4 }
+local WHEEL_PUBLISH_MIN_SLOT = 17
+local MAX_WHEEL_STATIONS = #WHEEL_SLOT_ORDER
+local function wheel_slot_at(i: number): number
+    return WHEEL_SLOT_ORDER[i] or -1
+end
+local wheel_stock_logged = false
+local wheel_slot_refused: { [number]: boolean } = {}
 local TOAST_SECONDS = 4.5
 
 local state: PlaybackState = {
@@ -633,7 +646,7 @@ end
 local function emit_ui_state()
     local slots: { string } = {}
     for i = 1, MAX_WHEEL_STATIONS do
-        local b = wheel_by_slot[20 - (i - 1)]
+        local b = wheel_by_slot[wheel_slot_at(i)]
         if b ~= nil then
             table.insert(slots, b.station_id)
         end
@@ -1058,7 +1071,7 @@ end
 
 local function get_wheel_slot_for_station(station_id: string): number?
     for i = 1, MAX_WHEEL_STATIONS do
-        local b = wheel_by_slot[20 - (i - 1)]
+        local b = wheel_by_slot[wheel_slot_at(i)]
         if b ~= nil and b.station_id == station_id then
             return i
         end
@@ -1118,6 +1131,18 @@ local function try_setup_native_wheel(dt: number)
     -- 3. Otherwise the first non-club stations (unless `wheel = false`)
     local wheel_picks: { { st: StationSummary, tile_idx: number } } = {}
     local picked_ids: { [string]: boolean } = {}
+    -- Pasta sem musica nao entra na roda (apareceria como "Pasta vazia").
+    local function wheel_eligible(st: StationSummary): boolean
+        return st.wheel ~= false and not st.club and st.track_count > 0
+    end
+    -- Estacao de conversa (podcast) primeiro: ela cai na vaga 20, a WKTT, que e radio de conversa
+    -- no jogo. Assim as estacoes de musica ficam em vagas de musica e o R2 de dancar aparece nelas.
+    for idx, st in ipairs(state.stations) do
+        if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) and st.mode == "podcast" then
+            table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
+            picked_ids[st.id] = true
+        end
+    end
     local saved_slots = vise.storage.get("wheel_slots")
     if type(saved_slots) == "table" then
         for _, sid in ipairs(saved_slots) do
@@ -1139,7 +1164,7 @@ local function try_setup_native_wheel(dt: number)
         end
     end
     for idx, st in ipairs(state.stations) do
-        if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and st.wheel ~= false and not st.club then
+        if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) then
             table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
             picked_ids[st.id] = true
         end
@@ -1147,11 +1172,32 @@ local function try_setup_native_wheel(dt: number)
 
     local lookup = ensure_stock_hash_table()
     local registered_any = false
+    -- Uma estacao por vez, com intervalo: se uma vaga derrubar o jogo, o log mostra qual foi.
+    local added_this_pass = false
+    -- Uma vez por sessao: o que o jogo tem em cada vaga da roda, para saber quais sao de conversa.
+    if not wheel_stock_logged then
+        wheel_stock_logged = true
+        -- Uma linha por grupo: o log do VISE corta muitas linhas no mesmo instante.
+        local parts: { string } = {}
+        for s = 0, unlocked - 1 do
+            local ok_n, h = pcall(vise.native.call, "AUDIO::GET_RADIO_STATION_NAME", "i32->u32", s)
+            local hn = if ok_n and type(h) == "number" then h else 0
+            table.insert(parts, string.format("%d=%s(0x%08X)", s, (if hn ~= 0 then lookup[hn] else nil) or "?", hn))
+            if #parts == 6 or s == unlocked - 1 then
+                vise.log("ViceWaves wheel: vagas originais " .. table.concat(parts, " "))
+                table.clear(parts)
+            end
+        end
+    end
     for i, pick in ipairs(wheel_picks) do
         local st = pick.st
         local tile_idx = pick.tile_idx
-        local slot = 20 - (i - 1) -- VISE radio_publish_thunk walks down from slot 20 (WKTT..VCRR)
-        if wheel_by_slot[slot] == nil then
+        local slot = wheel_slot_at(i)
+        if added_this_pass then
+            break
+        end
+        if wheel_by_slot[slot] == nil and not wheel_slot_refused[slot] then
+            vise.log(string.format("ViceWaves wheel: tentando vaga %d com '%s' (%d de %d)", slot, st.name, i, #wheel_picks))
             local ok_h, stock_hash = pcall(vise.native.call, "AUDIO::GET_RADIO_STATION_NAME", "i32->u32", slot)
             local hash_num = if ok_h and type(stock_hash) == "number" then stock_hash else 0
             local stock_name = if hash_num ~= 0 then lookup[hash_num] else nil
@@ -1159,9 +1205,16 @@ local function try_setup_native_wheel(dt: number)
             -- Load 256x256 PNG exported by plugins/vicewaves_audio.asi (always <= 512px)
             local pic_key = load_wheel_pic(g, tile_idx)
 
-            local ok_add, id_or_false, add_err = pcall(g.radio.station_add, st.name, pic_key)
+            local ok_add, id_or_false, add_err
+            if slot >= WHEEL_PUBLISH_MIN_SLOT then
+                ok_add, id_or_false, add_err = pcall(g.radio.station_add, st.name, pic_key)
+            else
+                -- So nome e capa: a radio original continua na tabela do jogo (id 0 = nao publicada).
+                ok_add, id_or_false, add_err = hash_num ~= 0 and stock_name ~= nil, 0, "vaga sem nome conhecido"
+            end
             if ok_add and type(id_or_false) == "number" then
                 registered_any = true
+                added_this_pass = true
                 local bound_pic = false
                 if pic_key ~= nil and stock_name ~= nil and type(g.picture_bind) == "function" then
                     local asset_key = vise.mm3_64(stock_name)
@@ -1205,6 +1258,7 @@ local function try_setup_native_wheel(dt: number)
                     tostring(relabeled)
                 ))
             else
+                wheel_slot_refused[slot] = true
                 vise.log(string.format(
                     "ViceWaves wheel: [slot %d] '%s' recusado: %s",
                     slot,
@@ -1213,6 +1267,24 @@ local function try_setup_native_wheel(dt: number)
                 ))
             end
         end
+    end
+
+    if added_this_pass then
+        local pending = 0
+        for i, _ in ipairs(wheel_picks) do
+            local sl = wheel_slot_at(i)
+            if wheel_by_slot[sl] == nil and not wheel_slot_refused[sl] then
+                pending += 1
+            end
+        end
+        if pending > 0 then
+            wheel_retry_timer = 1.0
+            return
+        end
+    end
+    for _, _b in pairs(wheel_by_slot) do
+        registered_any = true
+        break
     end
 
     if registered_any then
@@ -1233,7 +1305,7 @@ end
 local function save_wheel_slots()
     local list: { string } = {}
     for i = 1, MAX_WHEEL_STATIONS do
-        local b = wheel_by_slot[20 - (i - 1)]
+        local b = wheel_by_slot[wheel_slot_at(i)]
         if b ~= nil then
             table.insert(list, b.station_id)
         end
@@ -1260,7 +1332,7 @@ local function apply_binding_visuals(g: any, binding: WheelSlotBinding, st: Stat
         if binding.stock_name ~= nil and type(g.picture_bind) == "function" then
             pcall(g.picture_bind, vise.mm3_64(binding.stock_name), pic_key)
         end
-        if type(g.radio) == "table" and type(g.radio.tile_set) == "function" then
+        if binding.vise_id > 0 and type(g.radio) == "table" and type(g.radio.tile_set) == "function" then
             pcall(g.radio.tile_set, binding.vise_id, pic_key)
         end
     end
@@ -1270,7 +1342,7 @@ local function apply_binding_visuals(g: any, binding: WheelSlotBinding, st: Stat
 end
 
 local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary)
-    local slot = 20 - (slot_num - 1)
+    local slot = wheel_slot_at(slot_num)
     local binding = wheel_by_slot[slot]
     local g: any = (vise :: any).gameui
     if not mod_enabled then
@@ -3503,7 +3575,7 @@ vise.on_unload(function(reason: string)
             end
         end
         for _, binding in pairs(wheel_by_slot) do
-            if type(g) == "table" and type(g.radio) == "table" and type(g.radio.station_remove) == "function" then
+            if binding.vise_id > 0 and type(g) == "table" and type(g.radio) == "table" and type(g.radio.station_remove) == "function" then
                 pcall(g.radio.station_remove, binding.vise_id)
             end
             if binding.stock_hash ~= 0 then
