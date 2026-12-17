@@ -3,6 +3,15 @@
 Leia este arquivo inteiro antes de mudar codigo, gerar release, mexer no pack ou na pasta do jogo.
 Ele descreve a estrutura real e o procedimento de cada atualizacao. Se algo aqui ficar desatualizado, corrija este arquivo no mesmo commit.
 
+## REGRA DO AUTOR: atualizar TODOS os textos a cada versao
+
+Uma versao so esta pronta quando **todo texto que cita versao, numeros ou estacoes** foi atualizado junto, sem o autor precisar pedir de novo:
+- notas da release no GitHub (todos os commits desde a ultima tag, nao so metade) e `README.md`;
+- `dist\pack-manifest.json` com `url` preenchido;
+- Discord: post novo em #atualizacoes, aviso em #anuncios, **editar a mensagem fixada do #baixar-packs** (versao, faixas, vinhetas, GB, SHA-256, nomes das estacoes, link do botao), postar o `pack-manifest.json` em #baixar-packs, e corrigir mensagens antigas que ainda mostram numeros velhos;
+- conferir #baixar-mod e #como-instalar.
+Antes de dizer "pronto", leia as mensagens de todos os canais e procure a versao/os numeros antigos. O pack fica no Google Drive no mesmo arquivo (`1gnXp4AyMHFCEzguYgL6tuOCTXi1kM2BD`), substituido a cada versao.
+
 ## O que e o ViceWaves
 
 Mod de radio para GTA VI (build 1.0.2.1) rodando no VODKA com o VISE v0.5.0+.
