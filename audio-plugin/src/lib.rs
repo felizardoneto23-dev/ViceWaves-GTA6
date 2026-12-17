@@ -31,7 +31,7 @@ use vise_abi::{
 };
 
 const PLUGIN_NAME: &[u8] = b"ViceWaves Audio";
-const PLUGIN_VERSION: &[u8] = b"0.4.4";
+const PLUGIN_VERSION: &[u8] = b"0.4.5";
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
@@ -441,7 +441,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
     host_ref.log_msg(
         VISE_LOG_INFO,
         &format!(
-            "ViceWaves Audio v0.4.4 inicializado (ABI {}.{}, events={}) | pastas: {}",
+            "ViceWaves Audio v0.4.5 inicializado (ABI {}.{}, events={}) | pastas: {}",
             host_ref.abi_major,
             host_ref.abi_minor,
             has_events,

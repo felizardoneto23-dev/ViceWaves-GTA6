@@ -3,7 +3,7 @@
     Compila e empacota uma release limpa do ViceWaves pronta para publicar no GitHub / ViceMods6.
 #>
 param(
-    [string]$Version = "0.4.4",
+    [string]$Version = "0.4.5",
     [switch]$Publish
 )
 
@@ -85,28 +85,7 @@ if ($Publish) {
     $RepoSlug = "felizardoneto23-dev/ViceWaves-GTA6"
     $Tag = "v$Version"
     $NotesFile = Join-Path $DistDir "RELEASE_NOTES_$Version.md"
-    $Notes = @'
-# ViceWaves v__VERSION__
-
-## Como instalar (1 clique, sem PowerShell!)
-1. Baixe o arquivo **__STAGE__.zip** logo abaixo em **Assets**.
-2. Extraia o `.zip` em qualquer pasta do seu PC.
-3. **Feche o GTA VI (`vodka.exe`)**.
-4. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
-
-## Já tem o ViceWaves instalado?
-- Se já instalou antes, basta fechar o GTA VI e dar **duplo clique em `Atualizar_ViceWaves.bat`** dentro da sua pasta do VODKA — **todas as suas músicas, capas, packs e baladas (`clubs.json`) são preservadas!**
-
-## Novidades da v__VERSION__
-- **Diretor de Vinhetas por Contexto (salto, pouso e batida):** depois de um salto de rampa o DJ espera o carro pousar (e a câmera lenta acabar) para comentar, e um pouso pesado não dispara mais vinheta de batida por engano.
-- **Rotação Equilibrada por Artista (Anti-Repetição v2):** sorteio justo por artista (peso igual por artista em vez de favorecer artistas com muitas faixas), espaçamento ampliado (até 10 artistas diferentes entre repetições) e proteção cruzada entre `hits/` e faixas normais.
-- **Pulo Automático de Silêncio (Intro & Outro):** detecta introduções mudas e finais longos/silenciosos sem recodificar MP3s (preservando podcasts e vinhetas).
-- **Tecla `L` no `F3`, Roda Nativa Resiliente & Calibração BS.1770:** alterna o mod sem conflito com o menu do VISE, reconecta slots nativos da roda de rádios e mantém troca instantânea sem congelamentos.
-- **Modo Balada 3D Sem Interrupções:** nas pistas das baladas (`ClubPA`), as músicas tocam em set contínuo sem vinhetas no meio ou entre faixas (mantendo as vinhetas contextuais normalmente no rádio do carro).
-- **Anti-Repetição de Vinhetas (Shuffle-Bag + Cooldown de 7 min):** cada estação gira todas as vinhetas sem repetir (com histórico salvo entre sessões), bloqueio mínimo de 7 minutos por vinheta e maior espaçamento nas falas contextuais ao vivo.
-- **Vinhetas Contextuais e Conectadas (`__<Faixa>`) + 13 Estações Base:** inclui `01_CDR_2000` até `13_Anime` (Anime FM) com suporte a estações ilimitadas no painel `F3` e na roda do carro, instalador e atualizador 1-Clique (`Instalar_ViceWaves.bat` / `Atualizar_ViceWaves.bat`) preservando músicas, capas, packs e `clubs.json`.
-'@.Replace('__VERSION__', $Version).Replace('__STAGE__', $StageName)
-    Set-Content -Path $NotesFile -Value $Notes -Encoding UTF8
+    if (-not (Test-Path $NotesFile)) { throw "Escreva as notas da versao em $NotesFile antes de publicar." }
 
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
