@@ -2789,7 +2789,19 @@ impl EngineState {
     }
 
     fn dj_must_stay_quiet(&self) -> bool {
-        dialogue_blocks_dj(self.game_ctx.dialogue, self.last_dialogue_at_secs, self.now_secs())
+        // Missao em andamento: o locutor nao fala nada ate ela acabar (so musica).
+        native_meta::is_mission_active()
+            || dialogue_blocks_dj(self.game_ctx.dialogue, self.last_dialogue_at_secs, self.now_secs())
+    }
+
+    /// Missao comecou com o locutor no ar: a voz dele some. Acabou: ele ainda espera o mesmo
+    /// intervalo de depois de uma conversa antes de poder voltar a falar.
+    fn on_mission_change(&mut self, active: bool) {
+        let now = self.now_secs();
+        self.last_dialogue_at_secs = now;
+        if active && self.vinheta_sink.is_some() && self.dj_voice_fade_out.is_none() {
+            self.dj_voice_fade_out = Some((now, DIALOGUE_DJ_FADE_OUT_SECS));
+        }
     }
 
     /// Relogio de escuta: so anda com o radio tocando e continua de onde parou na sessao anterior.
@@ -4120,7 +4132,11 @@ impl EngineState {
         let is_radio = mode == StationMode::Radio;
         if is_radio {
             self.record_recent_track(new_idx, &track);
-        } else if seek_secs <= 3.0 && !self.stations[new_idx].vinhetas.is_empty() {
+        } else if seek_secs <= 3.0
+            && !self.stations[new_idx].vinhetas.is_empty()
+            // conversa do jogo rolando: pula a abertura e vai direto ao episodio
+            && !self.dj_must_stay_quiet()
+        {
             let mut tmp_rng = self.rng_state;
             let picked = select_podcast_vinheta_idx(
                 &self.stations[new_idx].vinhetas,
@@ -4276,6 +4292,8 @@ impl EngineState {
             && !self.vinheta_triggered_for_track
             && mode == StationMode::Podcast
             && vinheta_count > 0
+            // conversa do jogo rolando: sem encerramento falado, segue para o proximo episodio
+            && !self.dj_must_stay_quiet()
         {
             let mut tmp_rng = self.rng_state;
             let picked = select_podcast_vinheta_idx(
@@ -5558,6 +5576,7 @@ fn audio_thread_main(
         let cur_mission = native_meta::is_mission_active();
         if cur_mission != last_mission_active {
             last_mission_active = cur_mission;
+            engine.on_mission_change(cur_mission);
             dirty = true;
         }
 

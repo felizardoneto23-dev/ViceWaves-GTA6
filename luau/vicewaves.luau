@@ -220,6 +220,17 @@ local mod_enabled = vise.storage.get("mod_enabled") ~= false -- default: true
 local car_only = vise.storage.get("car_only") ~= false -- default: true (car radio)
 local in_vehicle = false
 local game_paused = false
+-- Relogio do jogo parado so conta como pausa se o tempo do jogo tambem congelou: missoes param o
+-- relogio (PAUSE_CLOCK) com o jogo rodando, e isso deixava a radio muda no meio da missao.
+local last_game_timer: number? = nil
+local game_timer_frozen_secs = 0.0
+-- Rede de seguranca do som: se calamos a radio/boate do jogo mas a nossa musica nao esta saindo
+-- de verdade (posicao parada), devolvemos o som original. Pior caso vira radio do jogo, nunca silencio.
+local SILENCE_GUARD_SECS = 3.0
+local guard_last_elapsed = -1.0
+local guard_last_track = -1
+local guard_stalled_secs = 0.0
+local guard_tripped = false
 local loading_screen_active = true
 local post_load_grace = 1.25
 local last_duck_factor = -1.0
@@ -1909,6 +1920,17 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
         speech_source = "cena"
     end
 
+    -- Conversa roteirizada (missao/historia) em qualquer lugar, mesmo sem o jogador nela:
+    -- fala de missao nunca disputa com o locutor.
+    local ok_any, any_conv = pcall(vise.native.call, "AUDIO::_IS_ANY_SCRIPTED_CONVERSATION_PLAYING", "b->b", false)
+    if ok_any and any_conv == true then
+        target = math.min(target, 0.40)
+        hold_req = math.max(hold_req, 1.0)
+        if speech_source == "" then
+            speech_source = "conversa de missao"
+        end
+    end
+
     local occ_speaking, occ_source = vehicle_occupant_speaking(dt, ped, veh)
     if occ_speaking then
         target = math.min(target, 0.34)
@@ -2586,8 +2608,21 @@ local function poll_game_state(dt: number)
 
     local ok_pf, pause_flags = pcall(vise.native.call, "MISC::_GET_PAUSE_STATE_FLAGS", "->i32")
     local ok_cp, clock_paused = pcall(vise.native.call, "CLOCK::_IS_CLOCK_PAUSED", "->b")
+    local ok_gt, game_timer = pcall(vise.native.call, "MISC::GET_GAME_TIMER", "->i32")
+    if ok_gt and type(game_timer) == "number" then
+        if last_game_timer ~= nil and game_timer == last_game_timer then
+            game_timer_frozen_secs += dt
+        else
+            game_timer_frozen_secs = 0.0
+        end
+        last_game_timer = game_timer
+    else
+        -- sem o cronometro nao da para provar que o jogo parou: o relogio sozinho nao pausa
+        game_timer_frozen_secs = 0.0
+    end
+    local world_frozen = (not grid_open) and game_timer_frozen_secs >= 0.3
     game_paused = (ok_pf and type(pause_flags) == "number" and pause_flags ~= 0)
-        or (ok_cp and clock_paused == true)
+        or (ok_cp and clock_paused == true and world_frozen)
 
     local screen_blocked = update_loading_screen_state(dt)
     if screen_blocked and not grid_open then
@@ -3117,6 +3152,39 @@ local function poll_game_state(dt: number)
     if in_vehicle and state.active_station ~= nil and not state.paused and (wheel_owned or f3_manual_owned or tuned_to_our_slot) then
         want_frontend_mute = true
     end
+    -- Rede de seguranca: a posicao da musica (E) vem da saida de audio real a cada 0,4 s.
+    -- Calando o jogo e com a nossa parada por mais de 3 s, o som original volta.
+    if (want_frontend_mute or want_world_mute) and not game_paused and not grid_open then
+        local ours_on = state.connected and mod_enabled and state.active_station ~= nil
+            and state.playing and not state.paused and not state.auto_paused
+        -- durante a vinheta (locutor) a posicao da musica fica parada de proposito
+        local moved = state.is_vinheta
+            or math.abs(state.elapsed - guard_last_elapsed) > 0.05
+            or state.track_index ~= guard_last_track
+        if ours_on and moved then
+            guard_stalled_secs = 0.0
+        else
+            guard_stalled_secs += dt
+        end
+    else
+        guard_stalled_secs = 0.0
+    end
+    guard_last_elapsed = state.elapsed
+    guard_last_track = state.track_index
+    local guard_now = guard_stalled_secs >= SILENCE_GUARD_SECS
+    if guard_now ~= guard_tripped then
+        guard_tripped = guard_now
+        vise.log(if guard_now
+            then string.format(
+                "ViceWaves rede de seguranca: nossa musica parou (station=%s playing=%s paused=%s auto=%s) - som original do jogo devolvido",
+                tostring(state.active_station), tostring(state.playing), tostring(state.paused), tostring(state.auto_paused))
+            else "ViceWaves rede de seguranca: nossa musica voltou - jogo calado de novo")
+    end
+    if guard_tripped then
+        want_frontend_mute = false
+        want_world_mute = false
+    end
+
     release_entity_radios(false)
     set_frontend_radio_mute(want_frontend_mute)
     set_world_emitter_mute(want_world_mute)

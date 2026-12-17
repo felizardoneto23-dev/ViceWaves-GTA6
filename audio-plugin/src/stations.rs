@@ -1448,6 +1448,58 @@ pub fn unpack_dropped_packs(stations_dir: &Path) -> usize {
     installed_packs
 }
 
+/// Rotacoes que sairam erradas no Pack Completo: (boate, rotacao antiga exata, rotacao nova).
+/// So troca se a rotacao ainda for exatamente a que o pack instalou; rotacao editada pelo
+/// jogador fica como esta.
+const SHIPPED_ROTATION_FIXES: &[(&str, &[(&str, f64)], &[(&str, f64)])] = &[(
+    // Cabare tocando Forro & Sertanejo (Ze Ramalho) no meio de missao destoava da cena.
+    "Delights Cabaret",
+    &[("01_CDR_2000", 12.0), ("10_Forro_e_Sertanejo", 10.0), ("06_Baile_da_Rua", 8.0)],
+    &[("01_CDR_2000", 12.0), ("09_Balada_VIP", 10.0), ("04_Afterhours", 8.0)],
+)];
+
+fn rotation_matches(rot: &serde_json::Value, want: &[(&str, f64)]) -> bool {
+    let Some(arr) = rot.as_array() else {
+        return false;
+    };
+    arr.len() == want.len()
+        && arr.iter().zip(want).all(|(blk, (sid, mins))| {
+            blk.get("station_id").and_then(|v| v.as_str()) == Some(*sid)
+                && blk
+                    .get("mins")
+                    .and_then(|v| v.as_f64())
+                    .map(|m| (m - mins).abs() < 0.01)
+                    .unwrap_or(false)
+        })
+}
+
+fn migrate_shipped_club_rotations(entries: &mut [serde_json::Value]) -> bool {
+    let mut changed = false;
+    for club in entries.iter_mut() {
+        let Some(name) = club.get("name").and_then(|v| v.as_str()).map(str::to_owned) else {
+            continue;
+        };
+        for (fix_name, old_rot, new_rot) in SHIPPED_ROTATION_FIXES {
+            if name != *fix_name {
+                continue;
+            }
+            let is_old = club.get("rotation").map(|r| rotation_matches(r, old_rot)).unwrap_or(false);
+            if !is_old {
+                continue;
+            }
+            let fresh: Vec<serde_json::Value> = new_rot
+                .iter()
+                .map(|(sid, mins)| serde_json::json!({ "station_id": sid, "mins": mins }))
+                .collect();
+            if let Some(obj) = club.as_object_mut() {
+                obj.insert("rotation".to_string(), serde_json::Value::Array(fresh));
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// Ensures `<stations_dir>/clubs.json` exists (pre-seeded with NINE1NINE) and merges its
 /// entries into `<scripts_dir>/.data/vicewaves.json` (`saved_clubs`) without overwriting
 /// existing `car_only`, `mod_enabled`, `cmd`, or other in-game marked clubs.
@@ -1460,11 +1512,16 @@ pub fn sync_clubs_json(scripts_dir: &Path, stations_dir: &Path) {
     let Ok(clubs_raw) = fs::read_to_string(&clubs_path) else {
         return;
     };
-    let Ok(club_entries) = serde_json::from_str::<Vec<serde_json::Value>>(&clubs_raw) else {
+    let Ok(mut club_entries) = serde_json::from_str::<Vec<serde_json::Value>>(&clubs_raw) else {
         return;
     };
     if club_entries.is_empty() {
         return;
+    }
+    if migrate_shipped_club_rotations(&mut club_entries) {
+        if let Ok(fixed) = serde_json::to_string_pretty(&club_entries) {
+            let _ = fs::write(&clubs_path, fixed);
+        }
     }
 
     let data_dir = scripts_dir.join(".data");
@@ -1610,6 +1667,36 @@ mod tests {
         assert!(!stations[1].tracks[1].is_hit);
         assert_eq!(stations[1].vinhetas.len(), 1);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn delights_rotation_from_pack_drops_forro_but_keeps_player_edits() {
+        let mut entries = vec![
+            serde_json::json!({
+                "name": "Delights Cabaret",
+                "rotation": [
+                    { "station_id": "01_CDR_2000", "mins": 12.0 },
+                    { "station_id": "10_Forro_e_Sertanejo", "mins": 10.0 },
+                    { "station_id": "06_Baile_da_Rua", "mins": 8.0 }
+                ]
+            }),
+            serde_json::json!({
+                "name": "Delights Cabaret",
+                "rotation": [{ "station_id": "10_Forro_e_Sertanejo", "mins": 30.0 }]
+            }),
+        ];
+        assert!(migrate_shipped_club_rotations(&mut entries));
+        let ids: Vec<&str> = entries[0]["rotation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["station_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["01_CDR_2000", "09_Balada_VIP", "04_Afterhours"]);
+        // rotacao que o jogador mudou a mao nao e tocada
+        assert_eq!(entries[1]["rotation"][0]["station_id"], "10_Forro_e_Sertanejo");
+        // segunda passada nao muda mais nada
+        assert!(!migrate_shipped_club_rotations(&mut entries));
     }
 
     #[test]
