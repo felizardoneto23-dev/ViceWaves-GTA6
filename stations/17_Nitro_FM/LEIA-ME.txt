@@ -1,0 +1,24 @@
+NITRO FM - estacao de corrida (em montagem)
+===========================================
+
+So entra musica feita para acelerar. Regra para cada faixa:
+  - ritmo rapido e constante (por volta de 120 BPM ou mais), sem introducao longa
+  - energia do comeco ao fim: nada de balada, acustico, lo-fi ou musica triste
+  - versao original ou remix oficial (sem slowed, nightcore, karaoke ou set de 1 hora)
+
+ENTRA:
+  - drift phonk / phonk brasileiro (Kordhell, Pharmacist, Dxrk, MoonDeity...)
+  - eurobeat de corrida (Initial D: Dave Rodgers, Manuel, Max Coveri...)
+  - trilhas de jogos e filmes de corrida (Need for Speed, Forza, Velozes e Furiosos, Tokyo Drift)
+  - drum & bass, big beat e electro rapido (The Prodigy, Pendulum, Chase & Status...)
+  - rock / nu-metal de pista (estilo trilha de Need for Speed Underground)
+
+NAO ENTRA (vai para outra radio):
+  - musica de academia sem pegada de pista -> Modo Foco
+  - funk / trap BR -> Baile da Rua
+  - dubstep pesado -> SubZero 140
+
+Nome do arquivo: "Artista - Musica.mp3", direto nesta pasta.
+Meta: 35+ musicas. Ate la a radio fica fora da roda do carro (wheel = false).
+
+VINHETAS: pasta vinhetas/, uma subpasta para cada momento (geral, dirigindo, velocidade, procurado...).

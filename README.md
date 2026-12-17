@@ -136,6 +136,8 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 - **Rádio dos outros carros:** perto de carros com o motor ligado, dá para ouvir baixinho a rádio deles, abafada, como de verdade (nunca por baixo da sua rádio).
 - **Perseguição e batida:** em fuga a rádio puxa músicas mais pesadas, e numa batida forte o som dá uma engasgada rápida.
 - **Nova estação: Tapa no Pandeiro** (Samba e Pagode), no lugar da antiga Samba & Pagode: 40 músicas, uma por artista, com 10 vinhetas próprias e capa nova.
+- **Nova estação: Nitro FM** (corrida, drift e phonk): Tokyo Drift, Bandoleros, Danza Kuduro, Act A Fool, Rap do Silva, Riders On The Storm e mais, com capa própria.
+- **Quase 200 músicas novas** espalhadas pelas rádios (Chuva & Madrugada ganhou 47, CD-R 2000, Baile da Rua com rap nacional, Modo Foco, MPBrazil e outras), e músicas que estavam na rádio errada foram para o lugar certo.
 - **Brasilidades FM** com 6 vinhetas.
 
 > As músicas novas vêm no **Pack Completo v0.4.7** (distribuído à parte).
