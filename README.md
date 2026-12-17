@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.4.6)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.4.7)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.4.6-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.4.7-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
@@ -20,7 +20,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.4.6-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.4.7-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
@@ -122,6 +122,23 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.4.7
+
+- **Ligar e desligar o mod sem abrir nada:** `Ctrl + F3` (no controle, segure `LB` e aperte `D-Pad Baixo`). Desligado, a roda volta 100% ao original (nomes, capas e rádios do jogo); ligado, tudo do mod volta na hora. Também dá pelo botão **VICEWAVES LIGADO/DESLIGADO** no `F3` (tecla `L`).
+- **F3 novo:** capa grande da rádio tocando, uma fileira de estações, botão claro de liga/desliga e **DJ falando ou calado** (tecla `D`).
+- **Música nunca mais presa baixinha:** o jogo às vezes deixa ligado o aviso de "conversa" ou "cena" sem ninguém falar; agora a rádio só abaixa quando alguém fala de verdade.
+- **Ligação no celular:** a música vira só um fundo enquanto alguém fala, e volta sozinha depois.
+- **Volume mais forte:** a rádio do mod ficou uns 3 dB mais alta, para não sumir no barulho do carro.
+- **Som 3D mais real:** o som de fora vem de onde está (carro, caixinha) e abafa atrás de paredes e carros.
+- **Rádio dos outros carros:** perto de carros com o motor ligado, dá para ouvir baixinho a rádio deles, abafada, como de verdade (nunca por baixo da sua rádio).
+- **Perseguição e batida:** em fuga a rádio puxa músicas mais pesadas, e numa batida forte o som dá uma engasgada rápida.
+- **Nova estação: Tapa no Pandeiro** (Samba e Pagode), no lugar da antiga Samba & Pagode: 40 músicas, uma por artista, com 10 vinhetas próprias e capa nova.
+- **Brasilidades FM** com 6 vinhetas.
+
+> As músicas novas vêm no **Pack Completo v0.4.7** (distribuído à parte).
 
 ---
 

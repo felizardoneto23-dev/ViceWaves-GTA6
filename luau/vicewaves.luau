@@ -4330,4 +4330,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("ViceWaves v0.4.6 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.4.7 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
