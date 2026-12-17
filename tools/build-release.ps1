@@ -1,9 +1,9 @@
-﻿<#
+<#
 .SYNOPSIS
     Compila e empacota uma release limpa do ViceWaves pronta para publicar no GitHub / ViceMods6.
 #>
 param(
-    [string]$Version = "0.4.5",
+    [string]$Version = "0.4.6",
     [switch]$Publish
 )
 

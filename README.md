@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.4.5)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.4.6)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.4.5-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.4.6-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
@@ -20,7 +20,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.4.5-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.4.6-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
@@ -63,7 +63,7 @@ Cada pasta dentro dela vira um quadradinho no painel **`F3`**:
 3. Ao abrir o jogo (ou apertar **`F11`** dentro do `F3`), o ViceWaves extrai com segurança e move o arquivo instalado para `.packs_installed\`.
 
 ### Jeito 3 — Pack Completo de músicas (distribuído à parte, fora do GitHub)
-O pack com as 11 estações (2,5 GB) **não fica neste repositório** por causa dos direitos autorais das músicas — o link é divulgado só no Discord do projeto, junto com o arquivo `pack-manifest.json`.
+O Pack Completo (616 faixas, 109 vinhetas, 3,9 GB) **não fica neste repositório** por causa dos direitos autorais das músicas — o link é divulgado só no Discord do projeto, junto com o arquivo `pack-manifest.json`.
 1. Instale/atualize o mod normalmente (passos acima).
 2. Coloque o `pack-manifest.json` do Discord na pasta do VODKA (onde fica `vodka.exe`).
 3. Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`. Depois do mod, ele pergunta se quer baixar o pack: baixa com retomada automática, confere o **SHA-256** e instala **sem apagar nada seu** (o seu `clubs.json` é preservado).
@@ -125,8 +125,19 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 
 ---
 
+## Novidades da v0.4.6
+
+- **Boate mais estável:** ao escolher qual rádio do jogo seguir para o som e a dança da balada, o mod agora sempre prefere a rádio do próprio jogo. Antes, se uma rádio do mod aparecesse primeiro na lista, ele podia ficar preso nela.
+- **Pack com a versão certa:** o gerador do Pack Completo exige a versão, para nunca mais sair um pack com o número errado.
+- O pack de músicas não mudou: quem já tem o v0.4.5 não precisa baixar de novo.
+
 ## Novidades da v0.4.5
 
+- **Todas as rádios na roda do carro:** antes só 4 apareciam na roda nativa (`L1`/`R1`); agora estão todas, com capa e nome da música, e a rádio original do jogo some direito.
+- **A rádio reage à cidade:** eventos da rua e o foco do jogo mudam o som (atalho `L3 + R3`).
+- **Conversa no carro:** quando alguém fala no carro, a rádio abaixa e o DJ fica quieto.
+- **DJ mais natural:** ele reage como locutor de verdade, só fala com o rádio tocando e não repete as mesmas falas quando você reabre o jogo.
+- **Vinheta de salto corrigida:** não dispara mais com o carro parado.
 - **Missões sem bug de som:** a balada não fica mais em silêncio total no meio de missão, e o DJ não solta vinheta durante diálogo ou missão.
 - **Rede de segurança do áudio:** se o som do mod travar por 3 segundos, o jogo volta sozinho para o áudio original.
 - **Tecla `M` no `F3` (Boate em missão):** escolha se a boate toca o som original do jogo durante missões ou as rádios do mod.

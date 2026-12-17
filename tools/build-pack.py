@@ -170,7 +170,7 @@ def build_pack(stations_dir: Path, dist_dir: Path, version: str) -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="ViceWaves — Empacotador do Pack Completo")
-    parser.add_argument("--version", type=str, default="0.4.2", help="Versão do pack")
+    parser.add_argument("--version", type=str, required=True, help="Versão do pack (ex.: 0.4.6)")
     parser.add_argument("--stations-dir", type=Path, default=DEFAULT_STATIONS_DIR)
     parser.add_argument("--dist-dir", type=Path, default=DEFAULT_DIST_DIR)
     args = parser.parse_args()

@@ -758,6 +758,17 @@ mod win64 {
         let mut best_with_track: *const u8 = std::ptr::null();
         let mut best_music_core: *const u8 = std::ptr::null();
         let mut fallback_genre: *const u8 = std::ptr::null();
+        // The game's own stations win over ours: an "ours" pick is only a placeholder until
+        // a game station shows up later in the list.
+        let mut with_track_is_ours = false;
+        let mut music_core_is_ours = false;
+        let mut genre_is_ours = false;
+        let take = |slot: &mut *const u8, slot_is_ours: &mut bool, st: *const u8, is_ours: bool| {
+            if slot.is_null() || (*slot_is_ours && !is_ours) {
+                *slot = st;
+                *slot_is_ours = is_ours;
+            }
+        };
 
         for i in 0..count {
             let st = *((radio_mgr + 0x40 + i * 8) as *const usize) as *const u8;
@@ -788,29 +799,17 @@ mod win64 {
                 if track_addr != 0 {
                     let get_track: GetCurrentMusicTrackFn = std::mem::transmute(track_addr as usize);
                     if !get_track(st).is_null() {
-                        if !is_ours && best_with_track.is_null() {
-                            best_with_track = st;
-                        } else if best_with_track.is_null() {
-                            best_with_track = st;
-                        }
+                        take(&mut best_with_track, &mut with_track_is_ours, st, is_ours);
                     }
                 }
-                if !is_ours && best_music_core.is_null() {
-                    best_music_core = st;
-                } else if best_music_core.is_null() {
-                    best_music_core = st;
-                }
+                take(&mut best_music_core, &mut music_core_is_ours, st, is_ours);
             }
 
             let genre_info = *((st as usize + 0x380) as *const usize);
             if genre_info != 0 {
                 let genre_hash = *((genre_info + 8) as *const u32);
                 if genre_hash != 0 && genre_hash != 0x5228_6504 {
-                    if !is_ours && fallback_genre.is_null() {
-                        fallback_genre = st;
-                    } else if fallback_genre.is_null() {
-                        fallback_genre = st;
-                    }
+                    take(&mut fallback_genre, &mut genre_is_ours, st, is_ours);
                 }
             }
         }
