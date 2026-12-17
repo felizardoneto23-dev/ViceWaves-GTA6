@@ -25,6 +25,7 @@
 --     - / +  or  LT / RT    Volume down / up
 --     F12                   Toggle Car-Only vs Always (Headphones)
 --     F11                   Rescan station folders live
+--     M                     Boate em missao: som original do jogo (padrao) ou estacoes do mod
 --     Backspace / F3 / B    Close grid
 
 local VehicleHelpers = require("vehicle_helpers")
@@ -218,6 +219,10 @@ local categories: { string } = { "Todas" }
 local active_category_idx = 1
 local mod_enabled = vise.storage.get("mod_enabled") ~= false -- default: true
 local car_only = vise.storage.get("car_only") ~= false -- default: true (car radio)
+-- [M] no F3: com missao ativa, boate fica com o som original do jogo (musica da cena).
+-- Fora de missao a boate toca as nossas estacoes. Padrao: ligado.
+local mission_original_sound = vise.storage.get("mission_original_sound") ~= false
+local club_yielded_to_mission = false
 local in_vehicle = false
 local game_paused = false
 -- Relogio do jogo parado so conta como pausa se o tempo do jogo tambem congelou: missoes param o
@@ -2822,6 +2827,18 @@ local function poll_game_state(dt: number)
             end
         end
 
+        -- Missao em andamento e opcao [M] ligada: a boate e da cena do jogo, nao nossa.
+        local yield_club = matched_club ~= nil and mission_original_sound and state.mission_active == true
+        if yield_club ~= club_yielded_to_mission then
+            club_yielded_to_mission = yield_club
+            vise.log(if yield_club
+                then "ViceWaves boate em missao: som original do jogo mantido"
+                else "ViceWaves boate: estacoes do mod de volta")
+        end
+        if yield_club then
+            matched_club = nil
+        end
+
         if matched_club ~= nil and has_ped_pos then
             want_frontend_mute = true
             want_world_mute = true
@@ -3531,6 +3548,17 @@ local function handle_input()
         last_auto_pause = nil
         last_sent_car_only = car_only
         emit_cmd({ action = "set_mode", car_only = car_only, notify = true })
+    elseif key_pressed("M") then
+        mission_original_sound = not mission_original_sound
+        vise.storage.set("mission_original_sound", mission_original_sound)
+        emit_cmd({
+            action = "show_toast",
+            title = "Boate em missao [M]",
+            subtitle = if mission_original_sound
+                then "Som original do jogo nas missoes (fora delas, toca o mod)"
+                else "Mod toca na boate mesmo durante missao",
+            accent = if mission_original_sound then "#22c55e" else "#f59e0b",
+        })
     elseif key_pressed("I") then
         emit_cmd({ action = "toggle_smart_radio", notify = true })
     elseif key_pressed("R") then

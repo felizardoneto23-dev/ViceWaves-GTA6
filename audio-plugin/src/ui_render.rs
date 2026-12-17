@@ -1328,7 +1328,7 @@ fn footer_hint_groups(has_track: bool, pwr_lbl: &'static str) -> Vec<Vec<FooterH
         player.insert(0, ("PgUp/Dn", "Faixa", 1));
         player.push(("Home/End", "±15s", 4));
     }
-    let world = vec![("B", "Balada", 5), ("C", "Caixinha", 5)];
+    let world = vec![("B", "Balada", 5), ("C", "Caixinha", 5), ("M", "Missão", 5)];
     let system = vec![("F3", "Fechar", 0), ("L", pwr_lbl, 4), ("F11", "Atualizar", 6)];
     vec![station, player, world, system]
 }
@@ -1714,7 +1714,7 @@ mod tests {
         let measure = |k: &str, d: &str| (k.chars().count() + d.chars().count()) as f32 * 8.0;
         // Plenty of room: everything is kept.
         let all = fit_footer_hints(&groups, 10_000.0, measure);
-        assert_eq!(all.iter().map(|g| g.len()).sum::<usize>(), 13);
+        assert_eq!(all.iter().map(|g| g.len()).sum::<usize>(), 14);
         // Tight room: essentials (priority 0) survive, F11 (priority 6) goes first.
         let tight = fit_footer_hints(&groups, 420.0, measure);
         let flat: Vec<&str> = tight.iter().flatten().map(|(k, _)| *k).collect();
