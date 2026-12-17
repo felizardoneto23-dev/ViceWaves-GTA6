@@ -1186,6 +1186,14 @@ fn select_podcast_vinheta_idx(
     pick_from_scored(&scored, rng_state)
 }
 
+/// Onde a musica gancho comeca: 2% a 8% da faixa (pega a introducao, ainda soa "ao vivo").
+fn hook_start_offset(dur: f64, rand: u64) -> f64 {
+    if dur <= 24.0 {
+        return 0.0;
+    }
+    dur * (0.02 + (rand % 60) as f64 / 1000.0)
+}
+
 /// Live simulated 24/7 FM broadcast timeline per `mode = radio` station so stations keep advancing
 /// continuously in the background while you tune across the radio dial (just like real GTA radios!).
 #[derive(Clone)]
@@ -2435,6 +2443,8 @@ struct EngineState {
     active_vinheta_clip_idx: Option<usize>,
     last_any_vinheta_secs: f64,
     station_tuned_at_secs: f64,
+    /// Estacoes (por id) que ja abriram com musica gancho nesta sessao do jogo.
+    hooked_this_session: HashSet<String>,
     high_speed_since_secs: Option<f64>,
     rain_since_secs: Option<f64>,
     driving_since_secs: Option<f64>,
@@ -2571,6 +2581,7 @@ impl EngineState {
             active_vinheta_clip_idx: None,
             last_any_vinheta_secs: -999.0,
             station_tuned_at_secs: 0.0,
+            hooked_this_session: HashSet::new(),
             high_speed_since_secs: None,
             rain_since_secs: None,
             driving_since_secs: None,
@@ -2628,37 +2639,79 @@ impl EngineState {
         }
     }
 
+    /// Artistas e faixas tocados por ultimo nesta estacao (sessoes anteriores incluidas), para a
+    /// ordem nova nao abrir repetindo o que o jogador acabou de ouvir.
+    fn recent_avoid_lists(&self, sidx: usize) -> (Vec<String>, Vec<usize>) {
+        let mut avoid_artists = Vec::new();
+        let mut avoid_tracks = Vec::new();
+        let Some(st) = self.stations.get(sidx) else {
+            return (avoid_artists, avoid_tracks);
+        };
+        if let Some(recent_names) = self.persisted.recent_tracks.get(&st.id) {
+            for fname in recent_names {
+                if let Some(idx) = st.tracks.iter().position(|t| {
+                    t.path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s == fname)
+                        .unwrap_or(false)
+                }) {
+                    avoid_artists.push(primary_artist_key(&st.tracks[idx].artist, idx));
+                    avoid_tracks.push(idx);
+                }
+            }
+        }
+        (avoid_artists, avoid_tracks)
+    }
+
+    /// Musica gancho: na PRIMEIRA sintonia da sessao de uma estacao FM com faixas em `hits/`,
+    /// o "ao vivo" recomeca pelos hits (2 hits : 1 faixa comum, ver `build_smart_radio_order`)
+    /// e o primeiro entra quase do comeco, para prender o jogador logo de cara.
+    fn seat_hook_clock_on_first_tune(&mut self, sidx: usize) {
+        let Some(st) = self.stations.get(sidx) else {
+            return;
+        };
+        if st.mode != StationMode::Radio || st.tracks.len() < 2 || !st.tracks.iter().any(|t| t.is_hit) {
+            return;
+        }
+        if !self.hooked_this_session.insert(st.id.clone()) {
+            return;
+        }
+        let (avoid_artists, avoid_tracks) = self.recent_avoid_lists(sidx);
+        let order = build_smart_radio_order(
+            &self.stations[sidx].tracks,
+            &mut self.rng_state,
+            &avoid_artists,
+            &avoid_tracks,
+        );
+        let first_dur = Self::effective_radio_track_dur(&self.stations[sidx].tracks[order[0]]);
+        let offset = hook_start_offset(first_dur, self.next_rand());
+        let now = Instant::now();
+        if let Some(slot) = self.radio_clocks.get_mut(sidx) {
+            *slot = Some(RadioClock {
+                order,
+                cursor: 0,
+                track_started_at: now.checked_sub(Duration::from_secs_f64(offset)).unwrap_or(now),
+                paused_elapsed: None,
+            });
+        }
+    }
+
     fn rebuild_radio_clocks(&mut self) {
         let now = Instant::now();
         let count = self.stations.len();
         let mut clocks = Vec::with_capacity(count);
         for sidx in 0..count {
-            let (id, mode, shuffle, n_tracks) = {
+            let (mode, shuffle, n_tracks) = {
                 let st = &self.stations[sidx];
-                (st.id.clone(), st.mode, st.shuffle, st.tracks.len())
+                (st.mode, st.shuffle, st.tracks.len())
             };
             if mode != StationMode::Radio || n_tracks == 0 {
                 clocks.push(None);
                 continue;
             }
             let (order, cursor) = if shuffle && n_tracks > 1 {
-                let mut avoid_artists = Vec::new();
-                let mut avoid_tracks = Vec::new();
-                if let Some(recent_names) = self.persisted.recent_tracks.get(&id) {
-                    let tracks = &self.stations[sidx].tracks;
-                    for fname in recent_names {
-                        if let Some(idx) = tracks.iter().position(|t| {
-                            t.path
-                                .file_name()
-                                .and_then(|s| s.to_str())
-                                .map(|s| s == fname)
-                                .unwrap_or(false)
-                        }) {
-                            avoid_artists.push(primary_artist_key(&tracks[idx].artist, idx));
-                            avoid_tracks.push(idx);
-                        }
-                    }
-                }
+                let (avoid_artists, avoid_tracks) = self.recent_avoid_lists(sidx);
                 let ord = build_smart_radio_order(
                     &self.stations[sidx].tracks,
                     &mut self.rng_state,
@@ -4111,6 +4164,7 @@ impl EngineState {
 
         self.active_station_idx = Some(new_idx);
         self.user_paused = false;
+        self.seat_hook_clock_on_first_tune(new_idx);
 
         let mode = self.stations[new_idx].mode;
         let (track_idx, seek_secs, track) = if mode == StationMode::Radio {
@@ -7185,6 +7239,16 @@ mod tests {
         assert!(!t.is_ready(true, false, false, false, false, 120.0));
         assert!(!t.is_ready(true, false, false, false, true, 125.5));
         assert!(!t.is_ready(true, false, false, false, true, 126.0));
+    }
+
+    #[test]
+    fn hook_song_starts_near_the_intro() {
+        for r in 0..200u64 {
+            let off = hook_start_offset(200.0, r);
+            assert!((4.0..=16.0).contains(&off), "offset {off}");
+        }
+        // vinheta curta / faixa minuscula: comeca do zero
+        assert_eq!(hook_start_offset(20.0, 7), 0.0);
     }
 
     #[test]
