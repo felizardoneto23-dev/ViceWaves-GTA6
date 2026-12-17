@@ -72,7 +72,13 @@ Regra de ouro: **o jogo (`vodka.exe`) tem que estar fechado** para instalar ou a
    Esse `pack-manifest.json` vai **anexado no post do Discord** (nunca no GitHub, por direitos autorais).
    O jogador poe o arquivo na pasta do jogo (ao lado do `vodka.exe`) e roda `Atualizar_ViceWaves.bat`: o `tools\update-vicewaves.ps1` baixa o pack (retomavel), confere tamanho e SHA-256, extrai em `scripts\vicewaves_stations\` sem sobrescrever o `clubs.json` e grava `.pack_version`.
 8. **Atualizar o jogo do autor:** jogo fechado, duplo clique em `C:\Jogos_C\GTA_VI_Vodka\Atualizar_ViceWaves.bat`; confira `vicewaves-version.txt`.
-9. **Texto do Discord:** preencha o modelo abaixo e entregue ao usuario.
+9. **Discord (bot "ViceWaves Setup", servidor ViceWaves Official):** use `tools\post-discord.ps1`.
+   O token fica SO em `%USERPROFILE%\.vicewaves\discord-bot-token.txt` (nunca no repositorio, nunca no chat).
+   Mensagens sao JSON da API do Discord em `dist\discord_*.json` (veja os da 0.4.5 como modelo). Sempre rode com `-Previa` e mostre ao usuario antes de postar.
+   - `#atualizacoes`: post novo com todas as novidades (`dist\discord_<versao>.json`).
+   - `#anuncios`: aviso curto apontando para #atualizacoes (`dist\discord_anuncio_<versao>.json`).
+   - `#baixar-packs`: **editar** a mensagem fixada `1582455536727888133` (`-Editar`) com versao, faixas, vinhetas, tamanho, SHA-256, estacoes e o link do pack no botao; postar o `pack-manifest.json` como anexo.
+   - `#baixar-mod` e `#como-instalar`: so mudar se o jeito de instalar mudar.
 
 ## Modelo do texto do Discord
 
