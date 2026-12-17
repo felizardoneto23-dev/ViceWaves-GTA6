@@ -67,7 +67,10 @@ Regra de ouro: **o jogo (`vodka.exe`) tem que estar fechado** para instalar ou a
    cria a tag `v<versao>` e a release com o zip do Mod + `SHA256SUMS.txt` e as notas do `RELEASE_NOTES_<versao>.md`.
    Confira depois: `gh release list -R felizardoneto23-dev/ViceWaves-GTA6 -L 3` (a nova tem que estar como `Latest`).
    **Sem release publicada, o `Atualizar_ViceWaves.bat` continua entregando a versao anterior** (commit e tag sozinhos nao bastam).
-7. **Pack:** suba o zip do Pack onde ele e distribuido e confira o SHA-256 com o `.sha256.txt`.
+7. **Pack:** suba o zip do Pack onde ele e distribuido (link https direto) e confira o SHA-256 com o `.sha256.txt`.
+   Preencha `url` (e `page`, se houver) no `dist\pack-manifest.json`: com `url` vazio o atualizador recusa o manifesto.
+   Esse `pack-manifest.json` vai **anexado no post do Discord** (nunca no GitHub, por direitos autorais).
+   O jogador poe o arquivo na pasta do jogo (ao lado do `vodka.exe`) e roda `Atualizar_ViceWaves.bat`: o `tools\update-vicewaves.ps1` baixa o pack (retomavel), confere tamanho e SHA-256, extrai em `scripts\vicewaves_stations\` sem sobrescrever o `clubs.json` e grava `.pack_version`.
 8. **Atualizar o jogo do autor:** jogo fechado, duplo clique em `C:\Jogos_C\GTA_VI_Vodka\Atualizar_ViceWaves.bat`; confira `vicewaves-version.txt`.
 9. **Texto do Discord:** preencha o modelo abaixo e entregue ao usuario.
 
@@ -88,8 +91,8 @@ Preencha a partir do `dist\RELEASE_NOTES_<versao>.md` e do `dist\pack-manifest.j
 **Primeira vez?** Baixe `ViceWaves-v<versao>-windows-x64.zip` em https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest , extraia e de duplo clique em `Instalar_ViceWaves.bat`.
 
 **Musicas (Pack Completo v<versao_do_pack>)**: <N> estacoes, <N> musicas, <N> vinhetas, <tamanho> GB.
-<link do pack>
-Extraia e rode o instalador que vem dentro (ele copia tudo para `scripts\vicewaves_stations\`).
+Baixe o `pack-manifest.json` anexado nesta mensagem, coloque na pasta do jogo (ao lado do `vodka.exe`) e de duplo clique em `Atualizar_ViceWaves.bat`: ele baixa as musicas sozinho e confere tudo.
+Download manual: <link do pack>
 <Se o pack nao mudou nesta versao, escreva: "O pack de musicas nao mudou, nao precisa baixar de novo.">
 
 No jogo: **F3** (ou **LB + D-Pad Cima**) abre a grade de radios.
