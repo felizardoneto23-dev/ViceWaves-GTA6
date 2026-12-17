@@ -142,8 +142,9 @@ type WheelSlotBinding = {
     pic_key: string?,
 }
 
-local GRID_COLS = 4
-local MAX_VISIBLE_ROWS = 2
+-- F3 B2: uma fileira so de radios, 6 por vez, rolando para os lados.
+local GRID_COLS = 6
+local MAX_VISIBLE_ROWS = 1
 -- VISE aceita ate 16 estacoes nossas na roda nativa (docs/ui/radio.md): cada uma toma o lugar
 -- de uma radio original, da vaga 20 (WKTT) descendo, sempre vizinhas.
 -- Vagas da roda que o ViceWaves usa, em ordem. 20..17: o VISE troca a radio na tabela do jogo
@@ -151,7 +152,10 @@ local MAX_VISIBLE_ROWS = 2
 -- nelas so trocamos nome e capa da radio original, sem mexer na tabela. A 11 fica de fora: o mod nao
 -- sabe o nome dela, e sem nome nao da para trocar a capa.
 local WHEEL_SLOT_ORDER: { number } = { 20, 19, 18, 17, 16, 15, 14, 13, 12, 10, 9, 8, 7, 6, 5, 4 }
-local WHEEL_PUBLISH_MIN_SLOT = 17
+-- Nenhuma vaga mexe mais na tabela do jogo (station_add): reinserir na mesma partida, ao
+-- religar pelo Ctrl+F3, fazia o VISE republicar a vaga 16 e derrubava o jogo. Todas as vagas
+-- agora so trocam nome e capa da radio original, que da para desfazer e refazer a vontade.
+local WHEEL_PUBLISH_MIN_SLOT = 99
 local MAX_WHEEL_STATIONS = #WHEEL_SLOT_ORDER
 -- A capa do quadradinho pode estar sob um nome diferente do nome da radio. O VISE so guarda
 -- 16 trocas de capa no total, entao cada estacao usa uma so: o nome da capa, se for diferente.
@@ -248,6 +252,10 @@ local last_sent_acoustic_mode = -1
 local last_sent_reverb = -1.0
 local dialogue_duck_mult = 1.0
 local dialogue_duck_hold = 0.0
+local cutscene_flag_secs = 0.0
+local duck_log_timer = 0.0
+local voice_quiet_secs = 99.0
+local som_log_timer = 0.0
 -- Dialogo de verdade (alguem falando, conversa de missao, cena): o plugin trava o DJ nessa hora.
 local dialogue_active = false
 local dialogue_last_source = ""
@@ -467,6 +475,9 @@ local wheel_by_slot: { [number]: WheelSlotBinding } = {}
 local wheel_by_hash: { [number]: WheelSlotBinding } = {}
 local loaded_wheel_pics: { [number]: string } = {}
 local wheel_setup_done = false
+local wheel_rebuild_on_foot = false
+local wheel_reload_requested = false
+local wheel_rebuild_settle = 0.0
 local wheel_setup_attempts = 0
 local wheel_retry_timer = 1.0
 -- Why the native wheel is not registered yet (logged once per change, never silent).
@@ -688,6 +699,7 @@ local function emit_ui_state()
         modal_open = slot_modal_open,
         modal_target = if slot_modal_target ~= nil then slot_modal_target.id else "",
         modal_idx = slot_modal_idx,
+        mission_sound = mission_original_sound,
     })
 end
 
@@ -817,7 +829,7 @@ local function sync_one_ui_surface()
                 header_canvas,
                 hdr_info.addr,
                 math.floor((hdr_info.w or 1024) * state.ui_scale),
-                math.floor((hdr_info.h or 114) * state.ui_scale),
+                math.floor((hdr_info.h or 300) * state.ui_scale),
                 state.header_gen
             )
             return
@@ -832,7 +844,7 @@ local function sync_one_ui_surface()
                 footer_canvas,
                 ftr_info.addr,
                 math.floor((ftr_info.w or 1024) * state.ui_scale),
-                math.floor((ftr_info.h or 116) * state.ui_scale),
+                math.floor((ftr_info.h or 88) * state.ui_scale),
                 state.footer_gen
             )
             return
@@ -1159,7 +1171,7 @@ local function tick_hidden_probe(dt: number)
 end
 
 local function try_setup_native_wheel(dt: number)
-    if wheel_setup_done then
+    if wheel_setup_done or wheel_reload_requested then
         return
     end
     if not state.connected then
@@ -1183,6 +1195,22 @@ local function try_setup_native_wheel(dt: number)
         vise.log("ViceWaves wheel: este VISE nao tem gameui.radio.station_add; roda nativa desativada (use F3)")
         wheel_setup_done = true
         return
+    end
+
+    -- Religado pelo Ctrl+F3: trocar as estacoes da roda com a radio do jogo tocando no carro
+    -- derruba o jogo. A roda so e montada de novo quando o jogador estiver fora do carro.
+    -- Religado pelo Ctrl+F3 no carro: a radio do jogo fica calada (com aviso de carregando) e a
+    -- roda so e remontada 2 s depois, igual ao recarregamento do script, que nunca travou.
+    if wheel_rebuild_on_foot and in_vehicle then
+        if not frontend_radio_disabled then
+            wheel_rebuild_settle = 2.0
+            wheel_wait("religado no carro: calando a radio do jogo antes de montar a roda")
+            return
+        end
+        if wheel_rebuild_settle > 0 then
+            wheel_rebuild_settle -= dt
+            return
+        end
     end
 
     wheel_retry_timer -= dt
@@ -1272,9 +1300,7 @@ local function try_setup_native_wheel(dt: number)
         local st = pick.st
         local tile_idx = pick.tile_idx
         local slot = wheel_slot_at(i)
-        if added_this_pass then
-            break
-        end
+        -- Sem mexer na tabela do jogo (so nome + capa), todas as vagas entram na mesma passada.
         if wheel_by_slot[slot] == nil and not wheel_slot_refused[slot] then
             vise.log(string.format("ViceWaves wheel: tentando vaga %d com '%s' (%d de %d)", slot, st.name, i, #wheel_picks))
             local ok_h, stock_hash = pcall(vise.native.call, "AUDIO::GET_RADIO_STATION_NAME", "i32->u32", slot)
@@ -1324,6 +1350,19 @@ local function try_setup_native_wheel(dt: number)
                 if hash_num ~= 0 then
                     wheel_by_hash[hash_num] = binding
                 end
+                if wheel_rebuild_on_foot then
+                    local done_n = 0
+                    for _, _b in pairs(wheel_by_slot) do
+                        done_n += 1
+                    end
+                    emit_cmd({
+                        action = "show_toast",
+                        title = "Carregando radios do mod",
+                        subtitle = string.format("%s  (%d de %d)", st.name, done_n, #wheel_picks),
+                        accent = "#38bdf8",
+                        progress = done_n / math.max(1, #wheel_picks),
+                    })
+                end
                 vise.log(string.format(
                     "ViceWaves wheel: [slot %d] '%s' -> id=%d hash=0x%08X stock=%s tile=%s label=%s",
                     slot,
@@ -1366,6 +1405,17 @@ local function try_setup_native_wheel(dt: number)
 
     if registered_any then
         wheel_setup_done = true
+        if wheel_rebuild_on_foot then
+            wheel_rebuild_on_foot = false
+            vise.storage.set("wheel_reload_toast", false)
+            emit_cmd({
+                action = "show_toast",
+                title = "Radios do mod prontas",
+                subtitle = "Ja estao na roda de radio",
+                accent = "#22c55e",
+                progress = 1.0,
+            })
+        end
         local wheel_hashes: { number } = {}
         for _, b in pairs(wheel_by_slot) do
             if b.stock_hash ~= 0 then
@@ -1526,9 +1576,86 @@ local function get_entity_room_key(h: string?): number
     return 0
 end
 
--- Computes 3D distance attenuation, stereo camera pan (-1..+1), and acoustic low-pass muffle (0..0.94).
+-- Obstaculo entre o ouvido e a fonte (parede, carro, poste): teste de linha de visao do jogo,
+-- assincrono (resultado chega em ate alguns ticks) e no maximo ~4 por segundo por fonte.
+-- Se qualquer chamada falhar, a checagem desliga sozinha e o som fica como antes.
+local compute_spatial_3d
+do -- bloco fechado: as variaveis daqui nao contam no limite de 200 do Luau
+local OCCLUSION_PROBE_SECS = 0.25
+local occlusion_failed = false
+type OccState = { probe: number?, next_at: number, blocked: boolean, amount: number }
+local occlusion: { [string]: OccState } = {}
+-- Relogio do proprio jogo em segundos (o Luau do VISE nao tem relogio de sistema).
+local function occlusion_now(): number
+    local ok, ms = pcall(vise.native.call, "MISC::GET_GAME_TIMER", "->i32")
+    if ok and type(ms) == "number" then
+        return ms / 1000
+    end
+    return 0
+end
+
+local function occlusion_amount(key: string, lx: number, ly: number, lz: number, sx: number, sy: number, sz: number, ignore: string?, dt: number): number
+    if occlusion_failed then
+        return 0.0
+    end
+    local st = occlusion[key]
+    if st == nil then
+        st = { probe = nil, next_at = 0.0, blocked = false, amount = 0.0 }
+        occlusion[key] = st
+    end
+    if st.probe ~= nil then
+        local hit_b = buffer.create(8)
+        local end_b = buffer.create(32)
+        local nrm_b = buffer.create(32)
+        local ent_b = buffer.create(16)
+        local ok_r, status = pcall(vise.native.call, "SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf->i32", st.probe, hit_b, end_b, nrm_b, ent_b)
+        if not ok_r then
+            occlusion_failed = true
+            vise.log("ViceWaves: teste de obstaculo indisponivel; som 3D segue sem ele")
+            return 0.0
+        end
+        if status == 2 then
+            st.blocked = buffer.readu32(hit_b, 0) ~= 0
+            st.probe = nil
+        elseif status ~= 1 then
+            st.probe = nil
+        end
+    elseif occlusion_now() >= st.next_at then
+        st.next_at = occlusion_now() + OCCLUSION_PROBE_SECS
+        -- 1 mundo + 2 veiculos + 16 objetos; ignora a propria fonte (o carro que toca)
+        local ok_s, h
+        if ignore ~= nil and vise.native.handle_valid(ignore) then
+            ok_s, h = pcall(vise.native.call, "SHAPETEST::START_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32", lx, ly, lz, sx, sy, sz + 0.6, 19, ignore, 7)
+        else
+            ok_s, h = pcall(vise.native.call, "SHAPETEST::START_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,i32,i32->i32", lx, ly, lz, sx, sy, sz + 0.6, 19, 0, 7)
+        end
+        if not ok_s or type(h) ~= "number" then
+            occlusion_failed = true
+            vise.log("ViceWaves: teste de obstaculo indisponivel; som 3D segue sem ele")
+            return 0.0
+        end
+        if h ~= 0 then
+            st.probe = h
+        end
+    end
+    -- transicao suave (~0,4 s) para nao "piscar" quando algo passa na frente
+    local target = if st.blocked then 1.0 else 0.0
+    st.amount += (target - st.amount) * clamp(dt * 2.5, 0.0, 1.0)
+    return st.amount
+end
+
+local function occlusion_forget(key: string)
+    occlusion[key] = nil
+end
+
+-- Som 3D no estilo do jogo:
+--   * ouvido num ponto entre o personagem e a camera (girar a camera quase nao muda o volume);
+--   * cheio perto, queda rapida e um rabo baixinho ate sumir no alcance maximo;
+--   * quanto mais longe, mais o ar come os agudos (gradual);
+--   * `occ_key` liga o teste de obstaculo: parede/carro no meio abafa e abaixa.
 -- Note: GTA VI 1.0.2.1 `CAMERA::GET_GAMEPLAY_CAM_ROT(2)` returns Euler angles in RADIANS.
-local function compute_spatial_3d(
+local LISTENER_CAM_BLEND = 0.35
+function compute_spatial_3d(
     sx: number,
     sy: number,
     sz: number,
@@ -1537,52 +1664,64 @@ local function compute_spatial_3d(
     pz: number,
     full_radius: number,
     max_range: number,
-    max_muffle: number
+    max_muffle: number,
+    occ_key: string?,
+    occ_ignore: string?,
+    dt: number?
 ): (number, number, number, number)
     local lx, ly, lz = px, py, pz + 0.65
     local ok_c, cx, cy, cz = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_COORD", "->v3")
     if ok_c and type(cx) == "number" then
-        -- Use player distance for realistic walk-away volume, camera angle for stereo ear panning
-        lx, ly, lz = cx, cy, cz
+        local b = LISTENER_CAM_BLEND
+        lx = lx + (cx - lx) * b
+        ly = ly + (cy - ly) * b
+        lz = lz + (cz - lz) * b
     end
 
-    local dx_ped = sx - px
-    local dy_ped = sy - py
-    local dz_ped = sz - pz
-    local dist = math.sqrt(dx_ped * dx_ped + dy_ped * dy_ped + dz_ped * dz_ped)
+    local dx = sx - lx
+    local dy = sy - ly
+    local dz = sz - lz
+    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
     if dist >= max_range then
+        if occ_key ~= nil then
+            occlusion_forget(occ_key)
+        end
         return dist, 0.0, 0.0, max_muffle
     end
 
-    local norm = clamp((dist - full_radius) / math.max(1.0, max_range - full_radius), 0.0, 1.0)
-    local gain = (1.0 - norm) ^ 1.55
-    local muffle = clamp(norm * max_muffle, 0.0, 0.90)
+    -- Curva do jogo: 1/(1 + r/rolloff) depois do raio cheio, e um fade final nos ultimos 30%.
+    local span = math.max(1.0, max_range - full_radius)
+    local rel = math.max(0.0, dist - full_radius)
+    local rolloff = span * 0.22
+    local gain = 1.0 / (1.0 + rel / rolloff)
+    local edge = clamp((max_range - dist) / (span * 0.30), 0.0, 1.0)
+    gain = gain * (edge * edge * (3.0 - 2.0 * edge))
+    local norm = clamp(rel / span, 0.0, 1.0)
+    local muffle = clamp((norm ^ 0.7) * max_muffle, 0.0, 0.90)
 
     local pan = 0.0
     local ok_r, _rx, _ry, yaw_rad = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
     if ok_r and type(yaw_rad) == "number" then
-        local cam_dx = sx - lx
-        local cam_dy = sy - ly
-        local horiz = math.sqrt(cam_dx * cam_dx + cam_dy * cam_dy)
+        local horiz = math.sqrt(dx * dx + dy * dy)
         if horiz > 0.35 then
             local right_x = math.cos(yaw_rad)
             local right_y = math.sin(yaw_rad)
-            local fwd_x = -math.sin(yaw_rad)
-            local fwd_y = math.cos(yaw_rad)
-            local raw_pan = (cam_dx * right_x + cam_dy * right_y) / horiz
-            local front_dot = clamp((cam_dx * fwd_x + cam_dy * fwd_y) / horiz, -1.0, 1.0)
-            -- Sharper stereo separation close to speakers (< 1.4m) + rear-hemisphere attenuation
+            local raw_pan = (dx * right_x + dy * right_y) / horiz
             local near_blend = clamp(dist / 1.4, 0.45, 1.0)
-            pan = clamp(raw_pan * 0.88 * near_blend, -0.92, 0.92)
-            if front_dot < 0.0 then
-                local behind = -front_dot
-                muffle = clamp(muffle + behind * 0.16 * near_blend, 0.0, 0.94)
-                gain = gain * (1.0 - behind * 0.12 * near_blend)
-            end
+            pan = clamp(raw_pan * 0.85 * near_blend, -0.9, 0.9)
+        end
+    end
+
+    if occ_key ~= nil then
+        local occ = occlusion_amount(occ_key, lx, ly, lz, sx, sy, sz, occ_ignore, dt or 0.016)
+        if occ > 0.001 then
+            muffle = clamp(muffle + occ * 0.30, 0.0, 0.94)
+            gain = gain * (1.0 - occ * 0.40)
         end
     end
 
     return dist, gain, pan, muffle
+end
 end
 
 local function find_default_club_station(): StationSummary?
@@ -1826,6 +1965,11 @@ end
 -- Devolve (distancia, e_evento). Evento = fala de script (evento de rua, cena, missao):
 -- conta a ate 26 m. Fala ambiente (pedestre resmungando, esbarrao) so conta bem perto.
 local AMBIENT_SPEECH_MAX_DIST = 5.0
+
+-- Som de um carro com radio ligado ouvido de FORA (antes: 26 m, 42% do volume, quase sem filtro).
+local CAR_EXTERIOR_RANGE = 16.0
+local CAR_EXTERIOR_GAIN = 0.20
+local CAR_EXTERIOR_MUFFLE = 0.62 -- corta acima de ~1,6 kHz: sobra o grave abafado da lataria
 local function nearby_ped_speech(dt: number, ped: string?): (number?, boolean)
     if nearby_speech_failed or ped == nil or not vise.native.handle_valid(ped) then
         return nil, false
@@ -1918,8 +2062,42 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
     local hold_req = 0.0
     local speech_source = ""
 
+    -- Voz de verdade agora (jogador, quem esta no carro ou alguem falando perto). Os avisos de
+    -- "cena" e "conversa de missao" do jogo podem ficar presos ligados sem ninguem falando: eles
+    -- so abaixam a musica se houve voz real nos ultimos 8 s (pausa normal entre falas).
+    local occ_speaking, occ_source = vehicle_occupant_speaking(dt, ped, veh)
+    local street_d, street_event = nearby_ped_speech(dt, ped)
+    local player_voice = false
+    if ped ~= nil and vise.native.handle_valid(ped) then
+        local ok_pv, pv = pcall(vise.native.call, "AUDIO::IS_ANY_SPEECH_PLAYING", "h->b", ped)
+        player_voice = ok_pv and pv == true
+    end
+    if occ_speaking or player_voice or (street_d ~= nil and street_d <= 25.0) then
+        voice_quiet_secs = 0.0
+    else
+        voice_quiet_secs += dt
+    end
+    local voice_recent = voice_quiet_secs < 8.0
+
+    -- O aviso de "cena" do jogo as vezes fica preso ligado com o jogador dirigindo: so vale com o
+    -- carro parado, e se ficar ligado direto por mais de 90 s passa a ser ignorado ate desligar.
     local ok_cs, cs_on = pcall(vise.native.call, "ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
-    if ok_cs and cs_on == true then
+    local cs_real = ok_cs and cs_on == true and voice_recent
+    if cs_real then
+        cutscene_flag_secs += dt
+        if veh ~= nil then
+            local ok_vs, vs = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+            if ok_vs and type(vs) == "number" and vs > 1.5 then
+                cs_real = false
+            end
+        end
+        if cutscene_flag_secs > 90.0 then
+            cs_real = false
+        end
+    else
+        cutscene_flag_secs = 0.0
+    end
+    if cs_real then
         target = math.min(target, 0.10)
         hold_req = math.max(hold_req, 1.0)
         speech_source = "cena"
@@ -1928,15 +2106,15 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
     -- Conversa roteirizada (missao/historia) em qualquer lugar, mesmo sem o jogador nela:
     -- fala de missao nunca disputa com o locutor.
     local ok_any, any_conv = pcall(vise.native.call, "AUDIO::_IS_ANY_SCRIPTED_CONVERSATION_PLAYING", "b->b", false)
-    if ok_any and any_conv == true then
-        target = math.min(target, 0.40)
+    if ok_any and any_conv == true and voice_recent then
+        -- ligacao e conversa de missao: musica vira so um fundo (~ -16 dB)
+        target = math.min(target, 0.15)
         hold_req = math.max(hold_req, 1.0)
         if speech_source == "" then
             speech_source = "conversa de missao"
         end
     end
 
-    local occ_speaking, occ_source = vehicle_occupant_speaking(dt, ped, veh)
     if occ_speaking then
         target = math.min(target, 0.34)
         hold_req = math.max(hold_req, 1.0)
@@ -1949,8 +2127,8 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
         local ok_pc, ped_in_conv = pcall(vise.native.call, "AUDIO::_IS_PED_IN_ANY_CONVERSATION", "h,b->b", ped, false)
         if ok_pc and ped_in_conv == true then
             local ok_cv, conv_on = pcall(vise.native.call, "AUDIO::_IS_ANY_SCRIPTED_CONVERSATION_PLAYING", "b->b", false)
-            if ok_cv and conv_on == true then
-                target = math.min(target, 0.34)
+            if ok_cv and conv_on == true and voice_recent then
+                target = math.min(target, 0.15)
                 hold_req = math.max(hold_req, 1.0)
                 if speech_source == "" then
                     speech_source = "conversa de missao (jogador)"
@@ -1987,7 +2165,6 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
     local ok_fc, focusing = pcall(vise.native.call, "PLAYER::_IS_PLAYER_INTERACTIVE_FOCUSING", "b->b", false)
     local player_focusing = ok_fc and focusing == true
 
-    local street_d, street_event = nearby_ped_speech(dt, ped)
     if player_focusing then
         target = math.min(target, if street_d ~= nil then 0.32 else 0.5)
         -- soltou o foco, a musica volta logo (so o tempo da rampa suave)
@@ -2044,6 +2221,10 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
     end
 
     local now_speaking = speech_source ~= ""
+    if now_speaking and dialogue_active and speech_source ~= dialogue_last_source then
+        dialogue_last_source = speech_source
+        vise.log(string.format("ViceWaves dialogo: agora por (%s), musica em %d%%", speech_source, math.floor(target * 100 + 0.5)))
+    end
     if now_speaking ~= dialogue_active then
         dialogue_active = now_speaking
         if now_speaking then
@@ -2054,6 +2235,14 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
         end
     end
 
+    duck_log_timer += dt
+    if duck_log_timer >= 10.0 then
+        duck_log_timer = 0.0
+        if dialogue_duck_mult < 0.99 then
+            vise.log(string.format("ViceWaves abaixando: musica em %d%% (motivo: %s)",
+                math.floor(dialogue_duck_mult * 100 + 0.5), if speech_source ~= "" then speech_source else "sem nome"))
+        end
+    end
     return dialogue_duck_mult
 end
 
@@ -2362,7 +2551,50 @@ local function set_world_emitter_mute(mute: boolean)
     end
 end
 
+-- Desligar: a roda volta 100% ao original (nomes e capas das radios do jogo). As vagas sao so
+-- nome + capa por cima da radio original, entao tirar e recolocar e seguro na mesma partida.
+local function teardown_native_wheel()
+    local g: any = (vise :: any).gameui
+    for _, binding in pairs(wheel_by_slot) do
+        if binding.stock_hash ~= 0 then
+            pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "u32->b", binding.stock_hash)
+        end
+        -- picture_bind(asset, nil) tira a nossa capa e a vaga volta a mostrar a capa original.
+        -- A imagem continua carregada para religar na hora.
+        if binding.stock_name ~= nil and type(g) == "table" and type(g.picture_bind) == "function" then
+            local name = WHEEL_PICTURE_NAME_FIX[binding.stock_name] or binding.stock_name
+            pcall(g.picture_bind, vise.mm3_64(name), nil)
+        end
+    end
+end
+
+-- Ligar: nomes e capas do mod voltam por cima das mesmas vagas, na hora.
+local function restore_native_wheel_labels()
+    local g: any = (vise :: any).gameui
+    local hashes: { number } = {}
+    for _, binding in pairs(wheel_by_slot) do
+        if type(g) == "table" and type(g.picture_load) == "function" then
+            local pic_key = load_wheel_pic(g, station_index_zero_based(binding.station_id))
+            if pic_key ~= nil then
+                binding.pic_key = pic_key
+                if binding.stock_name ~= nil and type(g.picture_bind) == "function" then
+                    bind_wheel_picture(g, binding.stock_name, pic_key)
+                end
+            end
+        end
+        if binding.stock_hash ~= 0 then
+            pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,buf->b", binding.stock_hash, make_nul_buf(binding.station_name))
+            table.insert(hashes, binding.stock_hash)
+        end
+    end
+    if #hashes > 0 then
+        emit_cmd({ action = "set_wheel_meta", hashes = hashes })
+    end
+    vise.log(string.format("ViceWaves wheel: religado, %d vagas com nome e capa do mod de novo", #hashes))
+end
+
 local function set_mod_enabled(enabled: boolean, notify: boolean)
+    vise.log("ViceWaves: mod " .. (if enabled then "LIGADO" else "DESLIGADO") .. " (" .. (if notify then "tecla" else "sistema") .. ")")
     mod_enabled = enabled
     vise.storage.set("mod_enabled", mod_enabled)
     last_sent_mod_enabled = mod_enabled
@@ -2396,6 +2628,9 @@ local function set_mod_enabled(enabled: boolean, notify: boolean)
             car_radio_muted = false
         end
         sync_native_wheel_track_labels()
+        teardown_native_wheel()
+    else
+        restore_native_wheel_labels()
     end
 end
 
@@ -2562,6 +2797,176 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
     end
 end
 
+-- ---------------------------------------------------------------------------
+-- Radio dos carros vizinhos (NPCs): so o mais perto toca, baixinho e abafado, sempre
+-- soando de FORA. Some em missao, dialogo, pausa, F3 aberto e com o mod desligado.
+-- ---------------------------------------------------------------------------
+local neighbor_stop_now, update_neighbor_radio
+do -- bloco fechado: as variaveis daqui nao contam no limite de 200 do Luau
+local NEIGHBOR_RANGE = 18.0
+local NEIGHBOR_SCAN_SECS = 0.5
+local NEIGHBOR_SWITCH_MARGIN = 3.0
+local NEIGHBOR_SWITCH_GAP = 1.1
+local neighbor_scan_timer = 0.0
+local neighbor_veh: string? = nil
+local neighbor_sent_key: string? = nil
+local neighbor_send_timer = 0.0
+local neighbor_wait = 0.0
+local neighbor_failed = false
+
+-- ~1 em cada 3 carros tem o radio ligado; a decisao fica fixa para o mesmo carro.
+local function neighbor_radio_on(h: string): boolean
+    local sum = 0
+    for i = 1, #h do
+        sum = (sum * 31 + string.byte(h, i)) % 1000003
+    end
+    return sum % 3 == 0
+end
+
+local function neighbor_key_of(h: string): string
+    return (string.gsub(h, ".", function(c: string): string
+        return string.format("%02x", string.byte(c))
+    end))
+end
+
+function neighbor_stop_now()
+    if neighbor_sent_key ~= nil then
+        emit_cmd({ action = "neighbor_stop" })
+        neighbor_sent_key = nil
+    end
+    neighbor_veh = nil
+end
+
+local function scan_neighbor_vehicle(ped: string, px: number, py: number, pz: number, own_veh: string?): string?
+    local out = buffer.create(16)
+    local ok_n = pcall(vise.native.call, "PED::GET_PED_NEARBY_PEDS", "h,buf,i32->i32", ped, out, -1)
+    if not ok_n then
+        neighbor_failed = true
+        vise.log("ViceWaves: busca de carros vizinhos falhou; radio dos outros carros desligado")
+        return nil
+    end
+    local arr = read_u64_addr(out, 0)
+    if arr == 0 then
+        return nil
+    end
+    local head = vise.memory.read(arr, 0x28)
+    if head == nil then
+        return nil
+    end
+    local count = math.min(buffer.readu32(head, 0x08), 32)
+    if count <= 0 then
+        return nil
+    end
+    local refs = vise.memory.read(arr + 0x28, count * 16)
+    if refs == nil then
+        return nil
+    end
+    local best: string? = nil
+    local best_d = NEIGHBOR_RANGE
+    local cur_d = math.huge
+    local seen: { [string]: boolean } = {}
+    for i = 0, count - 1 do
+        local h = buffer.readstring(refs, i * 16, 16)
+        if h ~= ped and vise.native.handle_valid(h) then
+            local v = VehicleHelpers.current_vehicle(h)
+            if v ~= nil and v ~= own_veh and v ~= last_radio_veh and not seen[v] then
+                seen[v] = true
+                if neighbor_radio_on(v) and VehicleHelpers.is_engine_running(v) then
+                    local ok_c, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", v, true)
+                    if ok_c and type(x) == "number" then
+                        local dx, dy, dz = x - px, y - py, z - pz
+                        local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                        if v == neighbor_veh then
+                            cur_d = d
+                        end
+                        if d < best_d then
+                            best, best_d = v, d
+                        end
+                    end
+                end
+            end
+        end
+    end
+    -- Sem pula-pula: so troca quando o outro carro ficar claramente mais perto.
+    if neighbor_veh ~= nil and cur_d < NEIGHBOR_RANGE and best ~= neighbor_veh and best_d > cur_d - NEIGHBOR_SWITCH_MARGIN then
+        return neighbor_veh
+    end
+    return best
+end
+
+function update_neighbor_radio(dt: number, ped: string?, has_pos: boolean, px: number, py: number, pz: number, own_veh: string?)
+    local allowed = state.connected and mod_enabled and not neighbor_failed and has_pos and ped ~= nil
+        and not game_paused and not grid_open and state.mission_active ~= true and not dialogue_active
+    if not allowed then
+        neighbor_stop_now()
+        return
+    end
+    if neighbor_wait > 0 then
+        neighbor_wait -= dt
+    end
+    neighbor_scan_timer -= dt
+    if neighbor_scan_timer <= 0 then
+        neighbor_scan_timer = NEIGHBOR_SCAN_SECS
+        neighbor_veh = scan_neighbor_vehicle(ped :: string, px, py, pz, own_veh)
+    end
+    local nv = neighbor_veh
+    if nv == nil or not vise.native.handle_valid(nv) then
+        neighbor_stop_now()
+        return
+    end
+    local ok_c, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", nv, true)
+    if not ok_c or type(x) ~= "number" then
+        neighbor_stop_now()
+        return
+    end
+    local _d, g, p, m = compute_spatial_3d(x, y, z, px, py, pz, 1.5, NEIGHBOR_RANGE, 0.85, "neighbor", nv, dt)
+
+    -- Quanto passa: a pe um fundo baixo; dentro do carro bem menos, como som vazando de
+    -- outro carro pelo vidro; com a sua radio tocando, quase nada.
+    local own_radio_on = state.playing and not state.paused and not state.auto_paused
+    -- Com a sua radio tocando no carro, nao mistura outra musica por baixo.
+    if own_veh ~= nil and own_radio_on then
+        neighbor_stop_now()
+        return
+    end
+    local level, floor
+    if own_veh ~= nil then
+        if own_radio_on then
+            level, floor = 0.035, 0.86
+        else
+            level, floor = 0.08, 0.80
+        end
+    else
+        level, floor = 0.16, CAR_EXTERIOR_MUFFLE
+    end
+    local gain = g * level
+    local muffle = clamp(floor + m * 0.35, floor, 0.93)
+
+    local key = neighbor_key_of(nv)
+    if key ~= neighbor_sent_key then
+        if neighbor_sent_key ~= nil then
+            -- troca suave: o carro antigo some antes do novo aparecer
+            emit_cmd({ action = "neighbor_stop" })
+            neighbor_sent_key = nil
+            neighbor_wait = NEIGHBOR_SWITCH_GAP
+            return
+        end
+        if neighbor_wait > 0 then
+            return
+        end
+        emit_cmd({ action = "neighbor_spatial", gain = 0.0, pan = p * 0.8, muffle = muffle })
+        emit_cmd({ action = "neighbor_play", key = key })
+        neighbor_sent_key = key
+        neighbor_send_timer = 0.0
+    end
+    neighbor_send_timer -= dt
+    if neighbor_send_timer <= 0 then
+        neighbor_send_timer = 0.1
+        emit_cmd({ action = "neighbor_spatial", gain = gain, pan = p * 0.8, muffle = muffle })
+    end
+end
+end
+
 local function poll_game_state(dt: number)
     if last_select_req_timer > 0 then
         last_select_req_timer = math.max(0.0, last_select_req_timer - dt)
@@ -2585,6 +2990,7 @@ local function poll_game_state(dt: number)
         set_frontend_radio_mute(false)
         set_world_emitter_mute(false)
         sync_native_wheel_track_labels()
+        neighbor_stop_now()
         return
     end
 
@@ -3028,7 +3434,10 @@ local function poll_game_state(dt: number)
                                     pz,
                                     obj_full_r,
                                     obj_max_r,
-                                    0.80
+                                    0.80,
+                                    "world_obj",
+                                    nil,
+                                    dt
                                 )
                                 local max_latch_d = if world_radio_owned then obj_max_r else math.min(16.0, obj_max_r)
                                 if d < max_latch_d and g_val > 0.01 then
@@ -3074,7 +3483,10 @@ local function poll_game_state(dt: number)
                         pz,
                         1.8,
                         PORTABLE_SPEAKER_RANGE,
-                        0.72
+                        0.72,
+                        "speaker",
+                        nil,
+                        dt
                     )
                     if portable_emitter.from_native_selector and d < PORTABLE_SPEAKER_RANGE then
                         want_frontend_mute = true
@@ -3124,20 +3536,25 @@ local function poll_game_state(dt: number)
                                     px,
                                     py,
                                     pz,
-                                    1.8,
-                                    26.0,
-                                    0.85
+                                    1.5,
+                                    CAR_EXTERIOR_RANGE,
+                                    0.85,
+                                    "own_car",
+                                    last_radio_veh,
+                                    dt
                                 )
-                                if d < 26.0 and g_val > 0.01 then
+                                if d < CAR_EXTERIOR_RANGE and g_val > 0.01 then
                                     if mapped_veh == nil and f3_manual_owned then
                                         want_frontend_mute = true
                                         mute_entity_radio(last_radio_veh)
                                     end
                                     spatial_active = true
-                                    -- Realistic muffled exterior level through car body/windows (never cabin volume!)
-                                    spatial_gain = g_val * 0.42
-                                    spatial_pan = p_val
-                                    spatial_muffle = clamp(m_val + 0.38, 0.38, 0.92)
+                                    -- Som do carro ouvido de fora: lataria e vidro seguram os agudos, sobra
+                                    -- o grave abafado. Bem mais baixo que dentro, mesmo colado no carro.
+                                    -- (O "atras da camera" nao pode pesar mais que o carro fechado.)
+                                    spatial_gain = g_val * CAR_EXTERIOR_GAIN
+                                    spatial_pan = p_val * 0.8
+                                    spatial_muffle = clamp(CAR_EXTERIOR_MUFFLE + m_val * 0.35, CAR_EXTERIOR_MUFFLE, 0.92)
                                     local veh_interior = get_entity_interior(last_radio_veh)
                                     if veh_interior ~= cur_interior then
                                         spatial_gain *= 0.50
@@ -3203,7 +3620,7 @@ local function poll_game_state(dt: number)
     end
 
     release_entity_radios(false)
-    set_frontend_radio_mute(want_frontend_mute)
+    set_frontend_radio_mute(want_frontend_mute or (wheel_rebuild_on_foot and mod_enabled and in_vehicle))
     set_world_emitter_mute(want_world_mute)
 
     -- Final output routing across all 5 environments:
@@ -3252,6 +3669,13 @@ local function poll_game_state(dt: number)
 
     local voice_duck = if not grid_open and not game_paused then compute_dialogue_duck(dt, ped, veh) else 1.0
     local want_duck = if want_auto_pause then 0.0 else clamp(base_gain * voice_duck, 0.0, 1.55)
+    som_log_timer += dt
+    if som_log_timer >= 10.0 then
+        som_log_timer = 0.0
+        vise.log(string.format("ViceWaves som: no_carro=%s volume=%d%% (base %d%% x fala %d%%) abafado=%d%% modo=%d pausa=%s",
+            tostring(in_vehicle), math.floor(want_duck * 100 + 0.5), math.floor(base_gain * 100 + 0.5),
+            math.floor(voice_duck * 100 + 0.5), math.floor(out_muffle * 100 + 0.5), out_acoustic_mode, tostring(want_auto_pause)))
+    end
 
     if math.abs(want_duck - last_duck_factor) > 0.015
         or math.abs(out_pan - last_sent_pan) > 0.025
@@ -3285,6 +3709,7 @@ local function poll_game_state(dt: number)
         end
     end
 
+    update_neighbor_radio(dt, ped, has_ped_pos, px, py, pz, if in_vehicle then veh else nil)
     poll_and_send_game_context(dt, ped, veh)
 end
 
@@ -3305,6 +3730,13 @@ local function pad_down(btn: string): boolean
 end
 
 local function handle_input()
+    -- Liga/desliga o ViceWaves sem abrir o F3: Ctrl + F3 (controle: segure LB + D-Pad Baixo).
+    if not slot_modal_open
+        and ((vise.input.is_down("CTRL") and key_pressed("F3")) or (pad_down("LB") and pad_pressed("DPAD_DOWN")))
+    then
+        set_mod_enabled(not mod_enabled, true)
+        return
+    end
     local toggle_hit = key_pressed("F3") or (pad_down("LB") and pad_pressed("DPAD_UP"))
     if toggle_hit then
         grid_open = not grid_open
@@ -3426,13 +3858,12 @@ local function handle_input()
         return
     end
 
-    -- Category filter tabs: Q / E / Tab on keyboard, LB (L1) / RB (R1) on controller
-    if key_pressed("Q") or pad_pressed("LB") then
-        switch_category(-1)
-        return
-    elseif key_pressed("E") or key_pressed("TAB") or pad_pressed("RB") then
-        switch_category(1)
-        return
+    -- F3 B2 nao tem abas de categoria: LB / RB andam de 6 em 6 na fileira de radios.
+    local page_step = 0
+    if pad_pressed("LB") then
+        page_step = -GRID_COLS
+    elseif pad_pressed("RB") then
+        page_step = GRID_COLS
     end
 
     local vis = visible_stations()
@@ -3444,17 +3875,8 @@ local function handle_input()
         elseif key_pressed("RIGHT") or pad_pressed("DPAD_RIGHT") then
             selected_idx = if selected_idx < count then selected_idx + 1 else 1
             ensure_selection_bounds()
-        elseif key_pressed("UP") or pad_pressed("DPAD_UP") then
-            if selected_idx > GRID_COLS then
-                selected_idx -= GRID_COLS
-            end
-            ensure_selection_bounds()
-        elseif key_pressed("DOWN") or pad_pressed("DPAD_DOWN") then
-            if selected_idx + GRID_COLS <= count then
-                selected_idx += GRID_COLS
-            else
-                selected_idx = count
-            end
+        elseif page_step ~= 0 then
+            selected_idx = clamp(selected_idx + page_step, 1, count)
             ensure_selection_bounds()
         end
 
@@ -3551,6 +3973,7 @@ local function handle_input()
     elseif key_pressed("M") then
         mission_original_sound = not mission_original_sound
         vise.storage.set("mission_original_sound", mission_original_sound)
+        emit_ui_state()
         emit_cmd({
             action = "show_toast",
             title = "Boate em missao [M]",
@@ -3559,6 +3982,8 @@ local function handle_input()
                 else "Mod toca na boate mesmo durante missao",
             accent = if mission_original_sound then "#22c55e" else "#f59e0b",
         })
+    elseif key_pressed("D") then
+        emit_cmd({ action = "toggle_dj", notify = true })
     elseif key_pressed("I") then
         emit_cmd({ action = "toggle_smart_radio", notify = true })
     elseif key_pressed("R") then
@@ -3599,8 +4024,10 @@ local function draw_grid(vw: number, vh: number)
     local vis = visible_stations()
     local vis_rows = current_visible_rows(#vis)
     local panel_w = math.min(vw - math.floor(64 * scale), math.floor(1024 * scale))
-    local header_h = math.floor(panel_w * (114.0 / 1024.0))
-    local footer_h = math.floor(panel_w * (116.0 / 1024.0))
+    local hdr_ratio = if header_canvas ~= nil and header_canvas.w > 0 then header_canvas.h / header_canvas.w else 300.0 / 1024.0
+    local ftr_ratio = if footer_canvas ~= nil and footer_canvas.w > 0 then footer_canvas.h / footer_canvas.w else 88.0 / 1024.0
+    local header_h = math.floor(panel_w * hdr_ratio)
+    local footer_h = math.floor(panel_w * ftr_ratio)
     local outer_pad = math.floor(22 * scale)
     local grid_top_gap = math.floor(14 * scale)
     local gap = math.floor(12 * scale)
@@ -3612,8 +4039,8 @@ local function draw_grid(vw: number, vh: number)
         tile_size = math.max(130, max_tile)
         inner_w = tile_size * GRID_COLS + gap * (GRID_COLS - 1)
         panel_w = inner_w + outer_pad * 2
-        header_h = math.floor(panel_w * (114.0 / 1024.0))
-        footer_h = math.floor(panel_w * (116.0 / 1024.0))
+        header_h = math.floor(panel_w * hdr_ratio)
+        footer_h = math.floor(panel_w * ftr_ratio)
     end
 
     local grid_h = tile_size * vis_rows + gap * (vis_rows - 1)
@@ -3651,7 +4078,7 @@ local function draw_grid(vw: number, vh: number)
         vise.ui.draw_text(
             grid_x + math.floor(24 * scale),
             grid_y + math.floor(32 * scale),
-            "Nenhuma estacao nesta categoria. Troque com Q/E ou aperte F11 para procurar de novo.",
+            "Nenhuma estacao encontrada. Aperte F11 para procurar de novo.",
             0.88,
             0.88,
             0.90,
@@ -3691,16 +4118,16 @@ local function draw_grid(vw: number, vh: number)
             end
         end
 
-        -- Subtle vertical scrollbar on the right edge if > 8 stations in view
+        -- Fina barra horizontal embaixo da fileira quando ha mais radios para os lados
         local total_rows = math.ceil(#vis / GRID_COLS)
         if total_rows > vis_rows then
-            local sb_w = math.max(3, math.floor(4 * scale))
-            local sb_x = grid_x + inner_w + math.floor(8 * scale)
-            vise.ui.draw_rect(sb_x, grid_y, sb_w, grid_h, 1.0, 1.0, 1.0, 0.10, sb_w / 2)
-            local thumb_h = math.max(math.floor(32 * scale), math.floor(grid_h * (vis_rows / total_rows)))
+            local sb_h = math.max(3, math.floor(4 * scale))
+            local sb_y = grid_y + grid_h + math.floor(8 * scale)
+            vise.ui.draw_rect(grid_x, sb_y, inner_w, sb_h, 1.0, 1.0, 1.0, 0.10, sb_h / 2)
+            local thumb_w = math.max(math.floor(48 * scale), math.floor(inner_w * (vis_rows / total_rows)))
             local max_scroll = total_rows - vis_rows
-            local thumb_y = grid_y + math.floor((grid_h - thumb_h) * (scroll_row / math.max(1, max_scroll)))
-            vise.ui.draw_rect(sb_x, thumb_y, sb_w, thumb_h, 1.0, 1.0, 1.0, 0.45, sb_w / 2)
+            local thumb_x = grid_x + math.floor((inner_w - thumb_w) * (scroll_row / math.max(1, max_scroll)))
+            vise.ui.draw_rect(thumb_x, sb_y, thumb_w, sb_h, 1.0, 1.0, 1.0, 0.45, sb_h / 2)
         end
     end
 

@@ -135,6 +135,9 @@ pub struct PersistedState {
     pub recent_vinhetas: HashMap<String, Vec<String>>,
     #[serde(default = "default_true")]
     pub smart_radio_enabled: bool,
+    /// "DJ entre as músicas" no F3: false deixa so a musica (nenhuma vinheta).
+    #[serde(default = "default_true")]
+    pub dj_enabled: bool,
     /// Diario do ouvinte: segundos de radio tocando somados entre sessoes (nao conta pausa nem menu).
     #[serde(default)]
     pub listen_secs: f64,
@@ -156,6 +159,7 @@ impl Default for PersistedState {
             recent_tracks: HashMap::new(),
             recent_vinhetas: HashMap::new(),
             smart_radio_enabled: true,
+            dj_enabled: true,
             listen_secs: 0.0,
             vinheta_heard_at: HashMap::new(),
             recent_smart_tracks: Vec::new(),

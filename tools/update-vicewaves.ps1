@@ -293,10 +293,27 @@ function Update-Pack {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $root = [IO.Path]::GetFullPath($StationsDir).TrimEnd('\') + '\'
     $zip = [IO.Compression.ZipFile]::OpenRead($Part)
-    $novos = 0; $iguais = 0; $mantidos = 0
+    $novos = 0; $iguais = 0; $mantidos = 0; $removidos = 0
     try {
         foreach ($e in $zip.Entries) {
             $nome = $e.FullName.Replace('\', '/')
+            if ($nome -ieq "vicewaves_stations/_removidos.txt") {
+                # Faixas que o pack tirou ou mudou de estacao: apaga so essas (audio/capa, dentro das estacoes).
+                $leitor = New-Object IO.StreamReader($e.Open(), [Text.Encoding]::UTF8)
+                try { $linhas = $leitor.ReadToEnd() -split "`r?`n" } finally { $leitor.Dispose() }
+                foreach ($l in $linhas) {
+                    $relR = $l.Trim()
+                    if ($relR -eq "" -or $relR.StartsWith("#")) { continue }
+                    if ($relR -notmatch '\.(mp3|wav|ogg|flac|m4a|aac|png|jpg|jpeg|webp)$') { continue }
+                    $alvo = [IO.Path]::GetFullPath((Join-Path $StationsDir $relR.Replace('/', '\')))
+                    if (-not $alvo.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                    if (Test-Path -LiteralPath $alvo -PathType Leaf) {
+                        Remove-Item -LiteralPath $alvo -Force -ErrorAction SilentlyContinue
+                        $removidos++
+                    }
+                }
+                continue
+            }
             if (-not $nome.StartsWith("vicewaves_stations/") -or $nome.EndsWith("/")) { continue }
             $rel = $nome.Substring("vicewaves_stations/".Length)
             $dest = [IO.Path]::GetFullPath((Join-Path $StationsDir $rel.Replace('/', '\')))
@@ -317,7 +334,7 @@ function Update-Pack {
     Set-Content -LiteralPath $PackVerFile -Value $PackVer -Encoding ASCII
 
     Write-Host ""
-    Write-Host "[OK] Pack v$PackVer instalado: $novos arquivos novos/atualizados, $iguais ja existiam, $mantidos mantidos (clubs.json)." -ForegroundColor Green
+    Write-Host "[OK] Pack v$PackVer instalado: $novos arquivos novos/atualizados, $iguais ja existiam, $mantidos mantidos (clubs.json), $removidos antigos tirados." -ForegroundColor Green
     Write-Host "     Entre no jogo, aperte F3 e F11 para recarregar as estacoes." -ForegroundColor Cyan
 }
 

@@ -11,6 +11,7 @@
 //! * automatic audio-engine restarts are bounded by [`RestartLimiter`] (no restart loop).
 
 pub mod bridge;
+pub mod mood;
 pub mod native_meta;
 pub mod player;
 pub mod stations;

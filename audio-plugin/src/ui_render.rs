@@ -16,11 +16,11 @@ pub const TILE_DIM: u32 = 236;
 pub const TILE_BYTES: usize = (TILE_DIM as usize) * (TILE_DIM as usize) * 4;
 
 pub const HEADER_W: u32 = 1024;
-pub const HEADER_H: u32 = 114;
+pub const HEADER_H: u32 = 300;
 pub const HEADER_BYTES: usize = (HEADER_W as usize) * (HEADER_H as usize) * 4;
 
 pub const FOOTER_W: u32 = 1024;
-pub const FOOTER_H: u32 = 116;
+pub const FOOTER_H: u32 = 88;
 pub const FOOTER_BYTES: usize = (FOOTER_W as usize) * (FOOTER_H as usize) * 4;
 
 pub const TOAST_W: u32 = 400;
@@ -441,45 +441,6 @@ impl Canvas {
         }
     }
 
-    /// Crisp minimalist car icon (14x11) for `[SÓ NO CARRO]` badge.
-    fn draw_car_icon(&mut self, x: f32, y: f32, col: Rgba) {
-        // Roof
-        self.fill_rounded_rect(x + 2.5, y + 1.0, 9.0, 4.5, 2.0, col);
-        // Body
-        self.fill_rounded_rect(x + 0.5, y + 4.5, 13.0, 4.5, 1.5, col);
-        // Windshield cutout
-        self.fill_rounded_rect(x + 4.0, y + 2.2, 6.0, 2.2, 0.8, Rgba(36, 19, 22, 255));
-        // Wheels
-        self.fill_circle(x + 3.5, y + 9.5, 1.7, col);
-        self.fill_circle(x + 10.5, y + 9.5, 1.7, col);
-    }
-
-    /// Crisp minimalist headphones icon (14x12) for `[FONE PORTÁTIL]` badge.
-    fn draw_headphones_icon(&mut self, x: f32, y: f32, col: Rgba) {
-        // Arch
-        let s = self.ss;
-        let (sx, sy) = (x * s, y * s);
-        let cx = sx + 7.0 * s;
-        let cy = sy + 6.5 * s;
-        for py in (sy.floor() as i32)..=((sy + 8.0 * s).ceil() as i32) {
-            let dy = py as f32 + 0.5 - cy;
-            if dy > 0.5 {
-                continue;
-            }
-            for px in (sx.floor() as i32)..=((sx + 14.0 * s).ceil() as i32) {
-                let dx = px as f32 + 0.5 - cx;
-                let d = dx.hypot(dy);
-                let cov = (0.5 - (d - 6.0 * s)).clamp(0.0, 1.0) * (0.5 - (4.4 * s - d)).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    self.blend_pixel(px, py, col, cov);
-                }
-            }
-        }
-        // Earcups
-        self.fill_rounded_rect(x + 0.5, y + 5.8, 3.0, 5.4, 1.2, col);
-        self.fill_rounded_rect(x + 10.5, y + 5.8, 3.0, 5.4, 1.2, col);
-    }
-
     /// Crisp minimalist speaker icon (14x12) for the volume control.
     fn draw_speaker_icon(&mut self, x: f32, y: f32, muted: bool, col: Rgba) {
         // Speaker body + cone
@@ -889,417 +850,282 @@ pub fn render_tile_card(args: &TileRenderArgs<'_>) -> Vec<u8> {
     c.data
 }
 
-pub struct HeaderRenderArgs<'a> {
-    pub station_count: usize,
-    pub mod_enabled: bool,
-    pub car_only: bool,
-    pub volume: f32,
-    pub categories: &'a [String],
-    pub active_category: usize,
+/// One of the 4 car-radio buttons shown in the F3 hero ("RÁDIO DO CARRO").
+pub struct HeroSlot<'a> {
+    pub cover: Option<&'a RgbaImage>,
+    pub accent_hex: &'a str,
+    pub filled: bool,
+    pub is_playing: bool,
 }
 
-/// Renders the `1024 x 114` AAA Automotive Minimal header bar + category filter pills:
-/// Row 1: `VICEWAVES` (`Barlow Condensed`) + `RÁDIO & PODCASTS / 8 ESTAÇÕES` + mode toggle + volume slider.
-/// Row 2: Clean category filter pills (`Todas`, `Décadas`, `Eletrônica & Bass`, `Brasil`, `Treino & Podcasts`) + `[Q/E]`.
+pub struct HeaderRenderArgs<'a> {
+    pub mod_enabled: bool,
+    pub car_only: bool,
+    pub mission_original_sound: bool,
+    pub dj_enabled: bool,
+    pub active_cover: Option<&'a RgbaImage>,
+    pub active_name: Option<&'a str>,
+    pub active_accent_hex: &'a str,
+    pub track_title: &'a str,
+    pub track_artist: &'a str,
+    pub paused: bool,
+    pub auto_paused: bool,
+    pub is_vinheta: bool,
+    pub slots: &'a [HeroSlot<'a>],
+}
+
+const HERO_PAD: f32 = 24.0;
+const HERO_TOP: f32 = 30.0;
+const HERO_COVER: f32 = 236.0;
+const HERO_RIGHT_W: f32 = 330.0;
+const HERO_PINK: Rgba = Rgba(255, 42, 109, 255);
+const HERO_MUTED: Rgba = Rgba(150, 156, 170, 255);
+const HERO_WHITE: Rgba = Rgba(244, 245, 248, 255);
+
+fn keycap_width(label: &str, px: f32) -> f32 {
+    (measure_text_width(&fonts().mono, px, label, 0.2) + 11.0).ceil()
+}
+
+/// F3 hero (layout B2): big cover + what is playing + the 4 car buttons on the left,
+/// one big power button and three two-choice questions on the right. Every control shows
+/// the key that changes it, so the panel works without a mouse.
 pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     let f = fonts();
+    let accent = parse_hex_rgba(args.active_accent_hex);
     let mut c = Canvas::with_ss(HEADER_W, HEADER_H, ui_ss());
 
-    // Subtle 1px divider between top bar and category pills row
-    c.fill_rect(22.0, 64.0, (HEADER_W - 44) as f32, 1.0, Rgba(255, 255, 255, 22));
-
-    // Brand mark: `VICEWAVES` (Barlow Condensed Bold, pure white, tracked)
-    let brand_y = 41.0f32;
-    let brand_w = c.draw_text_tracked(
-        &f.display,
-        29.0,
-        22.0,
-        brand_y,
-        "VICEWAVES",
-        Rgba(255, 255, 255, 255),
-        3.4,
-    );
-
-    // Metadata inline right beside the brand mark
-    let meta_x = 22.0 + brand_w + 18.0;
-    let meta_px = 11.5f32;
-    let meta_y = 40.0f32;
-    let mut mx = meta_x;
-    mx += c.draw_text_tracked(
-        &f.semibold,
-        meta_px,
-        mx,
-        meta_y,
-        "RÁDIO & PODCASTS",
-        Rgba(161, 161, 170, 255),
-        1.1,
-    );
-    mx += c.draw_text_tracked(&f.regular, meta_px, mx, meta_y, "  /  ", Rgba(82, 82, 91, 255), 0.4);
-    let count_txt = if args.station_count == 1 {
-        "1 ESTAÇÃO".to_string()
+    // Big cover
+    let cx = HERO_PAD;
+    if let Some(img) = args.active_cover {
+        c.blit_image_rounded(img, cx, HERO_TOP, HERO_COVER, HERO_COVER, 14.0);
+        c.stroke_rounded_rect(cx, HERO_TOP, HERO_COVER, HERO_COVER, 14.0, 1.0, Rgba(255, 255, 255, 30));
     } else {
-        format!("{} ESTAÇÕES", args.station_count)
-    };
-    c.draw_text_tracked(
-        &f.semibold,
-        meta_px,
-        mx,
-        meta_y,
-        &count_txt,
-        Rgba(161, 161, 170, 255),
-        1.1,
-    );
-
-    // Right controls: Mode button + Minimalist Volume Slider
-    let ctrl_h = 32.0f32;
-    let ctrl_y = 16.0f32;
-    let right_edge = (HEADER_W as f32) - 22.0;
-
-    // 1. Minimalist Volume Box (`[speaker] ───●── 75%`)
-    let vol_w = 186.0f32;
-    let vol_x = right_edge - vol_w;
-    c.fill_rounded_rect(vol_x, ctrl_y, vol_w, ctrl_h, 6.0, Rgba(255, 255, 255, 11));
-    c.stroke_rounded_rect(vol_x, ctrl_y, vol_w, ctrl_h, 6.0, 1.0, Rgba(255, 255, 255, 22));
-
-    let vol_clamped = args.volume.clamp(0.0, 1.0);
-    let vol_pct = (vol_clamped * 100.0).round() as u32;
-    c.draw_speaker_icon(vol_x + 12.0, ctrl_y + 10.0, vol_pct == 0, Rgba(212, 212, 216, 255));
-
-    let rail_x = vol_x + 36.0;
-    let rail_w = 96.0f32;
-    let rail_y = ctrl_y + (ctrl_h - 3.0) * 0.5;
-    c.fill_rounded_rect(rail_x, rail_y, rail_w, 3.0, 1.5, Rgba(255, 255, 255, 42));
-    if vol_clamped > 0.01 {
-        c.fill_rounded_rect(rail_x, rail_y, (rail_w * vol_clamped).max(3.0), 3.0, 1.5, Rgba(244, 244, 245, 235));
+        c.draw_minimal_emblem(cx, HERO_TOP, HERO_COVER, accent, 14.0);
     }
-    let thumb_cx = rail_x + rail_w * vol_clamped;
-    c.fill_circle(thumb_cx, rail_y + 1.5, 5.2, Rgba(255, 255, 255, 255));
 
-    let pct_str = format!("{vol_pct}%");
-    let pct_px = 12.0f32;
-    let pct_tw = measure_text_width(&f.mono, pct_px, &pct_str, 0.0);
-    c.draw_text(
-        &f.mono,
-        pct_px,
-        vol_x + vol_w - 12.0 - pct_tw,
-        centered_baseline_y(ctrl_y, ctrl_h, pct_px),
-        &pct_str,
-        Rgba(212, 212, 216, 255),
-    );
-
-    // 2. Mode Toggle Pill (`[car] SÓ NO CARRO [F12]` or `[headphones] FONE PORTÁTIL [F12]`)
-    let mode_text = if args.car_only {
-        "SÓ NO CARRO"
+    // Middle column: what is playing
+    let rx = (HEADER_W as f32) - HERO_PAD - HERO_RIGHT_W;
+    let mx = cx + HERO_COVER + 26.0;
+    let mw = rx - 30.0 - mx;
+    let (status, status_col) = if !args.mod_enabled {
+        ("VICEWAVES DESLIGADO", HERO_MUTED)
+    } else if args.active_name.is_none() {
+        ("NADA TOCANDO", HERO_MUTED)
+    } else if args.auto_paused {
+        ("FORA DO CARRO", HERO_MUTED)
+    } else if args.paused {
+        ("PAUSADO", Rgba(251, 191, 36, 255))
+    } else if args.is_vinheta {
+        ("DJ FALANDO", HERO_PINK)
     } else {
-        "FONE PORTÁTIL"
+        ("TOCANDO AGORA", HERO_PINK)
     };
-    let mode_px = 12.0f32;
-    let mode_tw = measure_text_width(&f.semibold, mode_px, mode_text, 0.45);
-    let key_tw = measure_text_width(&f.mono, 10.5, "F12", 0.2) + 11.0;
-    let mode_w = (12.0 + 14.0 + 8.0 + mode_tw + 10.0 + key_tw + 10.0).ceil();
-    let mode_x = vol_x - 10.0 - mode_w;
+    c.draw_text_tracked(&f.semibold, 12.0, mx, HERO_TOP + 14.0, status, status_col, 1.2);
 
-    let (bg_col, border_col, fg_col) = if args.car_only {
-        (
-            Rgba(239, 68, 68, 28),
-            Rgba(239, 68, 68, 92),
-            Rgba(254, 202, 202, 255),
-        )
-    } else {
-        (
-            Rgba(255, 255, 255, 16),
-            Rgba(255, 255, 255, 54),
-            Rgba(244, 244, 245, 255),
-        )
-    };
-    c.fill_rounded_rect(mode_x, ctrl_y, mode_w, ctrl_h, 6.0, bg_col);
-    c.stroke_rounded_rect(mode_x, ctrl_y, mode_w, ctrl_h, 6.0, 1.0, border_col);
-
-    if args.car_only {
-        c.draw_car_icon(mode_x + 12.0, ctrl_y + 10.5, fg_col);
-    } else {
-        c.draw_headphones_icon(mode_x + 12.0, ctrl_y + 10.0, fg_col);
-    }
-    let tx = mode_x + 12.0 + 14.0 + 8.0;
-    c.draw_text_tracked(
-        &f.semibold,
-        mode_px,
-        tx,
-        centered_baseline_y(ctrl_y, ctrl_h, mode_px),
-        mode_text,
-        fg_col,
-        0.45,
-    );
-    c.draw_keycap(tx + mode_tw + 10.0, ctrl_y + 6.0, 20.0, "F12", 10.5);
-
-    // 3. Master Mod Power Toggle Pill (`MOD ATIVO [F8]` / `DESATIVADO [F8]`)
-    let pwr_text = if args.mod_enabled {
-        "MOD ATIVO"
-    } else {
-        "DESATIVADO"
-    };
-    let pwr_px = 11.5f32;
-    let pwr_tw = measure_text_width(&f.semibold, pwr_px, pwr_text, 0.45);
-    let pwr_key_tw = measure_text_width(&f.mono, 10.5, "L", 0.2) + 11.0;
-    let pwr_w = (12.0 + 8.0 + 7.0 + pwr_tw + 9.0 + pwr_key_tw + 10.0).ceil();
-    let pwr_x = mode_x - 8.0 - pwr_w;
-    let (p_bg, p_border, p_fg, dot_col) = if args.mod_enabled {
-        (
-            Rgba(34, 197, 94, 22),
-            Rgba(34, 197, 94, 78),
-            Rgba(220, 252, 231, 255),
-            Rgba(74, 222, 128, 255),
-        )
-    } else {
-        (
-            Rgba(245, 158, 11, 28),
-            Rgba(245, 158, 11, 96),
-            Rgba(254, 243, 199, 255),
-            Rgba(251, 191, 36, 255),
-        )
-    };
-    c.fill_rounded_rect(pwr_x, ctrl_y, pwr_w, ctrl_h, 6.0, p_bg);
-    c.stroke_rounded_rect(pwr_x, ctrl_y, pwr_w, ctrl_h, 6.0, 1.0, p_border);
-    c.fill_circle(pwr_x + 15.0, ctrl_y + ctrl_h * 0.5, 3.6, dot_col);
-    let ptx = pwr_x + 26.0;
-    c.draw_text_tracked(
-        &f.semibold,
-        pwr_px,
-        ptx,
-        centered_baseline_y(ctrl_y, ctrl_h, pwr_px),
-        pwr_text,
-        p_fg,
-        0.45,
-    );
-    c.draw_keycap(ptx + pwr_tw + 9.0, ctrl_y + 6.0, 20.0, "L", 10.5);
-
-    // Row 2: Category filter pills (`Todas`, `Décadas`, `Eletrônica & Bass`, `Brasil`, `Treino & Podcasts`)
-    let pill_y = 77.0f32;
-    let pill_h = 28.0f32;
-    let pill_px = 12.5f32;
-    let pill_r = pill_h * 0.5;
-    let hint_label = "Aba";
-    let hint_key = "Q/E";
-    let hint_key_w = (measure_text_width(&f.mono, 10.5, hint_key, 0.2) + 11.0).ceil();
-    let hint_lbl_w = measure_text_width(&f.regular, 11.5, hint_label, 0.0);
-    let hint_total_w = hint_key_w + 6.0 + hint_lbl_w;
-    let pills_max_x = right_edge - hint_total_w - 18.0;
-
-    let mut px = 22.0f32;
-    for (idx, cat) in args.categories.iter().enumerate() {
-        let active = idx == args.active_category;
-        let tw = measure_text_width(&f.semibold, pill_px, cat, 0.2);
-        let pw = (tw + 26.0).ceil();
-        if px + pw > pills_max_x && idx > 0 {
-            break;
+    if let Some(name) = args.active_name {
+        let n = ellipsize(&f.display, 34.0, name, mw);
+        c.draw_text_tracked(&f.display, 34.0, mx, HERO_TOP + 50.0, &n, Rgba(255, 255, 255, 255), 0.6);
+        let t = ellipsize(&f.semibold, 18.0, args.track_title, mw);
+        c.draw_text(&f.semibold, 18.0, mx, HERO_TOP + 80.0, &t, HERO_WHITE);
+        if !args.track_artist.is_empty() {
+            let a = ellipsize(&f.regular, 15.0, args.track_artist, mw);
+            c.draw_text(&f.regular, 15.0, mx, HERO_TOP + 103.0, &a, HERO_MUTED);
         }
-        if active {
-            c.fill_rounded_rect(px, pill_y, pw, pill_h, pill_r, Rgba(244, 244, 245, 255));
-            c.draw_text_tracked(
-                &f.semibold,
-                pill_px,
-                px + (pw - tw) * 0.5,
-                centered_baseline_y(pill_y, pill_h, pill_px),
-                cat,
-                Rgba(9, 9, 11, 255),
-                0.2,
-            );
+    } else {
+        c.draw_text(&f.semibold, 20.0, mx, HERO_TOP + 52.0, "Escolha uma rádio", HERO_WHITE);
+        let hint = ellipsize(&f.regular, 14.0, "Use as setas e aperte Enter (no controle: botão A)", mw);
+        c.draw_text(&f.regular, 14.0, mx, HERO_TOP + 76.0, &hint, HERO_MUTED);
+    }
+
+    // Car radio buttons
+    let sy = HERO_TOP + 140.0;
+    c.draw_text_tracked(&f.semibold, 11.5, mx, sy, "RÁDIO DO CARRO", HERO_MUTED, 1.0);
+    let hint = ellipsize(&f.regular, 12.0, "aperte 1 a 4 para guardar a rádio escolhida", mw);
+    c.draw_text(&f.regular, 12.0, mx, sy + 17.0, &hint, Rgba(120, 125, 138, 255));
+    let box_s = 54.0f32;
+    let box_gap = 14.0f32;
+    let by = sy + 28.0;
+    for (i, slot) in args.slots.iter().take(4).enumerate() {
+        let bx = mx + (i as f32) * (box_s + box_gap);
+        if slot.filled {
+            if let Some(img) = slot.cover {
+                c.blit_image_rounded(img, bx, by, box_s, box_s, 9.0);
+            } else {
+                c.draw_minimal_emblem(bx, by, box_s, parse_hex_rgba(slot.accent_hex), 9.0);
+            }
         } else {
-            c.fill_rounded_rect(px, pill_y, pw, pill_h, pill_r, Rgba(255, 255, 255, 11));
-            c.stroke_rounded_rect(px, pill_y, pw, pill_h, pill_r, 1.0, Rgba(255, 255, 255, 28));
-            c.draw_text_tracked(
+            c.fill_rounded_rect(bx, by, box_s, box_s, 9.0, Rgba(255, 255, 255, 8));
+            c.stroke_rounded_rect(bx, by, box_s, box_s, 9.0, 1.5, Rgba(255, 255, 255, 50));
+            let pw = measure_text_width(&f.regular, 24.0, "+", 0.0);
+            c.draw_text(
                 &f.regular,
-                pill_px,
-                px + (pw - tw) * 0.5,
-                centered_baseline_y(pill_y, pill_h, pill_px),
-                cat,
-                Rgba(161, 161, 170, 255),
-                0.2,
+                24.0,
+                bx + (box_s - pw) * 0.5,
+                centered_baseline_y(by, box_s, 24.0),
+                "+",
+                Rgba(120, 125, 138, 255),
             );
         }
-        px += pw + 8.0;
+        if slot.is_playing {
+            c.stroke_rounded_rect(bx - 2.0, by - 2.0, box_s + 4.0, box_s + 4.0, 11.0, 2.2, HERO_PINK);
+        }
+        let key = format!("{}", i + 1);
+        let kw = keycap_width(&key, 11.0);
+        c.draw_keycap(bx + (box_s - kw) * 0.5, by + box_s + 6.0, 18.0, &key, 11.0);
     }
 
-    if args.categories.len() > 1 {
-        let hx = right_edge - hint_total_w;
-        let kw = c.draw_keycap(hx, pill_y + 4.0, 20.0, hint_key, 10.5);
-        c.draw_text(
-            &f.regular,
-            11.5,
-            hx + kw + 6.0,
-            centered_baseline_y(pill_y, pill_h, 11.5),
-            hint_label,
-            Rgba(130, 130, 140, 255),
-        );
+    // Right column: power + three questions
+    let pwr_h = 46.0f32;
+    let (p_bg, p_fg, p_txt, p_sub) = if args.mod_enabled {
+        (Rgba(31, 157, 85, 255), Rgba(255, 255, 255, 255), "VICEWAVES LIGADO", "rádios do mod")
+    } else {
+        (Rgba(43, 47, 57, 255), Rgba(190, 195, 206, 255), "VICEWAVES DESLIGADO", "rádios originais do jogo")
+    };
+    c.fill_rounded_rect(rx, HERO_TOP, HERO_RIGHT_W, pwr_h, 12.0, p_bg);
+    let p_px = 15.0f32;
+    let p_tx = rx + 34.0;
+    c.fill_circle(rx + 20.0, HERO_TOP + 17.0, 5.0, p_fg);
+    c.draw_text_tracked(&f.semibold, p_px, p_tx, HERO_TOP + 22.0, p_txt, p_fg, 0.6);
+    c.draw_text(&f.regular, 12.0, p_tx, HERO_TOP + 38.0, p_sub, p_fg.with_alpha(200));
+    let lkw = keycap_width("L", 11.0);
+    c.draw_keycap(rx + HERO_RIGHT_W - lkw - 12.0, HERO_TOP + 13.0, 20.0, "L", 11.0);
+
+    let questions: [(&str, &str, &str, &str, bool); 3] = [
+        ("ONDE TOCAR", "F12", "Só no carro", "Carro e a pé", args.car_only),
+        ("BOATE DURANTE MISSÃO", "M", "Som do jogo", "Rádio do mod", args.mission_original_sound),
+        ("DJ ENTRE AS MÚSICAS", "D", "Falando", "Calado", args.dj_enabled),
+    ];
+    let seg_h = 34.0f32;
+    for (i, (label, key, a, b, first_on)) in questions.iter().enumerate() {
+        let ly = HERO_TOP + pwr_h + 24.0 + (i as f32) * 62.0;
+        c.draw_text_tracked(&f.semibold, 11.0, rx, ly, label, HERO_MUTED, 1.0);
+        let kw = keycap_width(key, 10.5);
+        c.draw_keycap(rx + HERO_RIGHT_W - kw, ly - 13.0, 18.0, key, 10.5);
+
+        let seg_y = ly + 8.0;
+        c.fill_rounded_rect(rx, seg_y, HERO_RIGHT_W, seg_h, 9.0, Rgba(29, 32, 40, 255));
+        c.stroke_rounded_rect(rx, seg_y, HERO_RIGHT_W, seg_h, 9.0, 1.0, Rgba(255, 255, 255, 22));
+        let half = (HERO_RIGHT_W - 9.0) * 0.5;
+        let on_idx = if *first_on { 0 } else { 1 };
+        for (j, opt) in [a, b].iter().enumerate() {
+            let ox = rx + 3.0 + (j as f32) * (half + 3.0);
+            let on = j == on_idx;
+            if on {
+                c.fill_rounded_rect(ox, seg_y + 3.0, half, seg_h - 6.0, 7.0, Rgba(236, 238, 243, 255));
+            }
+            let tw = measure_text_width(&f.semibold, 13.0, opt, 0.0);
+            c.draw_text(
+                &f.semibold,
+                13.0,
+                ox + (half - tw) * 0.5,
+                centered_baseline_y(seg_y, seg_h, 13.0),
+                opt,
+                if on { Rgba(17, 17, 20, 255) } else { Rgba(154, 160, 173, 255) },
+            );
+        }
     }
 
     c.data
 }
 
 pub struct FooterRenderArgs<'a> {
-    pub active_cover: Option<&'a RgbaImage>,
-    pub active_name: Option<&'a str>,
-    pub active_accent_hex: &'a str,
-    pub track_title: &'a str,
-    pub track_index: usize,
-    pub track_count: usize,
+    pub has_track: bool,
     pub elapsed: f64,
     pub duration: f64,
-    pub paused: bool,
-    pub auto_paused: bool,
-    pub is_vinheta: bool,
-    pub mod_enabled: bool,
+    pub volume: f32,
     pub error: Option<&'a str>,
 }
 
-/// Renders the `1024 x 116` AAA Automotive Minimal footer:
-/// - Clean 46x46 rounded thumbnail + single metadata row (`Title • Station 1/3` | `TOCANDO 00:01 / 00:12`)
-/// - Crisp 3px pure-white progress rail
-/// - Split native keycap footer (`[← →] Mover ...` | `[F11] Atualizar [F3] Fechar`)
+/// F3 footer (layout B2): progress line with times, the volume, and one row of key hints.
 pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
     let f = fonts();
-    let accent = parse_hex_rgba(args.active_accent_hex);
     let mut c = Canvas::with_ss(FOOTER_W, FOOTER_H, ui_ss());
 
-    // Subtle 1px top hairline
     c.fill_rect(22.0, 0.0, (FOOTER_W - 44) as f32, 1.0, Rgba(255, 255, 255, 24));
 
-    // Left 46x46 rounded thumbnail
-    let thx = 22.0f32;
-    let thy = 16.0f32;
-    let thumb = 46.0f32;
-    if let Some(img) = args.active_cover {
-        c.blit_image_rounded(img, thx, thy, thumb, thumb, 6.0);
-        c.stroke_rounded_rect(thx, thy, thumb, thumb, 6.0, 1.0, Rgba(255, 255, 255, 42));
-    } else {
-        c.draw_minimal_emblem(thx, thy, thumb, accent, 6.0);
+    let left = 22.0f32;
+    let right = (FOOTER_W as f32) - 22.0;
+    let row_y = 12.0f32;
+    let row_h = 24.0f32;
+
+    // Volume on the right: [speaker] ----o--- 75%
+    let vol_w = 196.0f32;
+    let vol_x = right - vol_w;
+    let vol = args.volume.clamp(0.0, 1.0);
+    let vol_pct = (vol * 100.0).round() as u32;
+    c.draw_speaker_icon(vol_x, row_y + 6.0, vol_pct == 0, Rgba(212, 212, 216, 255));
+    let vr_x = vol_x + 24.0;
+    let vr_w = 116.0f32;
+    let vr_y = row_y + (row_h - 3.0) * 0.5;
+    c.fill_rounded_rect(vr_x, vr_y, vr_w, 3.0, 1.5, Rgba(255, 255, 255, 42));
+    if vol > 0.01 {
+        c.fill_rounded_rect(vr_x, vr_y, (vr_w * vol).max(3.0), 3.0, 1.5, Rgba(244, 244, 245, 235));
     }
+    c.fill_circle(vr_x + vr_w * vol, vr_y + 1.5, 5.0, Rgba(255, 255, 255, 255));
+    let pct = format!("{vol_pct}%");
+    let pct_w = measure_text_width(&f.mono, 12.0, &pct, 0.0);
+    c.draw_text(
+        &f.mono,
+        12.0,
+        right - pct_w,
+        centered_baseline_y(row_y, row_h, 12.0),
+        &pct,
+        Rgba(212, 212, 216, 255),
+    );
 
-    let info_x = thx + thumb + 15.0;
-    let info_right = (FOOTER_W as f32) - 22.0;
-    let info_w = info_right - info_x;
-
-    if let Some(station_name) = args.active_name {
-        let status_str = if args.auto_paused {
-            "FORA DO CARRO"
-        } else if args.paused {
-            "PAUSADO"
-        } else if args.is_vinheta {
-            "LOCUÇÃO DJ"
-        } else {
-            "TOCANDO"
-        };
-        let status_col = if args.paused || args.auto_paused {
-            Rgba(113, 113, 122, 255)
-        } else {
-            Rgba(228, 228, 231, 255)
-        };
-        let time_str = format!("{} / {}", format_time(args.elapsed), format_time(args.duration));
-        let status_px = 10.5f32;
-        let time_px = 12.0f32;
-        let time_w = measure_text_width(&f.mono, time_px, &time_str, 0.0);
-        let status_w = measure_text_width(&f.semibold, status_px, status_str, 1.0);
-        let right_block_w = status_w + 14.0 + time_w;
-
-        let baseline = thy + 18.0;
-        c.draw_text_tracked(
-            &f.semibold,
-            status_px,
-            info_right - right_block_w,
-            baseline,
-            status_str,
-            status_col,
-            1.0,
-        );
-        c.draw_text(
-            &f.mono,
-            time_px,
-            info_right - time_w,
-            baseline,
-            &time_str,
-            Rgba(161, 161, 170, 255),
-        );
-
-        // Left metadata: `Track Title  •  Station Name  1/3`
-        let track_num = if args.track_count > 0 {
-            args.track_index + 1
-        } else {
-            0
-        };
-        let idx_str = format!("{track_num}/{}", args.track_count);
-        let idx_w = measure_text_width(&f.mono, 11.5, &idx_str, 0.0);
-        let st_w = measure_text_width(&f.regular, 13.0, station_name, 0.0);
-        let dot_w = measure_text_width(&f.regular, 13.0, "  •  ", 0.0);
-        let max_title_w = (info_w - right_block_w - dot_w - st_w - idx_w - 28.0).max(160.0);
-
-        let title = ellipsize(&f.semibold, 15.0, args.track_title, max_title_w);
-        let mut lx = info_x;
-        lx += c.draw_text(&f.semibold, 15.0, lx, baseline, &title, Rgba(244, 244, 245, 255));
-        lx += c.draw_text(&f.regular, 13.0, lx, baseline, "  •  ", Rgba(82, 82, 91, 255));
-        lx += c.draw_text(&f.regular, 13.0, lx, baseline, station_name, Rgba(161, 161, 170, 255));
-        c.draw_text(&f.mono, 11.5, lx + 8.0, baseline, &idx_str, Rgba(113, 113, 122, 255));
-
-        // Clean 3px pure-white progress bar
-        let rail_y = thy + 34.0;
-        let rail_h = 3.5f32;
-        c.fill_rounded_rect(info_x, rail_y, info_w, rail_h, 1.75, Rgba(255, 255, 255, 36));
-        let frac = if args.duration > 0.0 {
-            (args.elapsed / args.duration).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
-        if frac > 0.0 {
-            let fill_w = (info_w * frac).max(4.0);
-            c.fill_rounded_rect(info_x, rail_y, fill_w, rail_h, 1.75, Rgba(255, 255, 255, 255));
+    // Progress line, or the error when nothing can play
+    let prog_right = vol_x - 28.0;
+    let base = centered_baseline_y(row_y, row_h, 12.0);
+    match args.error.filter(|_| !args.has_track) {
+        Some(err) => {
+            let e = ellipsize(&f.regular, 13.0, err, prog_right - left);
+            c.draw_text(&f.regular, 13.0, left, base, &e, Rgba(248, 113, 113, 255));
         }
-    } else {
-        let prompt = ellipsize(
-            &f.semibold,
-            14.5,
-            "Escolha uma estação com as setas e aperte Enter (no controle: botão A) para tocar",
-            info_w,
-        );
-        c.draw_text(&f.semibold, 14.5, info_x, thy + 18.0, &prompt, Rgba(244, 244, 245, 255));
-
-        let sub_raw = args.error.unwrap_or(
-            "Coloque MP3, WAV, OGG, FLAC ou M4A + cover.png em scripts/vicewaves_stations/<pasta>",
-        );
-        let sub_col = if args.error.is_some() {
-            Rgba(248, 113, 113, 255)
-        } else {
-            Rgba(161, 161, 170, 255)
-        };
-        let sub = ellipsize(&f.regular, 12.5, sub_raw, info_w);
-        c.draw_text(&f.regular, 12.5, info_x, thy + 39.0, &sub, sub_col);
+        None => {
+            let (el, du) = if args.has_track {
+                (format_time(args.elapsed), format_time(args.duration))
+            } else {
+                ("--:--".to_string(), "--:--".to_string())
+            };
+            let el_w = measure_text_width(&f.mono, 12.0, &el, 0.0);
+            let du_w = measure_text_width(&f.mono, 12.0, &du, 0.0);
+            c.draw_text(&f.mono, 12.0, left, base, &el, Rgba(161, 161, 170, 255));
+            c.draw_text(&f.mono, 12.0, prog_right - du_w, base, &du, Rgba(161, 161, 170, 255));
+            let rail_x = left + el_w + 12.0;
+            let rail_w = (prog_right - du_w - 12.0 - rail_x).max(10.0);
+            let rail_y = row_y + (row_h - 4.0) * 0.5;
+            c.fill_rounded_rect(rail_x, rail_y, rail_w, 4.0, 2.0, Rgba(255, 255, 255, 36));
+            let frac = if args.has_track && args.duration > 0.0 {
+                (args.elapsed / args.duration).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            if frac > 0.0 {
+                c.fill_rounded_rect(rail_x, rail_y, (rail_w * frac).max(4.0), 4.0, 2.0, Rgba(255, 42, 109, 255));
+            }
+        }
     }
 
-    // Bottom keycap row, grouped by intent (station | player | system). Every hint has a
-    // priority; when the row would not fit, the least important hints are dropped instead of
-    // overlapping (they remain documented in the README).
-    let key_y = 80.0f32;
+    // Key hints, grouped; least important ones drop first when the row is too long.
+    let key_y = 52.0f32;
     let key_h = 22.0f32;
     let key_px = 12.0f32;
     let lbl_px = 13.0f32;
     let lbl_y = centered_baseline_y(key_y, key_h, lbl_px);
-    let pwr_lbl = if args.mod_enabled { "Desligar" } else { "Ligar" };
-    let has_track = args.active_name.is_some();
-
-    let groups = footer_hint_groups(has_track, pwr_lbl);
-    let avail = info_right - 22.0;
-    let placed = fit_footer_hints(&groups, avail, |key, desc| {
+    let groups = footer_hint_groups(args.has_track);
+    let placed = fit_footer_hints(&groups, right - left, |key, desc| {
         (measure_text_width(&f.mono, key_px, key, 0.2) + 11.0).ceil()
             + 5.0
             + measure_text_width(&f.regular, lbl_px, desc, 0.0)
     });
 
-    let mut hx = 22.0f32;
+    let mut hx = left;
     let mut first_group = true;
     for group in &placed {
         if group.is_empty() {
             continue;
         }
         if !first_group {
-            // Thin vertical divider between groups
             c.fill_rect(hx - 2.0, key_y + 4.0, 1.0, key_h - 8.0, Rgba(255, 255, 255, 30));
             hx += FOOTER_GROUP_GAP - 4.0;
         }
@@ -1321,15 +1147,15 @@ const FOOTER_GROUP_GAP: f32 = 18.0;
 /// `(key, label, priority)` — lower priority number = more important (kept first).
 type FooterHint = (&'static str, &'static str, u8);
 
-fn footer_hint_groups(has_track: bool, pwr_lbl: &'static str) -> Vec<Vec<FooterHint>> {
-    let station = vec![("Enter", "Tocar", 0), ("1-4", "Pôr no carro", 2), ("F", "Favoritos", 3)];
-    let mut player = vec![("F2", "Pausar", 1), ("Del", "Parar", 1), ("-/+", "Volume", 2)];
+fn footer_hint_groups(has_track: bool) -> Vec<Vec<FooterHint>> {
+    let station = vec![("Setas", "Escolher rádio", 0), ("Enter", "Tocar", 0), ("1-4", "Guardar no carro", 2)];
+    let mut player = vec![("F2", "Pausar", 1), ("-/+", "Volume", 2), ("Del", "Parar", 3)];
     if has_track {
-        player.insert(0, ("PgUp/Dn", "Faixa", 1));
-        player.push(("Home/End", "±15s", 4));
+        player.insert(1, ("PgUp/Dn", "Música", 1));
+        player.push(("Home/End", "±15s", 5));
     }
-    let world = vec![("B", "Balada", 5), ("C", "Caixinha", 5), ("M", "Missão", 5)];
-    let system = vec![("F3", "Fechar", 0), ("L", pwr_lbl, 4), ("F11", "Atualizar", 6)];
+    let world = vec![("B", "Balada", 5), ("C", "Caixinha", 5)];
+    let system = vec![("F3", "Fechar", 0), ("Ctrl+F3", "Liga/desliga mod", 4), ("F11", "Atualizar", 6)];
     vec![station, player, world, system]
 }
 
@@ -1710,11 +1536,11 @@ mod tests {
 
     #[test]
     fn footer_hints_drop_least_important_instead_of_overlapping() {
-        let groups = footer_hint_groups(true, "Desligar");
+        let groups = footer_hint_groups(true);
         let measure = |k: &str, d: &str| (k.chars().count() + d.chars().count()) as f32 * 8.0;
         // Plenty of room: everything is kept.
         let all = fit_footer_hints(&groups, 10_000.0, measure);
-        assert_eq!(all.iter().map(|g| g.len()).sum::<usize>(), 14);
+        assert_eq!(all.iter().map(|g| g.len()).sum::<usize>(), 13);
         // Tight room: essentials (priority 0) survive, F11 (priority 6) goes first.
         let tight = fit_footer_hints(&groups, 420.0, measure);
         let flat: Vec<&str> = tight.iter().flatten().map(|(k, _)| *k).collect();
@@ -1723,7 +1549,7 @@ mod tests {
         // Impossible room: still never drops essentials, never panics.
         let none = fit_footer_hints(&groups, 1.0, measure);
         let flat: Vec<&str> = none.iter().flatten().map(|(k, _)| *k).collect();
-        assert_eq!(flat, vec!["Enter", "F3"]);
+        assert_eq!(flat, vec!["Setas", "Enter", "F3"]);
     }
 
     #[test]
@@ -1745,37 +1571,35 @@ mod tests {
         assert_eq!(tile.len(), TILE_BYTES);
         assert!(tile.iter().any(|&b| b > 0));
 
-        let cats = vec![
-            "Todas".to_string(),
-            "Décadas".to_string(),
-            "Eletrônica & Bass".to_string(),
-            "Brasil".to_string(),
-            "Treino & Podcasts".to_string(),
+        let hero_slots = vec![
+            HeroSlot { cover: None, accent_hex: "#94a3b8", filled: true, is_playing: true },
+            HeroSlot { cover: None, accent_hex: "#c27832", filled: true, is_playing: false },
+            HeroSlot { cover: None, accent_hex: "#71717a", filled: false, is_playing: false },
+            HeroSlot { cover: None, accent_hex: "#71717a", filled: false, is_playing: false },
         ];
         let header = render_header(&HeaderRenderArgs {
-            station_count: 8,
             mod_enabled: true,
             car_only: true,
-            volume: 0.75,
-            categories: &cats,
-            active_category: 0,
+            mission_original_sound: false,
+            dj_enabled: true,
+            active_cover: None,
+            active_name: Some("Sub Zero FM"),
+            active_accent_hex: "#38bdf8",
+            track_title: "Bangarang",
+            track_artist: "Skrillex",
+            paused: false,
+            auto_paused: false,
+            is_vinheta: false,
+            slots: &hero_slots,
         });
         assert_eq!(header.len(), header_bytes());
         assert!(header.iter().any(|&b| b > 0));
 
         let footer = render_footer(&FooterRenderArgs {
-            active_cover: None,
-            active_name: Some("Podcasts"),
-            active_accent_hex: "#c69668",
-            track_title: "Vinheta Studio Podcast",
-            track_index: 0,
-            track_count: 3,
-            elapsed: 3.0,
-            duration: 12.0,
-            paused: false,
-            auto_paused: false,
-            is_vinheta: false,
-            mod_enabled: true,
+            has_track: true,
+            elapsed: 84.0,
+            duration: 221.0,
+            volume: 0.75,
             error: None,
         });
         assert_eq!(footer.len(), footer_bytes());

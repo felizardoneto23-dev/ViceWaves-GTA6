@@ -78,6 +78,14 @@ def build_pack(stations_dir: Path, dist_dir: Path, version: str) -> Path:
     clubs_file = stations_dir / "clubs.json"
     if clubs_file.is_file():
         files_to_pack.append((clubs_file, "vicewaves_stations/clubs.json"))
+    # Lista do que o pack tirou/mudou de lugar: o atualizador apaga isso na pasta do jogador.
+    removed_file = REPO_ROOT / "tools" / "pack-removidos.txt"
+    if removed_file.is_file():
+        for line in removed_file.read_text(encoding="utf-8").splitlines():
+            rel = line.strip()
+            if rel and not rel.startswith("#") and (stations_dir / rel).exists():
+                raise ValueError(f"pack-removidos.txt lista um arquivo que ainda existe: {rel}")
+        files_to_pack.append((removed_file, "vicewaves_stations/_removidos.txt"))
 
     tracks_count = 0
     vinhetas_count = 0

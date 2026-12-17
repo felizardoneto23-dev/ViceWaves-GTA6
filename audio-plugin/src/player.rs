@@ -15,7 +15,7 @@ use crate::stations::{
 };
 use crate::ui_render::{
     render_footer, render_header, render_slot_modal, render_tile_card, render_toast,
-    render_wheel_tile, FooterRenderArgs, HeaderRenderArgs, SlotModalItem, SlotModalRenderArgs,
+    render_wheel_tile, FooterRenderArgs, HeaderRenderArgs, HeroSlot, SlotModalItem, SlotModalRenderArgs,
     TileRenderArgs, ToastRenderArgs, TILE_DIM,
 };
 use image::RgbaImage;
@@ -617,6 +617,27 @@ const JUMP_COMMENT_GIVE_UP_SECS: f64 = 20.0;
 
 /// Fala do DJ no meio da musica: a musica desce ate aqui (fica audivel por baixo da voz)...
 const VOICE_OVER_DUCK_LEVEL: f32 = 0.35;
+/// Quanto tempo a musica atual leva para sumir antes de uma troca no meio da faixa.
+const SCENE_HANDOVER_FADE_SECS: f64 = 1.6;
+/// Depois de o jogador escolher uma radio, o DJ espera isso antes de trocar a musica por cena.
+const SCENE_RESPECT_TUNE_SECS: f64 = 20.0;
+/// Duracao total do "engasgo" do som numa batida forte.
+const CRASH_DIP_SECS: f32 = 0.9;
+
+/// Curva do engasgo: cai rapido (0,08 s) ate 35%, segura um pouco e volta suave.
+fn crash_dip_curve(t: f32) -> f32 {
+    const LOW: f32 = 0.35;
+    if !(0.0..CRASH_DIP_SECS).contains(&t) {
+        return 1.0;
+    }
+    if t < 0.08 {
+        1.0 - (1.0 - LOW) * (t / 0.08)
+    } else if t < 0.25 {
+        LOW
+    } else {
+        LOW + (1.0 - LOW) * smoothstep01((t - 0.25) / (CRASH_DIP_SECS - 0.25))
+    }
+}
 /// ...em uma descida suave dessa duracao...
 const VOICE_OVER_FADE_SECS: f64 = 0.8;
 /// ...e a voz so entra depois que a musica ja baixou (o locutor "chega no microfone").
@@ -1207,7 +1228,7 @@ struct RadioClock {
 /// Calibrated master headroom matching GTA VI's native in-car radio bus (`World Wide FM` / `Flash FM`).
 /// Combined with a smoother `powf(1.15)` perceptual curve so 70–85% sounds rich without a sudden spike at 100%,
 /// while Dialogue Ducking drops playback gracefully whenever characters or NPCs speak.
-const GTA_RADIO_MASTER_GAIN: f32 = 0.50;
+const GTA_RADIO_MASTER_GAIN: f32 = 0.70;
 
 /// Sink volume for a user volume `0..1`: smoother perceptual curve (`powf(1.15)`), steady
 /// usable steps from 60% to 100%, scaled by the master headroom.
@@ -1479,6 +1500,8 @@ struct SpatialSource<S> {
     smooth_gain: f32,
     smooth_reverb: f32,
     lp_l: f32,
+    lp2_l: f32,
+    lp2_r: f32,
     lp_r: f32,
     alpha_l: f32,
     alpha_r: f32,
@@ -1533,6 +1556,8 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             smooth_gain: g0,
             smooth_reverb: rev0,
             lp_l: 0.0,
+            lp2_l: 0.0,
+            lp2_r: 0.0,
             lp_r: 0.0,
             alpha_l: 1.0,
             alpha_r: 1.0,
@@ -2010,6 +2035,8 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         if self.smooth_pan.abs() < 0.003 && self.smooth_muffle < 0.003 {
             self.lp_l = norm_l;
             self.lp_r = norm_r;
+            self.lp2_l = norm_l;
+            self.lp2_r = norm_r;
             self.alpha_l = 1.0;
             self.alpha_r = 1.0;
             let out_l = soft_limit(norm_l * self.smooth_gain);
@@ -2036,16 +2063,23 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
 
         self.lp_l += self.alpha_l * (norm_l - self.lp_l);
         self.lp_r += self.alpha_r * (norm_r - self.lp_r);
+        // Segundo polo: de longe/atras de lataria o agudo some de verdade (12 dB/oitava),
+        // perto continua o filtro suave de sempre.
+        self.lp2_l += self.alpha_l * (self.lp_l - self.lp2_l);
+        self.lp2_r += self.alpha_r * (self.lp_r - self.lp2_r);
+        let steep = ((self.smooth_muffle - 0.25) / 0.35).clamp(0.0, 1.0);
+        let lp_out_l = self.lp_l + (self.lp2_l - self.lp_l) * steep;
+        let lp_out_r = self.lp_r + (self.lp2_r - self.lp_r) * steep;
 
         // Concrete wall sub-bass bleed when outside club door or inside bathroom/corridor
         let (filtered_l, filtered_r) = if target_mode == 1 && self.smooth_muffle > 0.15 {
             let wall_thump = (self.smooth_muffle * 0.48).clamp(0.0, 0.44);
             (
-                self.lp_l + norm_sub_l * wall_thump,
-                self.lp_r + norm_sub_r * wall_thump,
+                lp_out_l + norm_sub_l * wall_thump,
+                lp_out_r + norm_sub_r * wall_thump,
             )
         } else {
-            (self.lp_l, self.lp_r)
+            (lp_out_l, lp_out_r)
         };
 
         // Blend subtle cross-feed when strongly panned in 3D space so mono/hard-panned stems place naturally
@@ -2246,11 +2280,31 @@ pub enum PlayerCmd {
         #[serde(default)]
         notify: bool,
     },
+    ToggleDj {
+        #[serde(default)]
+        notify: bool,
+    },
+    /// Radio de um carro vizinho (NPC): `key` identifica o carro, para ele manter a mesma estacao.
+    NeighborPlay {
+        key: String,
+    },
+    NeighborSpatial {
+        #[serde(default)]
+        gain: f32,
+        #[serde(default)]
+        pan: f32,
+        #[serde(default)]
+        muffle: f32,
+    },
+    NeighborStop,
     ToggleRareVehicle {
         model: String,
         #[serde(default)]
         label: String,
     },
+    /// Religar depois de desligar: recarrega o script (VISE observa a pasta), que monta a roda do
+    /// zero. Recolocar estacoes na mesma sessao do script derruba o jogo.
+    ReloadScript,
     SetEnabled {
         enabled: bool,
         #[serde(default)]
@@ -2282,6 +2336,8 @@ pub enum PlayerCmd {
         subtitle: String,
         #[serde(default)]
         accent: Option<String>,
+        #[serde(default)]
+        progress: Option<f32>,
     },
     SetUiState {
         #[serde(default)]
@@ -2292,6 +2348,8 @@ pub enum PlayerCmd {
         modal_target: Option<String>,
         #[serde(default)]
         modal_idx: Option<usize>,
+        #[serde(default)]
+        mission_sound: Option<bool>,
     },
     #[serde(skip)]
     Shutdown,
@@ -2452,6 +2510,17 @@ struct EngineState {
     smart_cfg: SmartRadioConfig,
     smart_pool: SmartRadioPool,
     smart_radio_enabled: bool,
+    /// "DJ entre as músicas": false silences every vinheta (Falando / Calado no F3).
+    dj_enabled: bool,
+    /// Mirror of the luau "Boate durante missão" choice, only for drawing the F3.
+    mission_original_sound: bool,
+    /// Radio do carro vizinho: um so por vez, sempre abafado e baixo (luau manda o ganho).
+    neighbor_sink: Option<Sink>,
+    neighbor_spatial: Arc<SpatialControl>,
+    neighbor_key: Option<String>,
+    neighbor_memory: HashMap<String, (usize, usize)>,
+    neighbor_stop_at: Option<f64>,
+    neighbor_last_cmd: f64,
     queued_smart_scene: Option<PendingSmartScene>,
     last_smart_scene_secs: f64,
     last_smart_reaction_secs: f64,
@@ -2459,6 +2528,12 @@ struct EngineState {
     wanted_high_since_secs: Option<f64>,
     wanted_clear_since_secs: Option<f64>,
     in_active_chase_scene: bool,
+    /// A musica atual ja esta sumindo para dar lugar a faixa da cena.
+    scene_handover_fade: bool,
+    /// Energia medida de cada faixa de radio (clima por hora e tempo).
+    track_energy: crate::mood::EnergyMap,
+    /// Inicio do "engasgo" do som apos uma batida forte.
+    crash_dip_at: Option<f64>,
     air_jump: AirJumpTracker,
     last_crash_pulse: u64,
     last_crash_at_secs: f64,
@@ -2492,6 +2567,7 @@ impl EngineState {
         let smart_cfg = load_smart_radio_config(&stations_dir);
         let smart_pool = scan_smart_radio_pool(&stations_dir);
         let smart_radio_enabled = persisted.smart_radio_enabled && smart_cfg.enabled;
+        let dj_enabled = persisted.dj_enabled;
         let volume = persisted.volume.unwrap_or(0.75).clamp(0.0, 1.0);
         let mut stations = scan_stations(&stations_dir);
         let station_covers = Self::decode_station_covers(&mut stations);
@@ -2515,8 +2591,15 @@ impl EngineState {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0x5649_4345_5741_5645);
+        let radio_paths: Vec<PathBuf> = stations
+            .iter()
+            .filter(|s| s.mode == StationMode::Radio && !s.club)
+            .flat_map(|s| s.tracks.iter().map(|t| t.path.clone()))
+            .collect();
+        let track_energy = crate::mood::start_energy_scan(stations_dir.clone(), radio_paths);
 
         let mut engine = Self {
+            track_energy,
             scripts_dir,
             stations_dir,
             stations,
@@ -2589,6 +2672,18 @@ impl EngineState {
             smart_cfg,
             smart_pool,
             smart_radio_enabled,
+            dj_enabled,
+            mission_original_sound: true,
+            neighbor_sink: None,
+            neighbor_spatial: {
+                let c = Arc::new(SpatialControl::new());
+                c.set_full(0.0, 0.9, 0.0, 0, 0.0);
+                c
+            },
+            neighbor_key: None,
+            neighbor_memory: HashMap::new(),
+            neighbor_stop_at: None,
+            neighbor_last_cmd: 0.0,
             queued_smart_scene: None,
             last_smart_scene_secs: -999.0,
             last_smart_reaction_secs: -999.0,
@@ -2596,6 +2691,8 @@ impl EngineState {
             wanted_high_since_secs: None,
             wanted_clear_since_secs: None,
             in_active_chase_scene: false,
+            scene_handover_fade: false,
+            crash_dip_at: None,
             air_jump: AirJumpTracker::default(),
             last_crash_pulse: 0,
             last_crash_at_secs: -999.0,
@@ -3025,6 +3122,8 @@ impl EngineState {
     fn reset_audio_device(&mut self) {
         self.sink = None;
         self.vinheta_sink = None;
+        self.neighbor_sink = None;
+        self.neighbor_key = None;
         self.stream_handle = None;
         if let Some(stream) = self.stream.take() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(stream)));
@@ -3100,13 +3199,131 @@ impl EngineState {
         if let Some(v_sink) = &self.vinheta_sink {
             v_sink.set_volume(eff);
         }
+        if let Some(n_sink) = &self.neighbor_sink {
+            n_sink.set_volume(eff);
+        }
+    }
+
+    /// Estacao e musica do carro vizinho. O mesmo carro guarda a escolha; nunca a estacao
+    /// que o jogador esta ouvindo (soaria como eco).
+    fn neighbor_pick(&mut self, key: &str) -> Option<(usize, usize)> {
+        if let Some(&(si, ti)) = self.neighbor_memory.get(key) {
+            if self.stations.get(si).map(|s| ti < s.tracks.len()).unwrap_or(false)
+                && Some(si) != self.active_station_idx
+            {
+                return Some((si, ti));
+            }
+        }
+        let cands: Vec<usize> = self
+            .stations
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| {
+                s.mode == StationMode::Radio && !s.club && !s.tracks.is_empty() && Some(*i) != self.active_station_idx
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if cands.is_empty() {
+            return None;
+        }
+        let si = cands[(xorshift64(&mut self.rng_state) % cands.len() as u64) as usize];
+        let ti = (xorshift64(&mut self.rng_state) % self.stations[si].tracks.len() as u64) as usize;
+        if self.neighbor_memory.len() > 64 {
+            self.neighbor_memory.clear();
+        }
+        self.neighbor_memory.insert(key.to_string(), (si, ti));
+        Some((si, ti))
+    }
+
+    fn neighbor_start(&mut self, key: &str, from_middle: bool) {
+        let Some((si, ti)) = self.neighbor_pick(key) else {
+            return;
+        };
+        let track = self.stations[si].tracks[ti].clone();
+        let Ok(mut dec) = Self::open_decoder_safe(&track.path) else {
+            return;
+        };
+        if !self.ensure_audio_device() {
+            return;
+        }
+        let dur = if track.duration_secs > 1.0 { track.duration_secs } else { 180.0 };
+        if from_middle {
+            // Carro ja estava tocando antes de voce chegar: entra no meio da musica.
+            let frac = 0.15 + (xorshift64(&mut self.rng_state) % 55) as f64 / 100.0;
+            let _ = dec.try_seek(Duration::from_secs_f64(dur * frac));
+        }
+        let Some(sink) = self.stream_handle.as_ref().and_then(|h| Sink::try_new(h).ok()) else {
+            return;
+        };
+        let (pan, muffle, gain) = self.neighbor_spatial.load();
+        self.neighbor_spatial.set_full(pan, muffle.max(0.6), gain, 0, 0.0);
+        let src = SpatialSource::new(
+            dec.convert_samples::<f32>(),
+            Arc::clone(&self.neighbor_spatial),
+            0.0,
+            dur,
+            true,
+        );
+        sink.append(src);
+        sink.set_volume(self.effective_volume());
+        sink.play();
+        self.neighbor_sink = Some(sink);
+        self.neighbor_key = Some(key.to_string());
+        self.neighbor_stop_at = None;
+    }
+
+    /// Fim de musica, parada suave e trava de seguranca (sem comando do luau = silencio).
+    fn tick_neighbor(&mut self) {
+        let now = self.now_secs();
+        if let Some(t) = self.neighbor_stop_at {
+            if now >= t {
+                self.neighbor_sink = None;
+                self.neighbor_key = None;
+                self.neighbor_stop_at = None;
+            }
+            return;
+        }
+        if self.neighbor_sink.is_none() {
+            return;
+        }
+        if now - self.neighbor_last_cmd > 0.8 {
+            let (pan, muffle, _) = self.neighbor_spatial.load();
+            self.neighbor_spatial.set_full(pan, muffle, 0.0, 0, 0.0);
+        }
+        if self.neighbor_sink.as_ref().map(|s| s.empty()).unwrap_or(false) {
+            if let Some(key) = self.neighbor_key.clone() {
+                if let Some(entry) = self.neighbor_memory.get_mut(&key) {
+                    let n = self.stations.get(entry.0).map(|s| s.tracks.len()).unwrap_or(1).max(1);
+                    entry.1 = (entry.1 + 1) % n;
+                }
+                self.neighbor_sink = None;
+                self.neighbor_start(&key, false);
+            }
+        }
+    }
+
+    /// Ganho do "engasgo" da batida (1.0 = normal).
+    fn crash_dip_gain(&self) -> f32 {
+        match self.crash_dip_at {
+            Some(t) => crash_dip_curve((self.now_secs() - t) as f32),
+            None => 1.0,
+        }
+    }
+
+    fn tick_crash_dip(&mut self) {
+        if let Some(t) = self.crash_dip_at {
+            if self.now_secs() - t >= CRASH_DIP_SECS as f64 {
+                self.crash_dip_at = None;
+            }
+            self.sync_spatial_controls();
+        }
     }
 
     fn sync_spatial_controls(&self) {
         self.spatial.set_full(
             self.last_pan,
             self.last_muffle,
-            self.duck * self.music_dj_duck,
+            self.duck * self.music_dj_duck * self.crash_dip_gain(),
             self.last_acoustic_mode,
             self.last_reverb,
         );
@@ -3130,6 +3347,7 @@ impl EngineState {
         self.waiting_next_track_for_vinheta = false;
         self.vinheta_is_podcast_intro = false;
         self.vinheta_handover_started = false;
+        self.scene_handover_fade = false;
         self.music_dj_duck = 1.0;
         self.dj_duck_ramp = None;
         self.pending_voice_play_at = None;
@@ -3220,6 +3438,9 @@ impl EngineState {
     }
 
     fn start_vinheta_clip(&mut self, sidx: usize, clip_idx: usize, duck_level: f32) -> bool {
+        if !self.dj_enabled {
+            return false;
+        }
         if self.is_in_club_playback() {
             return false;
         }
@@ -3359,7 +3580,10 @@ impl EngineState {
         } else {
             self.smart_pool.chase_tracks.clone()
         };
-        let queries = if race {
+        // A pasta propria (_smart\fuga ou _smart\corrida) manda: se tem musica la, so ela toca.
+        let queries: &[String] = if !pool.is_empty() {
+            &[]
+        } else if race {
             &self.smart_cfg.race_track_queries
         } else {
             &self.smart_cfg.chase_track_queries
@@ -3429,6 +3653,7 @@ impl EngineState {
             || self.auto_paused
             || self.volume <= 0.001
             || self.dj_must_stay_quiet()
+            || !self.dj_enabled
         {
             return false;
         }
@@ -3603,6 +3828,18 @@ impl EngineState {
             } else {
                 compute_vinheta_timings(self.current_duration, self.vinheta_duration).1
             };
+            // Troca no meio da musica (perseguicao, musica anunciada): a musica atual some
+            // devagar por baixo da voz do DJ, em vez de ser cortada no meio.
+            if self.forced_next_track.is_some()
+                && !self.scene_handover_fade
+                && self.pending_voice_play_at.is_none()
+                && v_rem <= intro_lead + SCENE_HANDOVER_FADE_SECS
+            {
+                self.scene_handover_fade = true;
+                let now = self.now_secs();
+                let dur = (v_rem - intro_lead).clamp(0.3, SCENE_HANDOVER_FADE_SECS);
+                self.dj_duck_ramp = Some((self.music_dj_duck, 0.0, now, dur));
+            }
             if v_rem <= intro_lead {
                 self.waiting_next_track_for_vinheta = false;
                 self.is_vinheta = false;
@@ -3721,6 +3958,7 @@ impl EngineState {
                         .map(|t| now - t >= 6.0)
                         .unwrap_or(false)
                     && now - self.last_smart_scene_secs >= self.smart_cfg.scene_cooldown_secs
+                    && now - self.station_tuned_at_secs >= SCENE_RESPECT_TUNE_SECS
                 {
                     if let Some(chase_track) = self.resolve_smart_track(false) {
                         if self.start_smart_vinheta(VinhetaContext::Wanted, 0.24, Some(chase_track)) {
@@ -3903,6 +4141,10 @@ impl EngineState {
     }
 
     fn render_custom_toast(&self, title: &str, subtitle: &str, accent: Option<&str>) {
+        self.render_custom_toast_p(title, subtitle, accent, None);
+    }
+
+    fn render_custom_toast_p(&self, title: &str, subtitle: &str, accent: Option<&str>, progress: Option<f32>) {
         let cover = self
             .active_station_idx
             .and_then(|i| self.station_covers.get(i))
@@ -3912,7 +4154,7 @@ impl EngineState {
             title,
             subtitle,
             accent_hex: accent.unwrap_or("#38bdf8"),
-            progress: None,
+            progress,
         });
         let _ = write_toast_surface(&rgba);
     }
@@ -4257,6 +4499,46 @@ impl EngineState {
         self.step_track_by(if forward { 1 } else { -1 }, allow_vinheta);
     }
 
+    /// Clima: se a hora/tempo pedem uma musica mais calma ou mais agitada, troca a proxima da
+    /// fila por uma das seguintes que combine melhor (sempre da mesma estacao).
+    fn apply_mood_to_queue(&mut self, sidx: usize, clock: &mut RadioClock) {
+        let raining = self.rain_since_secs.is_some();
+        let Some(target) =
+            crate::mood::mood_target(self.game_ctx.hour, raining, self.game_ctx.speed_kmh)
+        else {
+            return;
+        };
+        let len = clock.order.len();
+        if len < 3 {
+            return;
+        }
+        let Some(st) = self.stations.get(sidx) else {
+            return;
+        };
+        let Ok(energy) = self.track_energy.lock() else {
+            return;
+        };
+        let station: Vec<f32> = st.tracks.iter().filter_map(|t| energy.get(&t.path).copied()).collect();
+        if station.len() < 6 {
+            return; // ainda medindo esta estacao
+        }
+        let look = crate::mood::MOOD_LOOKAHEAD.min(len - 1);
+        let positions: Vec<usize> = (0..look).map(|k| (clock.cursor + k) % len).collect();
+        let candidates: Vec<Option<f32>> = positions
+            .iter()
+            .map(|&pos| {
+                st.tracks
+                    .get(clock.order[pos])
+                    .and_then(|t| energy.get(&t.path))
+                    .map(|&e| crate::mood::percentile(e, &station))
+            })
+            .collect();
+        let pick = crate::mood::pick_candidate(target, &candidates);
+        if pick > 0 {
+            clock.order.swap(positions[0], positions[pick]);
+        }
+    }
+
     fn step_track_by(&mut self, delta: isize, allow_vinheta: bool) {
         if delta == 0 {
             return;
@@ -4297,7 +4579,8 @@ impl EngineState {
                     }
                     ForcedNextTrack::External(track) => {
                         self.user_paused = false;
-                        let _ = self.play_track_info(&track, 0.0, false, false, false);
+                        // Entra com fade e sem o silencio do inicio: chega no embalo da fala do DJ.
+                        let _ = self.play_track_info(&track, 0.0, false, false, true);
                         return;
                     }
                 }
@@ -4396,6 +4679,9 @@ impl EngineState {
                     }
                 } else {
                     clock.cursor = raw_next.rem_euclid(len_i) as usize;
+                }
+                if delta == 1 {
+                    self.apply_mood_to_queue(sidx, &mut clock);
                 }
                 clock.track_started_at = Instant::now();
                 clock.paused_elapsed = None;
@@ -4629,6 +4915,8 @@ impl EngineState {
         }
         if ctx.in_vehicle && ctx.crash_pulse != self.game_ctx.crash_pulse {
             self.last_crash_at_secs = now;
+            // Batida forte: o som do carro "engasga" por um instante e volta sozinho.
+            self.crash_dip_at = Some(now);
         }
         if let Some(landed) = self.air_jump.update(
             ctx.in_vehicle,
@@ -4707,32 +4995,71 @@ impl EngineState {
 
     /// Re-renders ONLY the UI canvases whose visual inputs actually changed since last publish.
     fn sync_ui_surfaces(&mut self) {
-        // 1. Header canvas (1024 x 114) including category tabs row
+        // 1. Hero canvas (layout B2): cover, what is playing, power, questions, car buttons
         let categories = self.categories_list();
         if self.active_category >= categories.len() {
             self.active_category = 0;
         }
-        let vol_pct = (self.volume.clamp(0.0, 1.0) * 100.0).round() as u32;
-        let header_key = format!(
-            "{}|{}|{}|{}|{}|{}",
-            self.stations.len(),
-            self.mod_enabled,
-            self.car_only,
-            vol_pct,
-            self.active_category,
-            categories.join(",")
-        );
-        if header_key != self.last_header_key {
-            let rgba = render_header(&HeaderRenderArgs {
-                station_count: self.stations.len(),
-                mod_enabled: self.mod_enabled,
-                car_only: self.car_only,
-                volume: self.volume,
-                categories: &categories,
-                active_category: self.active_category,
-            });
-            let _ = write_header_surface(&rgba);
-            self.last_header_key = header_key;
+        {
+            let active_st = self.active_station_idx.and_then(|i| self.stations.get(i));
+            let active_id = active_st.map(|s| s.id.as_str()).unwrap_or("");
+            let header_key = format!(
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                self.cover_epoch,
+                active_id,
+                self.current_title,
+                self.current_artist,
+                self.mod_enabled,
+                self.car_only,
+                self.mission_original_sound,
+                self.dj_enabled,
+                self.user_paused,
+                self.auto_paused,
+                self.is_vinheta,
+                self.wheel_slots.join(","),
+                self.stations.len(),
+            );
+            if header_key != self.last_header_key {
+                let mut slots: Vec<HeroSlot<'_>> = Vec::with_capacity(4);
+                for i in 0..4 {
+                    let sid = self.wheel_slots.get(i).map(String::as_str).unwrap_or("");
+                    match self.stations.iter().position(|s| !sid.is_empty() && s.id == sid) {
+                        Some(si) => slots.push(HeroSlot {
+                            cover: self.station_covers.get(si).and_then(|c| c.as_ref()),
+                            accent_hex: &self.stations[si].accent,
+                            filled: true,
+                            is_playing: self.active_station_idx == Some(si),
+                        }),
+                        None => slots.push(HeroSlot {
+                            cover: None,
+                            accent_hex: "#71717a",
+                            filled: false,
+                            is_playing: false,
+                        }),
+                    }
+                }
+                let active_cover = self
+                    .active_station_idx
+                    .and_then(|i| self.station_covers.get(i))
+                    .and_then(|c| c.as_ref());
+                let rgba = render_header(&HeaderRenderArgs {
+                    mod_enabled: self.mod_enabled,
+                    car_only: self.car_only,
+                    mission_original_sound: self.mission_original_sound,
+                    dj_enabled: self.dj_enabled,
+                    active_cover,
+                    active_name: active_st.map(|s| s.name.as_str()),
+                    active_accent_hex: active_st.map(|s| s.accent.as_str()).unwrap_or("#ff2a6d"),
+                    track_title: &self.current_title,
+                    track_artist: &self.current_artist,
+                    paused: self.user_paused,
+                    auto_paused: self.auto_paused,
+                    is_vinheta: self.is_vinheta,
+                    slots: &slots,
+                });
+                let _ = write_header_surface(&rgba);
+                self.last_header_key = header_key;
+            }
         }
 
         // 2. Station Tile cards (dynamic window of up to 12 slots for 13+ unlimited stations)
@@ -4873,54 +5200,24 @@ impl EngineState {
             }
         }
 
-        // 3. Footer canvas (1024 x 118) — updates only on text/state/integer-second change
+        // 3. Footer canvas: progress, volume, keys (changes once per second while playing)
         let elapsed = self.current_elapsed();
-        let elapsed_sec = elapsed.floor() as u64;
-        let dur_sec = self.current_duration.round() as u64;
-        let active_st = self.active_station_idx.and_then(|i| self.stations.get(i));
-        let active_id = active_st.map(|s| s.id.as_str()).unwrap_or("");
-        let active_name = active_st.map(|s| s.name.as_str());
-        let active_accent = active_st.map(|s| s.accent.as_str()).unwrap_or("#ff4d94");
-        let track_count = active_st.map(|s| s.tracks.len()).unwrap_or(0);
-
-        let display_line = if self.current_artist.is_empty() {
-            self.current_title.clone()
-        } else {
-            format!("{} — {}", self.current_title, self.current_artist)
-        };
+        let has_track = self.active_station_idx.is_some();
+        let vol_pct = (self.volume.clamp(0.0, 1.0) * 100.0).round() as u32;
         let footer_key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            self.cover_epoch,
-            active_id,
-            display_line,
-            self.track_index,
-            track_count,
-            elapsed_sec,
-            dur_sec,
-            self.user_paused,
-            self.auto_paused,
-            self.is_vinheta,
-            self.mod_enabled,
+            "{}|{}|{}|{}|{}",
+            has_track,
+            elapsed.floor() as u64,
+            self.current_duration.round() as u64,
+            vol_pct,
             self.last_error.as_deref().unwrap_or(""),
         );
         if footer_key != self.last_footer_key {
-            let active_cover = self
-                .active_station_idx
-                .and_then(|i| self.station_covers.get(i))
-                .and_then(|c| c.as_ref());
             let rgba = render_footer(&FooterRenderArgs {
-                active_cover,
-                active_name,
-                active_accent_hex: active_accent,
-                track_title: &display_line,
-                track_index: self.track_index,
-                track_count,
+                has_track,
                 elapsed,
                 duration: self.current_duration,
-                paused: self.user_paused,
-                auto_paused: self.auto_paused,
-                is_vinheta: self.is_vinheta,
-                mod_enabled: self.mod_enabled,
+                volume: self.volume,
                 error: self.last_error.as_deref(),
             });
             let _ = write_footer_surface(&rgba);
@@ -5188,6 +5485,41 @@ impl EngineState {
                     self.render_custom_toast("ViceWaves [I]", msg, Some(accent));
                 }
             }
+            PlayerCmd::NeighborPlay { key } => {
+                self.neighbor_last_cmd = self.now_secs();
+                let same = self.neighbor_key.as_deref() == Some(key.as_str()) && self.neighbor_sink.is_some();
+                if same {
+                    self.neighbor_stop_at = None;
+                } else {
+                    self.neighbor_sink = None;
+                    self.neighbor_start(&key, true);
+                }
+            }
+            PlayerCmd::NeighborSpatial { gain, pan, muffle } => {
+                self.neighbor_last_cmd = self.now_secs();
+                self.neighbor_spatial
+                    .set_full(pan, muffle.clamp(0.0, 0.95), gain.clamp(0.0, 0.5), 0, 0.0);
+            }
+            PlayerCmd::NeighborStop => {
+                if self.neighbor_sink.is_some() && self.neighbor_stop_at.is_none() {
+                    let (pan, muffle, _) = self.neighbor_spatial.load();
+                    self.neighbor_spatial.set_full(pan, muffle, 0.0, 0, 0.0);
+                    self.neighbor_stop_at = Some(self.now_secs() + 1.0);
+                }
+            }
+            PlayerCmd::ToggleDj { notify } => {
+                self.dj_enabled = !self.dj_enabled;
+                self.persisted.dj_enabled = self.dj_enabled;
+                self.mark_state_dirty();
+                if notify {
+                    let (msg, accent) = if self.dj_enabled {
+                        ("DJ falando entre as músicas", "#22c55e")
+                    } else {
+                        ("DJ calado: só música", "#f59e0b")
+                    };
+                    self.render_custom_toast("ViceWaves [D]", msg, Some(accent));
+                }
+            }
             PlayerCmd::ToggleRareVehicle { model, label } => {
                 let added = toggle_rare_vehicle_model(&mut self.smart_cfg, &model);
                 save_smart_radio_config(&self.stations_dir, &self.smart_cfg);
@@ -5199,6 +5531,21 @@ impl EngineState {
                 };
                 self.render_custom_toast(title, &msg, Some(accent));
             }
+            PlayerCmd::ReloadScript => {
+                let path = self.scripts_dir.join("vicewaves.luau");
+                match std::fs::read(&path) {
+                    Ok(mut bytes) => {
+                        // Muda so uma quebra de linha no fim, para o VISE ver o arquivo como novo.
+                        if bytes.ends_with(b"\n\n") {
+                            bytes.pop();
+                        } else {
+                            bytes.push(b'\n');
+                        }
+                        let _ = std::fs::write(&path, &bytes);
+                    }
+                    Err(_) => {}
+                }
+            }
             PlayerCmd::SetEnabled { enabled, notify } => {
                 self.mod_enabled = enabled;
                 if !enabled {
@@ -5206,18 +5553,21 @@ impl EngineState {
                     native_meta::set_mute_stock_radio(false);
                     native_meta::set_mute_world_emitters(false);
                     native_meta::set_dynamic_label_hashes(0, 0);
+                    // Roda volta ao original: nenhuma vaga do jogo segue com metadado nosso.
+                    native_meta::set_wheel_hashes(&[]);
+                    native_meta::set_metadata_state(false, 0);
                 }
                 if notify {
                     if enabled {
                         self.render_custom_toast(
-                            "ViceWaves Ativado [F4]",
-                            "Rádios customizadas prontas",
+                            "ViceWaves LIGADO",
+                            "Rádios do mod • Ctrl+F3 desliga",
                             Some("#22c55e"),
                         );
                     } else {
                         self.render_custom_toast(
-                            "ViceWaves Desativado [F4]",
-                            "Som parado • Aperte F4 no painel F3 para religar",
+                            "ViceWaves DESLIGADO",
+                            "Rádios originais do jogo • Ctrl+F3 liga",
                             Some("#f59e0b"),
                         );
                     }
@@ -5259,15 +5609,20 @@ impl EngineState {
                 title,
                 subtitle,
                 accent,
+                progress,
             } => {
-                self.render_custom_toast(&title, &subtitle, accent.as_deref());
+                self.render_custom_toast_p(&title, &subtitle, accent.as_deref(), progress);
             }
             PlayerCmd::SetUiState {
                 wheel_slots,
                 modal_open,
                 modal_target,
                 modal_idx,
+                mission_sound,
             } => {
+                if let Some(ms) = mission_sound {
+                    self.mission_original_sound = ms;
+                }
                 if let Some(ws) = wheel_slots {
                     self.wheel_slots = ws;
                 }
@@ -5306,14 +5661,19 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
     let mut merged_modal_open: Option<bool> = None;
     let mut merged_modal_target: Option<String> = None;
     let mut merged_modal_idx: Option<usize> = None;
+    let mut merged_mission_sound: Option<bool> = None;
     for cmd in &batch {
         if let PlayerCmd::SetUiState {
             wheel_slots,
             modal_open,
             modal_target,
             modal_idx,
+            mission_sound,
         } = cmd
         {
+            if mission_sound.is_some() {
+                merged_mission_sound = *mission_sound;
+            }
             if wheel_slots.is_some() {
                 merged_wheel_slots = wheel_slots.clone();
             }
@@ -5368,6 +5728,7 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
                         modal_open: merged_modal_open.take(),
                         modal_target: merged_modal_target.take(),
                         modal_idx: merged_modal_idx.take(),
+                        mission_sound: merged_mission_sound.take(),
                     });
                 }
                 continue;
@@ -5636,6 +5997,8 @@ fn audio_thread_main(
 
         engine.advance_listen_clock();
         engine.tick_voice_entry();
+        engine.tick_crash_dip();
+        engine.tick_neighbor();
         // Flush debounced progress changes (every >= 2s when dirty)
         engine.flush_persisted_state(false);
 
@@ -6988,6 +7351,7 @@ mod tests {
                 modal_open: Some(true),
                 modal_target: None,
                 modal_idx: Some(2),
+                mission_sound: None,
             },
             PlayerCmd::Select {
                 station: "03_SubZero_140".into(),
@@ -6999,6 +7363,7 @@ mod tests {
                 modal_open: Some(false),
                 modal_target: Some("".into()),
                 modal_idx: None,
+                mission_sound: None,
             },
             PlayerCmd::Next,
             PlayerCmd::Next,
@@ -7040,6 +7405,7 @@ mod tests {
                 modal_open: Some(false),
                 modal_target: Some(mt),
                 modal_idx: Some(2),
+                ..
             } if ws == &vec!["01_CDR_2000".to_string()] && mt.is_empty()
         ));
         assert!(matches!(&out[2], PlayerCmd::StepDelta { delta: 3 }));

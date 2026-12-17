@@ -1,0 +1,12 @@
+# Arquivos que o Pack tirou ou mudou de estacao (caminho dentro de vicewaves_stations).
+# O atualizador apaga estes da pasta do jogador ao instalar o pack novo. Nunca liste pastas.
+# v0.4.6: "Shake It Bololô" saiu de Samba & Pagode e foi para Baile da Rua.
+16_Samba_e_Pagode/Classics of MPB - Shake It Bololô.mp3
+# v0.4.7: Samba & Pagode virou Tapa no Pandeiro (lista nova de musicas).
+16_Samba_e_Pagode/Martinho da vila - mulheres.mp3
+16_Samba_e_Pagode/Molejo - cilada.mp3
+16_Samba_e_Pagode/Molejo - dança da vassoura.mp3
+16_Samba_e_Pagode/Raça Negra - o mel do teu beijo.mp3
+16_Samba_e_Pagode/Raça Negra - pedi as contas.mp3
+16_Samba_e_Pagode/Raça Negra - preciso desse amor.mp3
+16_Samba_e_Pagode/Raça Negra - É tarde demais.mp3
