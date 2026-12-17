@@ -1,0 +1,101 @@
+# AGENTS.md - ViceWaves (guia para qualquer IA que mexer neste projeto)
+
+Leia este arquivo inteiro antes de mudar codigo, gerar release, mexer no pack ou na pasta do jogo.
+Ele descreve a estrutura real e o procedimento de cada atualizacao. Se algo aqui ficar desatualizado, corrija este arquivo no mesmo commit.
+
+## O que e o ViceWaves
+
+Mod de radio para GTA VI (build 1.0.2.1) rodando no VODKA com o VISE v0.5.0+.
+E uma experiencia de radio curada pelo autor, com uma lista fixa de estacoes. Nao propor "packs escolhidos pelo jogador" nem importador de musicas do jogador.
+
+## As duas pecas (nunca confundir)
+
+| Peca | Arquivo | Tamanho | Onde e publicada | O que contem |
+|---|---|---|---|---|
+| **Mod** (programa) | `dist\ViceWaves-v<versao>-windows-x64.zip` | ~14 MB | GitHub Releases `felizardoneto23-dev/ViceWaves-GTA6` | plugin `.asi`, scripts `.luau`, instalador, atualizador |
+| **Pack Completo** (musicas) | `dist\ViceWaves-Pack-Completo-v<versao>.zip` | ~3,9 GB | **fora do GitHub**, distribuido a parte (link no Discord) | todas as estacoes, musicas, capas, vinhetas e `clubs.json` |
+
+O `Atualizar_ViceWaves.bat` atualiza **so o Mod**. Musica nova so chega instalando o Pack novo.
+
+## Caminhos exatos
+
+- **Repositorio (fonte):** `C:\Users\feliz\.gemini\antigravity\scratch\ViceWaves` (remoto `origin` = `https://github.com/felizardoneto23-dev/ViceWaves-GTA6.git`, branch `main`)
+- **Pasta do jogo (VODKA):** `C:\Jogos_C\GTA_VI_Vodka` (ao lado do `vodka.exe`)
+
+### Onde o Mod instala, dentro da pasta do jogo
+
+| Arquivo no jogo | Vem de (no zip do Mod) |
+|---|---|
+| `plugins\vicewaves_audio.asi` | `dist\plugins\vicewaves_audio.asi` (compilado de `audio-plugin\`, Rust) |
+| `scripts\vicewaves.luau` | `luau\vicewaves.luau` |
+| `scripts\lib\vicewaves_bridge.luau` | `luau\lib\vicewaves_bridge.luau` |
+| `scripts\vicewaves_updater.ps1` | `tools\update-vicewaves.ps1` |
+| `Atualizar_ViceWaves.bat` | `Atualizar_ViceWaves.bat` |
+| `vicewaves-version.txt` | versao instalada (o atualizador compara com a tag da ultima release) |
+
+O instalador tambem liga `enable_overlay = true` no `vise.ini`.
+
+### Onde o Pack instala
+
+`C:\Jogos_C\GTA_VI_Vodka\scripts\vicewaves_stations\`
+- uma pasta por estacao, numerada: `01_CDR_2000`, `02_Rewind_80_90`, `03_SubZero_140`, ... (cada uma com musicas, capa e `hits\`)
+- `clubs.json` (baladas)
+- pastas que comecam com `.` (ex.: `.preview_vinhetas`) sao de trabalho e **nao entram** no pack
+- arquivos `.vicewaves_state.json` sao estado local e **nao entram** no pack
+
+**Esta pasta do jogo e a fonte do Pack**: `tools\build-pack.py` le dela e empacota. Mudou musica/capa/estacao? Mude aqui.
+
+### Arquivos do jogo que NAO sao do ViceWaves (nao mexer)
+
+`vodka.exe`, `vodka-launcher.exe`, `vise_core.dll`, `xinput1_4.dll`, `ViceHook.dll`, `plugins\vise-*.asi`, `RTXMFG-*`, `mfg\`, `streamline\`, `data\`.
+Backups antigos do mod ficam em `vicewaves_backup_*` e `*.antes-*.bak`: so apagar com OK do usuario.
+
+## Procedimento de atualizacao (sempre igual)
+
+Regra de ouro: **o jogo (`vodka.exe`) tem que estar fechado** para instalar ou atualizar. Confira com `Get-Process vodka`.
+
+1. **Codigo pronto e testado no jogo.** Faca backup do `.asi`/`.luau` do jogo antes de testar (`*.antes-<motivo>.bak`).
+2. **Versao:** troque `0.4.x` pela nova em `tools\build-release.ps1` (`$Version`), no `README.md` (badge e nomes do zip) e escreva `dist\RELEASE_NOTES_<versao>.md` (mesmo formato das anteriores).
+3. **Mod:** `powershell -File tools\build-release.ps1 -Version <versao>`
+   roda `cargo test` + `cargo build --release`, monta `dist\ViceWaves-v<versao>-windows-x64\`, gera o zip e reescreve `dist\SHA256SUMS.txt`.
+4. **Pack (so se mudou musica/capa/vinheta/estacao):** `python tools\build-pack.py --version <versao>`
+   **Sempre passe `--version`**: o padrao do script ainda e `0.4.2`.
+   Gera `dist\ViceWaves-Pack-Completo-v<versao>.zip`, o `.sha256.txt` e atualiza `dist\pack-manifest.json` (versao, sha256, contagem de estacoes/musicas/vinhetas).
+5. **Commit e push** no `main` (`chore(release): v<versao> ...`). A pasta `dist\` inteira fica fora do git (`.gitignore`), inclusive as notas: elas so existem neste PC.
+6. **Publicar a release** (precisa de OK do usuario, e publico):
+   `powershell -File tools\build-release.ps1 -Version <versao> -Publish`
+   cria a tag `v<versao>` e a release com o zip do Mod + `SHA256SUMS.txt` e as notas do `RELEASE_NOTES_<versao>.md`.
+   Confira depois: `gh release list -R felizardoneto23-dev/ViceWaves-GTA6 -L 3` (a nova tem que estar como `Latest`).
+   **Sem release publicada, o `Atualizar_ViceWaves.bat` continua entregando a versao anterior** (commit e tag sozinhos nao bastam).
+7. **Pack:** suba o zip do Pack onde ele e distribuido e confira o SHA-256 com o `.sha256.txt`.
+8. **Atualizar o jogo do autor:** jogo fechado, duplo clique em `C:\Jogos_C\GTA_VI_Vodka\Atualizar_ViceWaves.bat`; confira `vicewaves-version.txt`.
+9. **Texto do Discord:** preencha o modelo abaixo e entregue ao usuario.
+
+## Modelo do texto do Discord
+
+Preencha a partir do `dist\RELEASE_NOTES_<versao>.md` e do `dist\pack-manifest.json`. Linguagem simples, de jogador.
+
+```
+**ViceWaves v<versao> saiu!**
+
+**Novidades**
+- <novidade 1>
+- <novidade 2>
+- <novidade 3>
+
+**Ja tem o mod?** Feche o jogo e de duplo clique em `Atualizar_ViceWaves.bat` (na pasta do jogo, ao lado do `vodka.exe`). Suas musicas ficam intactas.
+
+**Primeira vez?** Baixe `ViceWaves-v<versao>-windows-x64.zip` em https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest , extraia e de duplo clique em `Instalar_ViceWaves.bat`.
+
+**Musicas (Pack Completo v<versao_do_pack>)**: <N> estacoes, <N> musicas, <N> vinhetas, <tamanho> GB.
+<link do pack>
+Extraia e rode o instalador que vem dentro (ele copia tudo para `scripts\vicewaves_stations\`).
+<Se o pack nao mudou nesta versao, escreva: "O pack de musicas nao mudou, nao precisa baixar de novo.">
+
+No jogo: **F3** (ou **LB + D-Pad Cima**) abre a grade de radios.
+```
+
+## Historico rapido
+
+- v0.4.4: ultima release publicada em 16/12/2026.
+- v0.4.5: commit `4d73eac` no `main` e zips em `dist\` (Mod 14 MB, Pack 3,9 GB com 17 estacoes, 616 musicas, 109 vinhetas). Em 17/12/2026 **ainda sem tag e sem release**.
