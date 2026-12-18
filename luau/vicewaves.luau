@@ -801,15 +801,36 @@ local function upload_rgba_surface(
     end
 
     local total_bytes = w * h * 4
-    if scratch_buf == nil or buffer.len(scratch_buf) ~= total_bytes then
-        scratch_buf = buffer.create(total_bytes)
+    -- O VISE novo da 8 MB de memoria a cada script. Em 2x (tela 4K) so o topo do F3 tem ~5 MB e a copia
+    -- em pedacos enche o resto: o F3 ficava preto ("not enough memory"). Imagem grande assim -> 1x.
+    if state.ui_scale > 1 and total_bytes > 3 * 1024 * 1024 then
+        scratch_buf = nil
+        request_ui_fallback()
+        return existing
+    end
+    local ok_copy = pcall(function()
+        if scratch_buf == nil or buffer.len(scratch_buf :: buffer) ~= total_bytes then
+            scratch_buf = nil
+            scratch_buf = buffer.create(total_bytes)
+        end
+    end)
+    if not ok_copy or scratch_buf == nil then
+        -- sem memoria para a imagem: tenta o tamanho 1x (se ja for 1x, fica a imagem anterior)
+        scratch_buf = nil
+        request_ui_fallback()
+        return existing
     end
     local pixels = scratch_buf :: buffer
 
     local off = 0
     while off < total_bytes do
         local n = math.min(4096, total_bytes - off)
-        local chunk = vise.memory.read(base + off, n)
+        local ok_read, chunk = pcall(vise.memory.read, base + off, n)
+        if not ok_read then
+            scratch_buf = nil
+            request_ui_fallback()
+            return existing
+        end
         if chunk == nil or buffer.len(chunk) < n then
             return existing
         end
