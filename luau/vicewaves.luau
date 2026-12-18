@@ -26,6 +26,8 @@
 --     F12                   Toggle Car-Only vs Always (Headphones)
 --     F11                   Rescan station folders live
 --     M                     Boate em missao: som original do jogo (padrao) ou estacoes do mod
+--     K                     Clima Dinamico: chuva, temporal de fim de tarde, neblina, furacao raro (fora de missao)
+--     Q                     Roda do carro: so as 4 escolhidas (1-4) -> todas do mod -> so as originais do jogo
 --     Backspace / F3 / B    Close grid
 
 local VehicleHelpers = require("vehicle_helpers")
@@ -156,7 +158,14 @@ local WHEEL_SLOT_ORDER: { number } = { 20, 19, 18, 17, 16, 15, 14, 13, 12, 10, 9
 -- religar pelo Ctrl+F3, fazia o VISE republicar a vaga 16 e derrubava o jogo. Todas as vagas
 -- agora so trocam nome e capa da radio original, que da para desfazer e refazer a vontade.
 local WHEEL_PUBLISH_MIN_SLOT = 99
-local MAX_WHEEL_STATIONS = #WHEEL_SLOT_ORDER
+-- Roda do carro, tecla Q com o F3 aberto (salvo em "wheel_mode"), em ciclo:
+--   "quatro"   so as 4 radios escolhidas no F3 com 1-4 (padrao, roda mais limpa)
+--   "todas"    todas as radios do mod (ate 16 vagas)
+--   "original" nenhuma: a roda fica 100% com as radios do jogo
+-- O tamanho da roda e sempre MAX_WHEEL_STATIONS: 4, 16 ou 0.
+local MAX_WHEEL_STATIONS = if vise.storage.get("wheel_mode") == "todas" then #WHEEL_SLOT_ORDER
+    elseif vise.storage.get("wheel_mode") == "original" then 0
+    else 4
 -- A capa do quadradinho pode estar sob um nome diferente do nome da radio. O VISE so guarda
 -- 16 trocas de capa no total, entao cada estacao usa uma so: o nome da capa, se for diferente.
 local WHEEL_PICTURE_NAME_FIX: { [string]: string } = {
@@ -227,6 +236,20 @@ local car_only = vise.storage.get("car_only") ~= false -- default: true (car rad
 -- Fora de missao a boate toca as nossas estacoes. Padrao: ligado.
 local mission_original_sound = vise.storage.get("mission_original_sound") ~= false
 local club_yielded_to_mission = false
+-- [K] no F3: Clima Dinamico de Leonida — chuva, temporal de fim de tarde, neblina e furacao raro.
+-- So sorteia fora de missao e encerra a chuva se uma missao comecar. Padrao: ligado.
+-- Tudo do clima fica numa tabela so: o script ja esta no limite de 200 locais do Luau.
+local Wx: any = {
+    boost = vise.storage.get("rain_boost") ~= false,
+    ROLL_EVERY_SECS = 240.0, -- a cada 4 min de jogo com tempo bom, sorteia
+    TRANSITION_SECS = 45.0,
+    roll_timer = 90.0, -- primeiro sorteio 1min30 depois de carregar
+    stages = {},
+    stage_idx = 0,
+    stage_left = 0.0,
+    episode_name = "",
+    lightning_timer = 0.0,
+}
 local in_vehicle = false
 local game_paused = false
 -- Relogio do jogo parado so conta como pausa se o tempo do jogo tambem congelou: missoes param o
@@ -235,11 +258,8 @@ local last_game_timer: number? = nil
 local game_timer_frozen_secs = 0.0
 -- Rede de seguranca do som: se calamos a radio/boate do jogo mas a nossa musica nao esta saindo
 -- de verdade (posicao parada), devolvemos o som original. Pior caso vira radio do jogo, nunca silencio.
-local SILENCE_GUARD_SECS = 3.0
-local guard_last_elapsed = -1.0
-local guard_last_track = -1
-local guard_stalled_secs = 0.0
-local guard_tripped = false
+-- Rede de seguranca do silencio (tabela unica: o script esta no limite de 200 locais do Luau).
+local Guard: any = { SECS = 3.0, last_elapsed = -1.0, last_track = -1, stalled_secs = 0.0, tripped = false }
 local loading_screen_active = true
 local post_load_grace = 1.25
 local last_duck_factor = -1.0
@@ -1174,6 +1194,11 @@ local function try_setup_native_wheel(dt: number)
     if wheel_setup_done or wheel_reload_requested then
         return
     end
+    if MAX_WHEEL_STATIONS == 0 then
+        -- modo "original" (tecla Q): nada a montar, a roda e so do jogo
+        wheel_setup_done = true
+        return
+    end
     if not state.connected then
         wheel_wait("script ainda sem conexao com o plugin de audio")
         return
@@ -1245,7 +1270,8 @@ local function try_setup_native_wheel(dt: number)
     -- Estacao de conversa (podcast) primeiro: ela cai na vaga 20, a WKTT, que e radio de conversa
     -- no jogo. Assim as estacoes de musica ficam em vagas de musica e o R2 de dancar aparece nelas.
     for idx, st in ipairs(state.stations) do
-        if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) and st.mode == "podcast" then
+        -- Com so 4 vagas, quem manda e a escolha 1-4 do jogador: o podcast nao toma a primeira.
+        if MAX_WHEEL_STATIONS > 4 and #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) and st.mode == "podcast" then
             table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
             picked_ids[st.id] = true
         end
@@ -1479,6 +1505,15 @@ local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary
             title = "ViceWaves esta DESATIVADO",
             subtitle = "Aperte L (com o F3 aberto) para ligar; as radios entram no carro",
             accent = "#f59e0b",
+        })
+        return
+    end
+    if slot_num > MAX_WHEEL_STATIONS then
+        emit_cmd({
+            action = "show_toast",
+            title = "Roda do carro com as radios originais",
+            subtitle = "Aperte Q (com o F3 aberto) para voltar as radios do mod",
+            accent = "#94a3b8",
         })
         return
     end
@@ -2967,6 +3002,210 @@ function update_neighbor_radio(dt: number, ped: string?, has_pos: boolean, px: n
 end
 end
 
+-- Clima Dinamico de Leonida: cada "episodio" e uma sequencia de fases, como o tempo real da
+-- Florida (o ceu fecha antes de chover, a tempestade passa e vira chuva fraca antes de abrir).
+-- Mar acompanha o ceu (escala Beaufort 0..12); trovoada e furacao tem relampagos.
+Wx.STAGE_BEAUFORT = {
+    clouds = 2,
+    overcast = 3,
+    drizzle = 3,
+    foggy = 1,
+    rain = 4,
+    thunder = 7,
+    hurricane = 12,
+}
+
+function Wx.rnd(lo: number, hi: number): number
+    return lo + math.random() * (hi - lo)
+end
+
+function Wx.set_type(name: string, persist: boolean): boolean
+    -- SET_WEATHER_TYPE 1.0.2.1: hash, imediato, persistir, transicao, segundos, -, -
+    local ok = pcall(
+        vise.native.call,
+        "MISC::SET_WEATHER_TYPE",
+        "u32,b,b,b,f32,b,b->",
+        vise.joaat(name),
+        false,
+        persist,
+        true,
+        Wx.TRANSITION_SECS,
+        false,
+        false
+    )
+    return ok
+end
+
+function Wx.set_ocean(scale: number?)
+    local ok = if scale == nil
+        then pcall(vise.native.call, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", -1, false)
+        else pcall(vise.native.call, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", scale, true)
+    if not ok then
+        vise.log("ViceWaves clima: _OVERRIDE_OCEAN_BEAUFORT_SCALE falhou (mar segue no automatico)")
+    end
+end
+
+-- Intervalo ate o proximo relampago; nil = fase sem raios.
+function Wx.lightning_gap(kind: string): number?
+    if kind == "hurricane" then
+        return Wx.rnd(3, 9)
+    elseif kind == "thunder" then
+        return Wx.rnd(6, 20)
+    end
+    return nil
+end
+
+-- Episodios: lista de { kind, secs }.
+function Wx.episode(name: string): { any }
+    local r = Wx.rnd
+    if name == "temporal" then -- classico de Miami: nuvens -> chuva -> trovoada -> chuva -> garoa
+        return {
+            { kind = "overcast", secs = r(90, 150) },
+            { kind = "rain", secs = r(120, 240) },
+            { kind = "thunder", secs = r(150, 300) },
+            { kind = "rain", secs = r(90, 180) },
+            { kind = "drizzle", secs = r(60, 120) },
+        }
+    elseif name == "chuva" then
+        return {
+            { kind = "clouds", secs = r(60, 120) },
+            { kind = "rain", secs = r(240, 480) },
+            { kind = "drizzle", secs = r(60, 150) },
+        }
+    elseif name == "garoa" then
+        return {
+            { kind = "overcast", secs = r(60, 120) },
+            { kind = "drizzle", secs = r(240, 420) },
+        }
+    elseif name == "neblina" then
+        return {
+            { kind = "foggy", secs = r(360, 720) },
+            { kind = "clouds", secs = r(60, 120) },
+        }
+    end
+    -- furacao: raro, chega e vai embora aos poucos
+    return {
+        { kind = "overcast", secs = r(120, 180) },
+        { kind = "rain", secs = r(120, 180) },
+        { kind = "thunder", secs = r(120, 180) },
+        { kind = "hurricane", secs = r(240, 420) },
+        { kind = "thunder", secs = r(120, 180) },
+        { kind = "rain", secs = r(120, 180) },
+        { kind = "drizzle", secs = r(60, 120) },
+    }
+end
+
+-- Escolhe o episodio pela hora do jogo; "" = o sorteio deu tempo bom.
+function Wx.pick(hour: number): string
+    if math.random() < 0.02 then
+        return "furacao"
+    end
+    local roll = math.random()
+    if hour >= 4 and hour <= 8 then
+        if roll < 0.30 then
+            return "neblina"
+        elseif roll < 0.42 then
+            return "garoa"
+        end
+    elseif hour >= 13 and hour <= 19 then
+        if roll < 0.35 then
+            return "temporal"
+        elseif roll < 0.50 then
+            return "chuva"
+        end
+    else
+        if roll < 0.18 then
+            return "chuva"
+        elseif roll < 0.26 then
+            return "garoa"
+        elseif roll < 0.30 then
+            return "temporal"
+        end
+    end
+    return ""
+end
+
+-- Devolve clima e mar ao ciclo do proprio jogo (abrindo o tempo devagar, sem estalo).
+function Wx.finish(reason: string)
+    if Wx.stage_idx == 0 then
+        return
+    end
+    Wx.stage_idx = 0
+    Wx.stages = {}
+    Wx.set_type("clouds", false)
+    Wx.set_ocean(nil)
+    local ok = pcall(vise.native.call, "MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
+    if not ok then
+        vise.log("ViceWaves clima: CLEAR_WEATHER_TYPE_PERSIST falhou (clima segue pelo SET_WEATHER_TYPE nao persistente)")
+    end
+    vise.log("ViceWaves clima: fim de " .. Wx.episode_name .. " (" .. reason .. ")")
+end
+
+function Wx.start_stage(idx: number)
+    local st = Wx.stages[idx]
+    Wx.stage_idx = idx
+    Wx.stage_left = st.secs
+    if not Wx.set_type(st.kind, true) then
+        vise.log("ViceWaves clima: SET_WEATHER_TYPE falhou em " .. st.kind)
+    end
+    Wx.set_ocean(Wx.STAGE_BEAUFORT[st.kind])
+    -- primeiro raio so depois que a transicao do ceu avancou
+    local first = Wx.lightning_gap(st.kind)
+    Wx.lightning_timer = if first ~= nil then Wx.TRANSITION_SECS * 0.6 + first else 0.0
+end
+
+function Wx.tick(dt: number)
+    if not vise.native.available() then
+        return
+    end
+    if not Wx.boost or state.mission_active == true then
+        Wx.finish(if Wx.boost then "missao" else "desligado")
+        return
+    end
+    if game_paused then
+        return
+    end
+    if Wx.stage_idx > 0 then
+        local gap = Wx.lightning_gap(Wx.stages[Wx.stage_idx].kind)
+        if gap ~= nil then
+            Wx.lightning_timer -= dt
+            if Wx.lightning_timer <= 0.0 then
+                Wx.lightning_timer = gap
+                pcall(vise.native.call, "MISC::FORCE_LIGHTNING_FLASH", "->")
+            end
+        end
+        Wx.stage_left -= dt
+        if Wx.stage_left <= 0.0 then
+            if Wx.stage_idx < #Wx.stages then
+                Wx.start_stage(Wx.stage_idx + 1)
+            else
+                Wx.finish("passou")
+                Wx.roll_timer = Wx.ROLL_EVERY_SECS
+            end
+        end
+        return
+    end
+    Wx.roll_timer -= dt
+    if Wx.roll_timer > 0.0 then
+        return
+    end
+    Wx.roll_timer = Wx.ROLL_EVERY_SECS
+    local ok_r, r = pcall(vise.native.call, "MISC::GET_RAIN_LEVEL", "->f32")
+    if ok_r and type(r) == "number" and r > 0.05 then
+        return -- ja esta chovendo pelo proprio jogo
+    end
+    local ok_h, h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+    local hour = if ok_h and type(h) == "number" then h else 12
+    local name = Wx.pick(hour)
+    if name == "" then
+        return
+    end
+    Wx.stages = Wx.episode(name)
+    Wx.episode_name = name
+    Wx.start_stage(1)
+    vise.log(string.format("ViceWaves clima: %s (%d fases, %02dh)", name, #Wx.stages, hour))
+end
+
 local function poll_game_state(dt: number)
     if last_select_req_timer > 0 then
         last_select_req_timer = math.max(0.0, last_select_req_timer - dt)
@@ -3593,28 +3832,28 @@ local function poll_game_state(dt: number)
             and state.playing and not state.paused and not state.auto_paused
         -- durante a vinheta (locutor) a posicao da musica fica parada de proposito
         local moved = state.is_vinheta
-            or math.abs(state.elapsed - guard_last_elapsed) > 0.05
-            or state.track_index ~= guard_last_track
+            or math.abs(state.elapsed - Guard.last_elapsed) > 0.05
+            or state.track_index ~= Guard.last_track
         if ours_on and moved then
-            guard_stalled_secs = 0.0
+            Guard.stalled_secs = 0.0
         else
-            guard_stalled_secs += dt
+            Guard.stalled_secs += dt
         end
     else
-        guard_stalled_secs = 0.0
+        Guard.stalled_secs = 0.0
     end
-    guard_last_elapsed = state.elapsed
-    guard_last_track = state.track_index
-    local guard_now = guard_stalled_secs >= SILENCE_GUARD_SECS
-    if guard_now ~= guard_tripped then
-        guard_tripped = guard_now
+    Guard.last_elapsed = state.elapsed
+    Guard.last_track = state.track_index
+    local guard_now = Guard.stalled_secs >= Guard.SECS
+    if guard_now ~= Guard.tripped then
+        Guard.tripped = guard_now
         vise.log(if guard_now
             then string.format(
                 "ViceWaves rede de seguranca: nossa musica parou (station=%s playing=%s paused=%s auto=%s) - som original do jogo devolvido",
                 tostring(state.active_station), tostring(state.playing), tostring(state.paused), tostring(state.auto_paused))
             else "ViceWaves rede de seguranca: nossa musica voltou - jogo calado de novo")
     end
-    if guard_tripped then
+    if Guard.tripped then
         want_frontend_mute = false
         want_world_mute = false
     end
@@ -3982,6 +4221,66 @@ local function handle_input()
                 else "Mod toca na boate mesmo durante missao",
             accent = if mission_original_sound then "#22c55e" else "#f59e0b",
         })
+    elseif key_pressed("K") then
+        Wx.boost = not Wx.boost
+        vise.storage.set("rain_boost", Wx.boost)
+        if Wx.boost then
+            Wx.roll_timer = 5.0 -- ligou: ja sorteia logo
+        end
+        emit_cmd({
+            action = "show_toast",
+            title = "Clima Dinamico [K]",
+            subtitle = if Wx.boost
+                then "Ligado: chuva, temporal, neblina e furacao (fora de missao)"
+                else "Desligado: clima normal do jogo",
+            accent = if Wx.boost then "#38bdf8" else "#94a3b8",
+        })
+    elseif key_pressed("Q") then
+        -- Roda do carro em ciclo: so as 4 (1-4) -> todas -> original do jogo -> so as 4
+        local modo = if MAX_WHEEL_STATIONS == 4 then "todas"
+            elseif MAX_WHEEL_STATIONS == 0 then "quatro"
+            else "original"
+        vise.storage.set("wheel_mode", modo)
+        local antes = MAX_WHEEL_STATIONS
+        MAX_WHEEL_STATIONS = if modo == "todas" then #WHEEL_SLOT_ORDER elseif modo == "quatro" then 4 else 0
+        if MAX_WHEEL_STATIONS > antes then
+            -- a montagem da roda preenche as vagas que estiverem vazias
+            wheel_setup_done = false
+            wheel_retry_timer = 0.5
+        else
+            -- vagas acima do novo tamanho voltam a ser a radio original do jogo (nome e capa)
+            local g: any = (vise :: any).gameui
+            for i = MAX_WHEEL_STATIONS + 1, #WHEEL_SLOT_ORDER do
+                local sl = wheel_slot_at(i)
+                local b = wheel_by_slot[sl]
+                if b ~= nil then
+                    if b.stock_hash ~= 0 then
+                        pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "u32->b", b.stock_hash)
+                        wheel_by_hash[b.stock_hash] = nil
+                    end
+                    if b.stock_name ~= nil and type(g) == "table" and type(g.picture_bind) == "function" then
+                        pcall(g.picture_bind, vise.mm3_64(WHEEL_PICTURE_NAME_FIX[b.stock_name] or b.stock_name), nil)
+                    end
+                    wheel_by_slot[sl] = nil
+                end
+            end
+            local hashes: { number } = {}
+            for _, b in pairs(wheel_by_slot) do
+                if b.stock_hash ~= 0 then
+                    table.insert(hashes, b.stock_hash)
+                end
+            end
+            emit_cmd({ action = "set_wheel_meta", hashes = hashes })
+        end
+        emit_ui_state()
+        emit_cmd({
+            action = "show_toast",
+            title = "Roda do carro [Q]",
+            subtitle = if modo == "todas" then "Todas as radios do mod na roda"
+                elseif modo == "quatro" then "So as 4 escolhidas (1 a 4); o resto e do jogo"
+                else "Radios originais do jogo (mod fora da roda)",
+            accent = if modo == "todas" then "#a855f7" elseif modo == "quatro" then "#22c55e" else "#94a3b8",
+        })
     elseif key_pressed("D") then
         emit_cmd({ action = "toggle_dj", notify = true })
     elseif key_pressed("I") then
@@ -4267,9 +4566,16 @@ vise.on_tick(function(dt: number)
     if not ok_gs then
         log_tick_err("game_state", err_gs)
     end
+
+    local ok_rn, err_rn = pcall(Wx.tick, dt)
+    if not ok_rn then
+        log_tick_err("rain", err_rn)
+    end
 end)
 
 vise.on_unload(function(reason: string)
+    -- nao deixa o clima preso em chuva se o mod descarregar
+    pcall(Wx.finish, "descarregou")
     if game_paused_by_us then
         -- nunca deixa o jogo em camera lenta se o mod descarregar com o F3 aberto
         set_game_time_scale(1.0)
