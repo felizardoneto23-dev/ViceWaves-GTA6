@@ -181,6 +181,7 @@ function Update-Mod {
             Copy-Item -LiteralPath $NewBat -Destination (Join-Path $ResolvedTarget "Atualizar_ViceWaves.bat") -Force
         }
         Set-Content -LiteralPath $VerFile -Value $LatestVer -Encoding ASCII
+        $script:NovoAtualizador = if (Test-Path $NewUpdater) { Join-Path $ScriptsDir "vicewaves_updater.ps1" } else { "" }
 
         Write-Host ""
         Write-Host "[OK] ViceWaves (mod) atualizado para v$LatestVer!" -ForegroundColor Green
@@ -269,6 +270,22 @@ function Update-Pack {
     New-Item -ItemType Directory -Path $StationsDir -Force | Out-Null
     $Part = Join-Path $ScriptsDir ("." + [string]$m.name + ".part")
 
+    # Download de outra versao que ficou pela metade (ex.: manifesto antigo): o link do Drive e o mesmo
+    # arquivo, entao o que ja veio e aproveitado; se nao servir, o SHA-256 la embaixo descarta.
+    $sobras = @(Get-ChildItem -LiteralPath $ScriptsDir -Filter ".ViceWaves-Pack-*.part" -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -ne $Part } | Sort-Object LastWriteTime -Descending)
+    foreach ($s in $sobras) {
+        if (-not (Test-Path -LiteralPath $Part) -and $s.Length -le [int64]$m.size_bytes) {
+            Move-Item -LiteralPath $s.FullName -Destination $Part
+            Write-Host "Aproveitando o download anterior ($([math]::Round($s.Length / 1GB, 2)) GB ja baixados)." -ForegroundColor Cyan
+        } else {
+            Remove-Item -LiteralPath $s.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ((Test-Path -LiteralPath $Part) -and (Get-Item -LiteralPath $Part).Length -gt [int64]$m.size_bytes) {
+        Remove-Item -LiteralPath $Part -Force
+    }
+
     $drive = (Get-Item -LiteralPath $ScriptsDir).PSDrive
     $needed = [double]$m.size_bytes * 2.05
     if ($drive.Free -lt $needed) {
@@ -278,13 +295,20 @@ function Update-Pack {
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
     if (-not $curl) { throw "curl.exe nao encontrado (Windows 10 1803+ tem). Baixe manualmente: $($m.page)" }
 
-    Write-Host "Baixando o pack (retomavel se a internet cair)..." -ForegroundColor Cyan
-    & $curl.Source -L -C - --fail --retry 5 --retry-delay 3 -o $Part ([string]$m.url)
-    if ($LASTEXITCODE -ne 0) { throw "Download falhou (curl codigo $LASTEXITCODE). Rode de novo para continuar de onde parou." }
+    $jaCompleto = (Test-Path -LiteralPath $Part) -and ((Get-Item -LiteralPath $Part).Length -eq [int64]$m.size_bytes)
+    if ($jaCompleto) {
+        Write-Host "Pack ja baixado por inteiro; so conferindo." -ForegroundColor Cyan
+    } else {
+        Write-Host "Baixando o pack (retomavel se a internet cair)..." -ForegroundColor Cyan
+        & $curl.Source -L -C - --fail --retry 5 --retry-delay 3 -o $Part ([string]$m.url)
+        if ($LASTEXITCODE -ne 0) { throw "Download falhou (curl codigo $LASTEXITCODE). Rode de novo para continuar de onde parou." }
+    }
 
     $got = (Get-Item -LiteralPath $Part).Length
     if ($got -ne [int64]$m.size_bytes) {
-        throw "Tamanho inesperado ($got bytes, esperado $($m.size_bytes)). Rode de novo para continuar o download."
+        # O download terminou sem erro mas o tamanho nao bate: o pack no servidor e outro (manifesto velho).
+        throw ("O pack no servidor nao e o mesmo do seu pack-manifest.json (v$PackVer). Seu pack-manifest.json esta desatualizado: " +
+            "pegue o novo no canal #baixar-packs do Discord, coloque no lugar do antigo e rode de novo (o que ja baixou e aproveitado).")
     }
     Write-Host "Conferindo integridade (SHA-256)..." -ForegroundColor Cyan
     $hash = (Get-FileHash -LiteralPath $Part -Algorithm SHA256).Hash.ToLower()
@@ -342,7 +366,18 @@ function Update-Pack {
     Write-Host "     Entre no jogo, aperte F3 e F11 para recarregar as estacoes." -ForegroundColor Cyan
 }
 
+$script:NovoAtualizador = ""
 if (-not $SoPack) { Update-Mod }
+if (-not $SemPack -and -not $Verificar -and $script:NovoAtualizador -and (Test-Path -LiteralPath $script:NovoAtualizador)) {
+    # O mod acabou de trazer um atualizador novo: o pack e feito por ele (com as correcoes dele), nao por este.
+    $argsPack = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $script:NovoAtualizador, "-Target", $ResolvedTarget, "-SoPack")
+    if ($ManifestFile) { $argsPack += @("-ManifestFile", $ManifestFile) }
+    if ($ManifestUrl) { $argsPack += @("-ManifestUrl", $ManifestUrl) }
+    if ($Sim) { $argsPack += "-Sim" }
+    if ($Force) { $argsPack += "-Force" }
+    & powershell.exe @argsPack
+    exit $LASTEXITCODE
+}
 if (-not $SemPack) {
     try {
         Update-Pack
