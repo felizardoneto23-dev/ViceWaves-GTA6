@@ -720,6 +720,10 @@ local function emit_ui_state()
         modal_target = if slot_modal_target ~= nil then slot_modal_target.id else "",
         modal_idx = slot_modal_idx,
         mission_sound = mission_original_sound,
+        -- o F3 mostra os tres modos da roda (tecla Q) com o ativo aceso
+        wheel_mode = if MAX_WHEEL_STATIONS == 0 then "original"
+            elseif MAX_WHEEL_STATIONS > 4 then "todas"
+            else "quatro",
     })
 end
 
@@ -2112,7 +2116,16 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
     else
         voice_quiet_secs += dt
     end
-    local voice_recent = voice_quiet_secs < 8.0
+    -- Quanto tempo de silencio ainda conta como "pausa entre falas". Antes era 8 s fixos: acabada a
+    -- conversa, o aviso de "conversa" do jogo costuma ficar ligado e a musica demorava ~10 s para
+    -- voltar. Agora: dirigindo (indo embora) 1,5 s; parado/andando 3,5 s, o bastante para o som nao
+    -- subir e descer entre uma frase e outra.
+    local moving_away = false
+    if veh ~= nil then
+        local ok_mv, mv = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+        moving_away = ok_mv and type(mv) == "number" and mv > 7.0
+    end
+    local voice_recent = voice_quiet_secs < (if moving_away then 1.5 else 3.5)
 
     -- O aviso de "cena" do jogo as vezes fica preso ligado com o jogador dirigindo: so vale com o
     -- carro parado, e se ficar ligado direto por mais de 90 s passa a ser ignorado ate desligar.
@@ -2226,7 +2239,7 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
         if st < 0.99 then
             target = math.min(target, st)
             -- segura entre uma frase e outra, para o som nao ficar subindo e descendo
-            hold_req = math.max(hold_req, 1.4)
+            hold_req = math.max(hold_req, 1.2)
             -- o DJ so se cala quando a cena e perto o bastante para ouvir o que dizem
             local quiet_dist = if inside_car then 6.0 else 9.0
             if street_event and street_d <= quiet_dist and speech_source == "" then

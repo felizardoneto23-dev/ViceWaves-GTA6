@@ -46,7 +46,7 @@ echo.
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ErrorActionPreference='Stop';" ^
   "if (Get-Process vodka -ErrorAction SilentlyContinue) { Write-Host '[ERRO] Feche o GTA VI (vodka.exe) antes de instalar o pack!' -ForegroundColor Red; exit 1 }" ^
-  "$cands = @((Split-Path -Parent (Get-Location).Path), 'C:\Jogos_C\GTA_VI_Vodka', 'C:\GTA_VI_Vodka', 'C:\VODKA', 'D:\VODKA', 'D:\GTA_VI_Vodka');" ^
+  "$cands = @((Split-Path -Parent (Get-Location).Path), 'C:\Jogos_C\GTA_VI_Vodka', 'C:\GTA_VI_Vodka', 'C:\VODKA', 'D:\VODKA', 'D:\GTA_VI_Vodka', (Join-Path $env:LOCALAPPDATA 'sherex-amd'), (Join-Path $env:LOCALAPPDATA 'vodka'), (Join-Path $env:LOCALAPPDATA 'vodka-rdna'));" ^
   "$target = ''; foreach ($c in $cands) { if ($c -and (Test-Path (Join-Path $c 'vodka.exe'))) { $target = $c; break } }" ^
   "if (-not $target) { Add-Type -AssemblyName System.Windows.Forms; $dlg = New-Object System.Windows.Forms.FolderBrowserDialog; $dlg.Description='Selecione a pasta principal do VODKA (onde fica vodka.exe)'; if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $target = $dlg.SelectedPath } }" ^
   "if (-not $target -or -not (Test-Path (Join-Path $target 'vodka.exe'))) { Write-Host '[ERRO] Pasta do VODKA com vodka.exe nao selecionada.' -ForegroundColor Red; exit 1 }" ^
@@ -55,6 +55,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "Write-Host \"Copiando pack para: $dst ...\" -ForegroundColor Cyan;" ^
   "robocopy $src $dst /E /R:1 /W:1 /NP /NFL /NDL | Out-Null;" ^
   "if ($LASTEXITCODE -ge 8) { throw \"robocopy falhou com codigo $LASTEXITCODE\" }" ^
+  "$lst = Join-Path $src '_removidos.txt'; $root = [IO.Path]::GetFullPath($dst).TrimEnd('\') + '\'; $rem = 0;" ^
+  "if (Test-Path -LiteralPath $lst) { foreach ($l in (Get-Content -LiteralPath $lst -Encoding UTF8)) { $r = $l.Trim(); if (-not $r -or $r.StartsWith('#') -or $r -notmatch '\.(mp3|wav|ogg|flac|m4a|aac|png|jpg|jpeg|webp)$') { continue }; $a = [IO.Path]::GetFullPath((Join-Path $dst ($r -replace '/','\'))); if ($a.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $a -PathType Leaf)) { Remove-Item -LiteralPath $a -Force; $rem++ } } };" ^
+  "Remove-Item -LiteralPath (Join-Path $dst '_removidos.txt') -Force -ErrorAction SilentlyContinue;" ^
+  "if ($rem -gt 0) { Write-Host \"[OK] $rem arquivos antigos trocados pelas versoes novas.\" -ForegroundColor Green };" ^
   "Write-Host '[OK] Pack instalado com sucesso! Entre no jogo e aperte F3 (e L para ligar).' -ForegroundColor Green"
 
 echo.

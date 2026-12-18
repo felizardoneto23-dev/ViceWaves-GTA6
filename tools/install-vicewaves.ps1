@@ -34,7 +34,11 @@ function Resolve-VodkaTarget {
         "C:\VODKA",
         "D:\VODKA",
         "D:\GTA_VI_Vodka",
-        "C:\Games\GTA_VI_Vodka"
+        "C:\Games\GTA_VI_Vodka",
+        # Ports do mesmo motor (mesmo vodka.exe) instalados pelo Launcher do Rafa: Sherex AMD (Radeon), VODKA, VODKA RDNA
+        (Join-Path $env:LOCALAPPDATA "sherex-amd"),
+        (Join-Path $env:LOCALAPPDATA "vodka"),
+        (Join-Path $env:LOCALAPPDATA "vodka-rdna")
     )
 
     foreach ($cand in $candidates) {
@@ -46,7 +50,7 @@ function Resolve-VodkaTarget {
     if ([Environment]::UserInteractive) {
         Add-Type -AssemblyName System.Windows.Forms
         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dlg.Description = "Selecione a pasta do VODKA (onde esta o arquivo vodka.exe)"
+        $dlg.Description = "Selecione a pasta do VODKA ou do Sherex AMD (onde esta o arquivo vodka.exe)"
         $dlg.ShowNewFolderButton = $false
         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
             return $dlg.SelectedPath

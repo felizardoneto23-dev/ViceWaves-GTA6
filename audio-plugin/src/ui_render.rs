@@ -862,6 +862,8 @@ pub struct HeaderRenderArgs<'a> {
     pub mod_enabled: bool,
     pub car_only: bool,
     pub mission_original_sound: bool,
+    /// Modo da roda do carro (tecla Q): "quatro", "todas" ou "original".
+    pub wheel_mode: &'a str,
     pub dj_enabled: bool,
     pub active_cover: Option<&'a RgbaImage>,
     pub active_name: Option<&'a str>,
@@ -940,7 +942,46 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     // Car radio buttons
     let sy = HERO_TOP + 140.0;
     c.draw_text_tracked(&f.semibold, 11.5, mx, sy, "RÁDIO DO CARRO", HERO_MUTED, 1.0);
-    let hint = ellipsize(&f.regular, 12.0, "aperte 1 a 4 para guardar a rádio escolhida", mw);
+    // Modo da roda (tecla Q): os tres modos sempre a vista, o ativo aceso, para a troca nao confundir.
+    let wheel_on = match args.wheel_mode {
+        "todas" => 1,
+        "original" => 2,
+        _ => 0,
+    };
+    let label_w = measure_text_width(&f.semibold, 11.5, "RÁDIO DO CARRO", 1.0);
+    let qkw = keycap_width("Q", 10.5);
+    let mut chip_x = mx + label_w + 14.0;
+    c.draw_keycap(chip_x, sy - 14.0, 18.0, "Q", 10.5);
+    chip_x += qkw + 6.0;
+    for (j, opt) in ["4 rádios", "Todas", "Originais"].iter().enumerate() {
+        let tw = measure_text_width(&f.semibold, 11.0, opt, 0.0);
+        let cw = tw + 14.0;
+        if chip_x + cw > mx + mw {
+            break;
+        }
+        let on = j == wheel_on;
+        if on {
+            c.fill_rounded_rect(chip_x, sy - 14.0, cw, 18.0, 9.0, HERO_PINK);
+        } else {
+            c.fill_rounded_rect(chip_x, sy - 14.0, cw, 18.0, 9.0, Rgba(29, 32, 40, 255));
+            c.stroke_rounded_rect(chip_x, sy - 14.0, cw, 18.0, 9.0, 1.0, Rgba(255, 255, 255, 22));
+        }
+        c.draw_text(
+            &f.semibold,
+            11.0,
+            chip_x + 7.0,
+            centered_baseline_y(sy - 14.0, 18.0, 11.0),
+            opt,
+            if on { Rgba(255, 255, 255, 255) } else { Rgba(154, 160, 173, 255) },
+        );
+        chip_x += cw + 5.0;
+    }
+    let hint_txt = match wheel_on {
+        1 => "roda do carro com todas as rádios do mod",
+        2 => "roda do carro com as rádios originais do jogo",
+        _ => "aperte 1 a 4 para guardar a rádio escolhida",
+    };
+    let hint = ellipsize(&f.regular, 12.0, hint_txt, mw);
     c.draw_text(&f.regular, 12.0, mx, sy + 17.0, &hint, Rgba(120, 125, 138, 255));
     let box_s = 54.0f32;
     let box_gap = 14.0f32;
@@ -1581,6 +1622,7 @@ mod tests {
             mod_enabled: true,
             car_only: true,
             mission_original_sound: false,
+            wheel_mode: "todas",
             dj_enabled: true,
             active_cover: None,
             active_name: Some("Sub Zero FM"),

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Posta ou edita mensagens do bot "ViceWaves Setup" no servidor ViceWaves Official.
 .DESCRIPTION
@@ -11,7 +11,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("anuncios", "atualizacoes", "baixar-mod", "baixar-packs", "como-instalar")]
+    [ValidateSet("anuncios", "atualizacoes", "baixar-mod", "baixar-packs", "como-instalar", "sherex-amd")]
     [string]$Canal,
 
     [Parameter(Mandatory = $true)]
@@ -33,6 +33,7 @@ $Canais = @{
     "baixar-mod"    = "1582455454636712088"
     "baixar-packs"  = "1582455459451895840"
     "como-instalar" = "1582455469283475556"
+    "sherex-amd"    = "1583494274102726727"
 }
 $ChannelId = $Canais[$Canal]
 

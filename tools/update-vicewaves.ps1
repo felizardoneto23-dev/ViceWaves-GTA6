@@ -59,7 +59,11 @@ function Resolve-UpdateTarget {
         "C:\GTA_VI_Vodka",
         "C:\VODKA",
         "D:\VODKA",
-        "D:\GTA_VI_Vodka"
+        "D:\GTA_VI_Vodka",
+        # Ports do mesmo motor (mesmo vodka.exe) instalados pelo Launcher do Rafa: Sherex AMD (Radeon), VODKA, VODKA RDNA
+        (Join-Path $env:LOCALAPPDATA "sherex-amd"),
+        (Join-Path $env:LOCALAPPDATA "vodka"),
+        (Join-Path $env:LOCALAPPDATA "vodka-rdna")
     )
     foreach ($cand in $candidates) {
         if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path (Join-Path $cand "vodka.exe"))) {

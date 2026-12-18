@@ -639,9 +639,11 @@ fn crash_dip_curve(t: f32) -> f32 {
     }
 }
 /// ...em uma descida suave dessa duracao...
-const VOICE_OVER_FADE_SECS: f64 = 0.8;
-/// ...e a voz so entra depois que a musica ja baixou (o locutor "chega no microfone").
-const VOICE_OVER_PREROLL_SECS: f64 = 0.6;
+/// (1,5 s: descida que se percebe, como mesa de radio; com 0,8 s a voz parecia entrar de uma vez)
+const VOICE_OVER_FADE_SECS: f64 = 1.5;
+/// ...e a voz so entra depois que a musica ja baixou (o locutor "chega no microfone"): em 1,3 s a
+/// curva suave ja desceu ~90% do caminho.
+const VOICE_OVER_PREROLL_SECS: f64 = 1.3;
 /// Depois que a conversa do jogo termina, o DJ ainda espera isso antes de poder falar.
 const DIALOGUE_DJ_HOLD_SECS: f64 = 4.0;
 /// Se a conversa comeca com o DJ falando, a voz dele some nesse tempo (o jogo tem prioridade).
@@ -2350,6 +2352,9 @@ pub enum PlayerCmd {
         modal_idx: Option<usize>,
         #[serde(default)]
         mission_sound: Option<bool>,
+        /// Modo da roda do carro (tecla Q): "quatro", "todas" ou "original", so para desenhar o F3.
+        #[serde(default)]
+        wheel_mode: Option<String>,
     },
     #[serde(skip)]
     Shutdown,
@@ -2514,6 +2519,8 @@ struct EngineState {
     dj_enabled: bool,
     /// Mirror of the luau "Boate durante missão" choice, only for drawing the F3.
     mission_original_sound: bool,
+    /// Espelho do modo da roda do carro (tecla Q no F3): "quatro", "todas" ou "original".
+    wheel_mode: String,
     /// Radio do carro vizinho: um so por vez, sempre abafado e baixo (luau manda o ganho).
     neighbor_sink: Option<Sink>,
     neighbor_spatial: Arc<SpatialControl>,
@@ -2674,6 +2681,7 @@ impl EngineState {
             smart_radio_enabled,
             dj_enabled,
             mission_original_sound: true,
+            wheel_mode: "quatro".to_string(),
             neighbor_sink: None,
             neighbor_spatial: {
                 let c = Arc::new(SpatialControl::new());
@@ -3110,13 +3118,47 @@ impl EngineState {
         Err(first_err)
     }
 
-    fn try_seek_safe(decoder: &mut Decoder<BufReader<File>>, secs: f64) -> bool {
+    fn try_seek_safe(decoder: &mut Decoder<BufReader<File>>, secs: f64, path: &std::path::Path) -> bool {
+        // OGG: o rodio 0.20 entrega o arquivo ao symphonia sem o tamanho em bytes, e o leitor de OGG
+        // do symphonia 0.5 precisa dele para pular (demuxer.rs: `phys_byte_range_end.unwrap()`): todo
+        // pulo dava panic e a musica recomecava do 0:00. Aqui o pulo e feito decodificando e
+        // descartando as amostras ate o ponto pedido (Vorbis decodifica muito mais rapido que o tempo
+        // real, entao 2 min de musica somem em uma fracao de segundo).
+        let is_ogg = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("ogg") || e.eq_ignore_ascii_case("oga"))
+            .unwrap_or(false);
+        if is_ogg {
+            return Self::skip_decoded(decoder, secs);
+        }
         matches!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 decoder.try_seek(Duration::from_secs_f64(secs))
             })),
             Ok(Ok(()))
         )
+    }
+
+    /// Avanca `secs` segundos decodificando e jogando fora as amostras. false se o arquivo acabou antes.
+    fn skip_decoded(decoder: &mut Decoder<BufReader<File>>, secs: f64) -> bool {
+        if !(secs > 0.0) {
+            return true;
+        }
+        let per_sec = decoder.sample_rate() as f64 * decoder.channels().max(1) as f64;
+        let mut left = (secs * per_sec) as u64;
+        // um quadro de canais inteiro por vez, para nao trocar esquerda/direita
+        left -= left % decoder.channels().max(1) as u64;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            while left > 0 {
+                if decoder.next().is_none() {
+                    return false;
+                }
+                left -= 1;
+            }
+            true
+        }))
+        .unwrap_or(false)
     }
 
     fn reset_audio_device(&mut self) {
@@ -3250,7 +3292,7 @@ impl EngineState {
         if from_middle {
             // Carro ja estava tocando antes de voce chegar: entra no meio da musica.
             let frac = 0.15 + (xorshift64(&mut self.rng_state) % 55) as f64 / 100.0;
-            let _ = dec.try_seek(Duration::from_secs_f64(dur * frac));
+            let _ = Self::try_seek_safe(&mut dec, dur * frac, &track.path);
         }
         let Some(sink) = self.stream_handle.as_ref().and_then(|h| Sink::try_new(h).ok()) else {
             return;
@@ -4254,7 +4296,7 @@ impl EngineState {
 
         let mut actual_offset = 0.0;
         if target_seek > 1.0 {
-            if Self::try_seek_safe(&mut decoder, target_seek) {
+            if Self::try_seek_safe(&mut decoder, target_seek, &track.path) {
                 actual_offset = target_seek;
             } else if let Ok(fresh) = Self::open_decoder_safe(&track.path) {
                 // Fallback to clean start at 0:00 if rodio/symphonia rejected or panicked during seek
@@ -4263,7 +4305,7 @@ impl EngineState {
         } else if !is_vinheta && smooth_fade && known_dur >= 25.0 {
             let lead_skip = detect_leading_silence_secs(&track.path);
             if lead_skip >= 1.2 && lead_skip < known_dur - 15.0 {
-                if Self::try_seek_safe(&mut decoder, lead_skip) {
+                if Self::try_seek_safe(&mut decoder, lead_skip, &track.path) {
                     actual_offset = lead_skip;
                 } else if let Ok(fresh) = Self::open_decoder_safe(&track.path) {
                     decoder = fresh;
@@ -5004,7 +5046,8 @@ impl EngineState {
             let active_st = self.active_station_idx.and_then(|i| self.stations.get(i));
             let active_id = active_st.map(|s| s.id.as_str()).unwrap_or("");
             let header_key = format!(
-                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                self.wheel_mode,
                 self.cover_epoch,
                 active_id,
                 self.current_title,
@@ -5046,6 +5089,7 @@ impl EngineState {
                     mod_enabled: self.mod_enabled,
                     car_only: self.car_only,
                     mission_original_sound: self.mission_original_sound,
+                    wheel_mode: &self.wheel_mode,
                     dj_enabled: self.dj_enabled,
                     active_cover,
                     active_name: active_st.map(|s| s.name.as_str()),
@@ -5619,9 +5663,13 @@ impl EngineState {
                 modal_target,
                 modal_idx,
                 mission_sound,
+                wheel_mode,
             } => {
                 if let Some(ms) = mission_sound {
                     self.mission_original_sound = ms;
+                }
+                if let Some(wm) = wheel_mode {
+                    self.wheel_mode = wm;
                 }
                 if let Some(ws) = wheel_slots {
                     self.wheel_slots = ws;
@@ -5662,6 +5710,7 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
     let mut merged_modal_target: Option<String> = None;
     let mut merged_modal_idx: Option<usize> = None;
     let mut merged_mission_sound: Option<bool> = None;
+    let mut merged_wheel_mode: Option<String> = None;
     for cmd in &batch {
         if let PlayerCmd::SetUiState {
             wheel_slots,
@@ -5669,10 +5718,14 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
             modal_target,
             modal_idx,
             mission_sound,
+            wheel_mode,
         } = cmd
         {
             if mission_sound.is_some() {
                 merged_mission_sound = *mission_sound;
+            }
+            if wheel_mode.is_some() {
+                merged_wheel_mode = wheel_mode.clone();
             }
             if wheel_slots.is_some() {
                 merged_wheel_slots = wheel_slots.clone();
@@ -5729,6 +5782,7 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
                         modal_target: merged_modal_target.take(),
                         modal_idx: merged_modal_idx.take(),
                         mission_sound: merged_mission_sound.take(),
+                        wheel_mode: merged_wheel_mode.take(),
                     });
                 }
                 continue;
@@ -6221,7 +6275,9 @@ mod tests {
                             problem = Some("decodificou 0 amostras".into());
                         } else if let Ok(mut d2) = EngineState::open_decoder_safe(&t.path) {
                             // o radio entra no meio da faixa: seek que falha cai no inicio (ok), mas panico/erro nao
-                            let _ = EngineState::try_seek_safe(&mut d2, 60.0);
+                            if !EngineState::try_seek_safe(&mut d2, 60.0, &t.path) && t.duration_secs > 70.0 {
+                                problem = Some("nao conseguiu pular para 1:00".into());
+                            }
                         }
                     }
                 }
@@ -7352,6 +7408,7 @@ mod tests {
                 modal_target: None,
                 modal_idx: Some(2),
                 mission_sound: None,
+                wheel_mode: None,
             },
             PlayerCmd::Select {
                 station: "03_SubZero_140".into(),
@@ -7364,6 +7421,7 @@ mod tests {
                 modal_target: Some("".into()),
                 modal_idx: None,
                 mission_sound: None,
+                wheel_mode: None,
             },
             PlayerCmd::Next,
             PlayerCmd::Next,

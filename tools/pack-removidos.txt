@@ -10,3 +10,1133 @@
 16_Samba_e_Pagode/Raça Negra - pedi as contas.mp3
 16_Samba_e_Pagode/Raça Negra - preciso desse amor.mp3
 16_Samba_e_Pagode/Raça Negra - É tarde demais.mp3
+# v0.4.9: pack compactado. Estes MP3 viraram OGG (mesmo nome); o MP3 antigo sai para nao tocar duas vezes.
+01_CDR_2000/3 Doors Down - Be Somebody.mp3
+01_CDR_2000/3 Doors Down - Behind Those Eyes.mp3
+01_CDR_2000/3 Doors Down - Father's Son.mp3
+01_CDR_2000/3 Doors Down - Here By Me.mp3
+01_CDR_2000/3 Doors Down - Here Without You.mp3
+01_CDR_2000/50 Cent - Disco Inferno.mp3
+01_CDR_2000/50 Cent - Just a Lil Bit.mp3
+01_CDR_2000/Akon - Don't Matter.mp3
+01_CDR_2000/Akon - Sorry, Blame It on Me.mp3
+01_CDR_2000/Akon - lonely.mp3
+01_CDR_2000/Alexander Rybak - Fairytale.mp3
+01_CDR_2000/Alexis Jordan feat. J. Cole - Acid Rain.mp3
+01_CDR_2000/Artemas - i like the way you kiss me.mp3
+01_CDR_2000/Beyoncé feat. Jay-Z - Crazy in Love.mp3
+01_CDR_2000/Blink-182 - First Date.mp3
+01_CDR_2000/Blood Moon.mp3
+01_CDR_2000/BoyWithUke - Toxic.mp3
+01_CDR_2000/Britney Spears - ...Baby One More Time.mp3
+01_CDR_2000/Britney Spears - Oops!... I Did It Again.mp3
+01_CDR_2000/Bruno Mars - Treasure (Cosmic Dawn Remix).mp3
+01_CDR_2000/Capital Cities - Safe and Sound.mp3
+01_CDR_2000/Chris Brown - With You.mp3
+01_CDR_2000/Coldplay - A Sky Full of Stars.mp3
+01_CDR_2000/Coldplay - Hymn for the Weekend.mp3
+01_CDR_2000/DNCE - Cake By The Ocean.mp3
+01_CDR_2000/Elle King - Ex's & Oh's.mp3
+01_CDR_2000/ElyOtto - SugarCrash!.mp3
+01_CDR_2000/Eminem - Mockingbird.mp3
+01_CDR_2000/Eminem - The Real Slim Shady.mp3
+01_CDR_2000/Eminem - without me.mp3
+01_CDR_2000/Evanescence - All That I'm Living For (Acoustic).mp3
+01_CDR_2000/Evanescence - Bring Me to Life (Acoustic).mp3
+01_CDR_2000/Evanescence - Call Me When You're Sober (Acoustic).mp3
+01_CDR_2000/Flo Rida - Good Feeling.mp3
+01_CDR_2000/GAYLE - abcdefu.mp3
+01_CDR_2000/Glass Animals - Heat Waves.mp3
+01_CDR_2000/Gorillaz - 19-2000.mp3
+01_CDR_2000/Gorillaz - clint eastwood.mp3
+01_CDR_2000/Gotye feat. Kimbra - Somebody That I Used to Know.mp3
+01_CDR_2000/Green Day - Boulevard of Broken Dreams.mp3
+01_CDR_2000/Harry Styles - As It Was.mp3
+01_CDR_2000/Harry Styles - Watermelon Sugar.mp3
+01_CDR_2000/Hoobastank - The Reason.mp3
+01_CDR_2000/Imagine Dragons - Warriors.mp3
+01_CDR_2000/JAY-Z feat. Alicia Keys - Empire State of Mind.mp3
+01_CDR_2000/Jack Black - Peaches.mp3
+01_CDR_2000/Jack Stauber - Buttercup.mp3
+01_CDR_2000/JoJo - Too Little Too Late.mp3
+01_CDR_2000/Justin Bieber - Sorry.mp3
+01_CDR_2000/Justin Bieber feat. Nicki Minaj - Beauty and a Beat.mp3
+01_CDR_2000/Justin Timberlake - My Love.mp3
+01_CDR_2000/Katy Perry feat. Juicy J - Dark Horse.mp3
+01_CDR_2000/Lady Gaga - Poker Face (Remix).mp3
+01_CDR_2000/Lady Gaga - Poker Face.mp3
+01_CDR_2000/Lil Nas X - MONTERO (Call Me By Your Name).mp3
+01_CDR_2000/Lil Nas X - Panini.mp3
+01_CDR_2000/Lil Nas X - Rodeo (ft. Nas).mp3
+01_CDR_2000/Lil Nas X feat. Billy Ray Cyrus - Old Town Road.mp3
+01_CDR_2000/Linkin Park & Jay-Z - Numb Encore (Remix).mp3
+01_CDR_2000/Linkin Park - Crawling.mp3
+01_CDR_2000/Linkin Park - Faint.mp3
+01_CDR_2000/Linkin Park - Given Up.mp3
+01_CDR_2000/Linkin Park - Lost.mp3
+01_CDR_2000/Linkin Park - Lying From You.mp3
+01_CDR_2000/Linkin Park - One Step Closer.mp3
+01_CDR_2000/Linkin Park - Papercut.mp3
+01_CDR_2000/Linkin Park - Points of Authority.mp3
+01_CDR_2000/Linkin Park - Somewhere I Belong.mp3
+01_CDR_2000/Linkin Park - The Emptiness Machine.mp3
+01_CDR_2000/Linkin Park - What I've Done.mp3
+01_CDR_2000/Linkin Park - With You.mp3
+01_CDR_2000/Lucky Luke - Cooler Than Me.mp3
+01_CDR_2000/Lukas Graham - 7 Years.mp3
+01_CDR_2000/Maroon 5 - Sugar.mp3
+01_CDR_2000/Maroon 5 feat. Christina Aguilera - Moves Like Jagger.mp3
+01_CDR_2000/Nathan Evans - Wellerman.mp3
+01_CDR_2000/Ne-Yo - So Sick.mp3
+01_CDR_2000/Nelly feat. Kelly Rowland - Dilemma.mp3
+01_CDR_2000/Nickelback - How You Remind Me.mp3
+01_CDR_2000/Oliver Tree - Life Goes On.mp3
+01_CDR_2000/One Direction - One Way or Another.mp3
+01_CDR_2000/OneRepublic - I Ain't Worried.mp3
+01_CDR_2000/Paramore - Brick by Boring Brick.mp3
+01_CDR_2000/Paramore - Careful.mp3
+01_CDR_2000/Paramore - Ignorance.mp3
+01_CDR_2000/Paramore - Playing God.mp3
+01_CDR_2000/Post Malone & Swae Lee - Sunflower.mp3
+01_CDR_2000/Post Malone - Circles.mp3
+01_CDR_2000/Rag'n'Bone Man - Human.mp3
+01_CDR_2000/Rihanna feat. David Guetta - Right Now.mp3
+01_CDR_2000/Sean Kingston & Justin Bieber - Eenie Meenie.mp3
+01_CDR_2000/Sia - Elastic Heart.mp3
+01_CDR_2000/Steve Lacy - Dark Red.mp3
+01_CDR_2000/Taio Cruz - Dynamite.mp3
+01_CDR_2000/The Black Eyed Peas - Boom Boom Pow.mp3
+01_CDR_2000/The Black Eyed Peas - Imma Be.mp3
+01_CDR_2000/The Black Eyed Peas - Meet Me Halfway.mp3
+01_CDR_2000/The Black Eyed Peas - Rock That Body.mp3
+01_CDR_2000/The Kid LAROI & Justin Bieber - STAY.mp3
+01_CDR_2000/The Kid LAROI - Love Again.mp3
+01_CDR_2000/The Kid LAROI - THOUSAND MILES.mp3
+01_CDR_2000/The Neighbourhood - Sweater Weather.mp3
+01_CDR_2000/The Wanted - All Time Low.mp3
+01_CDR_2000/The Wanted - Chasing The Sun.mp3
+01_CDR_2000/The Weeknd - Blinding Lights.mp3
+01_CDR_2000/The Weeknd - Can't Feel My Face.mp3
+01_CDR_2000/The Weeknd, JENNIE & Lily-Rose Depp - One of the Girls.mp3
+01_CDR_2000/Tim McMorris - A Beautiful Life.mp3
+01_CDR_2000/Tim McMorris - On Top Of The World.mp3
+01_CDR_2000/Twenty One Pilots - Heathens.mp3
+01_CDR_2000/Twenty One Pilots - Stressed Out.mp3
+01_CDR_2000/blackbear - do re mi.mp3
+01_CDR_2000/blackbear - hot girl bummer.mp3
+01_CDR_2000/will.i.am - Scream & Shout (ft. Britney Spears).mp3
+01_CDR_2000/will.i.am feat. Justin Bieber - #thatPOWER.mp3
+01_CDR_2000/vinhetas/dirigindo_gps_surtado.mp3
+01_CDR_2000/vinhetas/dirigindo_plantao_videoclipe.mp3
+01_CDR_2000/vinhetas/geral_chamada_criador_cdr2000.mp3
+01_CDR_2000/vinhetas/geral_lan_house_corujao.mp3
+01_CDR_2000/vinhetas/geral_pendrive_do_primo.mp3
+01_CDR_2000/vinhetas/geral_toque_polifonico.mp3
+01_CDR_2000/vinhetas/manha_cafe_sem_acucar.mp3
+02_Rewind_80_90/ABBA - Honey, Honey.mp3
+02_Rewind_80_90/AC-DC - Highway to Hell.mp3
+02_Rewind_80_90/Abba - dancing queen.mp3
+02_Rewind_80_90/Air supply - all out of love.mp3
+02_Rewind_80_90/Alice in chains - check my brain.mp3
+02_Rewind_80_90/Alice in chains - man in the box.mp3
+02_Rewind_80_90/Alice in chains - nutshell.mp3
+02_Rewind_80_90/Alphaville - Big In Japan.mp3
+02_Rewind_80_90/Alphaville - Forever Young.mp3
+02_Rewind_80_90/Berlin - Take My Breath Away.mp3
+02_Rewind_80_90/Bill Medley & Jennifer Warnes - (I've Had) The Time of My Life.mp3
+02_Rewind_80_90/Black Sabbath - Iron Man.mp3
+02_Rewind_80_90/Black Sabbath - Paranoid.mp3
+02_Rewind_80_90/Blondie - call me.mp3
+02_Rewind_80_90/Bob Marley & The Wailers - Africa Unite.mp3
+02_Rewind_80_90/Bob Marley & The Wailers - Exodus.mp3
+02_Rewind_80_90/Bob Marley & The Wailers - Is This Love.mp3
+02_Rewind_80_90/Bob Marley & The Wailers - Jamming.mp3
+02_Rewind_80_90/Bob Marley & The Wailers - One Love (People Get Ready).mp3
+02_Rewind_80_90/Bon Jovi - You Give Love A Bad Name.mp3
+02_Rewind_80_90/Bonnie Tyler - Holding Out for a Hero.mp3
+02_Rewind_80_90/Bronski Beat - Smalltown Boy.mp3
+02_Rewind_80_90/Bryan Adams - Summer Of 69.mp3
+02_Rewind_80_90/Cyndi Lauper - All Through the Night.mp3
+02_Rewind_80_90/Cyndi Lauper - Time After Time.mp3
+02_Rewind_80_90/Deep Purple - Smoke On The Water.mp3
+02_Rewind_80_90/Depeche Mode - Enjoy the Silence.mp3
+02_Rewind_80_90/Depeche Mode - Just Can't Get Enough.mp3
+02_Rewind_80_90/Dire Straits - So Far Away.mp3
+02_Rewind_80_90/Foo Fighters - Everlong.mp3
+02_Rewind_80_90/Guns N' Roses - Don't Cry.mp3
+02_Rewind_80_90/Guns N' Roses - November Rain.mp3
+02_Rewind_80_90/Guns N' Roses - Patience.mp3
+02_Rewind_80_90/Guns N' Roses - Since I Don't Have You.mp3
+02_Rewind_80_90/Guns N' Roses - Welcome To The Jungle.mp3
+02_Rewind_80_90/Guns N' Roses - You Could Be Mine.mp3
+02_Rewind_80_90/Helloween - future world.mp3
+02_Rewind_80_90/Hot chocolate - you sexy thing.mp3
+02_Rewind_80_90/Huey Lewis & The News - The Power Of Love.mp3
+02_Rewind_80_90/Irene Cara - Flashdance... What a Feeling.mp3
+02_Rewind_80_90/Kenny Loggins - Footloose.mp3
+02_Rewind_80_90/Kim Carnes - Bette Davis Eyes.mp3
+02_Rewind_80_90/Laura Branigan - Gloria.mp3
+02_Rewind_80_90/Laura Branigan - Self Control.mp3
+02_Rewind_80_90/Limahl - Never Ending Story.mp3
+02_Rewind_80_90/Los Del Rio - Macarena.mp3
+02_Rewind_80_90/Madonna - Like A Prayer.mp3
+02_Rewind_80_90/Madonna - Material Girl.mp3
+02_Rewind_80_90/Michael Jackson - Black or White.mp3
+02_Rewind_80_90/Michael Jackson - Don't Stop 'Til You Get Enough.mp3
+02_Rewind_80_90/Michael Jackson feat. Melodio Brando - Flower in a Hurricane (GTA 6).mp3
+02_Rewind_80_90/Michael Sembello - Maniac.mp3
+02_Rewind_80_90/Michael jackson - smooth criminal.mp3
+02_Rewind_80_90/Modern Talking - Cheri Cheri Lady.mp3
+02_Rewind_80_90/New Order - Blue Monday.mp3
+02_Rewind_80_90/Nirvana - Smells Like Teen Spirit.mp3
+02_Rewind_80_90/Paul Young - Every Time You Go Away.mp3
+02_Rewind_80_90/Pet Shop Boys - West End Girls.mp3
+02_Rewind_80_90/Phil Collins - Another Day in Paradise.mp3
+02_Rewind_80_90/Phil Collins - In The Air Tonight.mp3
+02_Rewind_80_90/Pink Floyd - another brick in the wall.mp3
+02_Rewind_80_90/Prince - Purple Rain.mp3
+02_Rewind_80_90/Ray Parker Jr. - Ghostbusters.mp3
+02_Rewind_80_90/Ray charles - hit the road jack.mp3
+02_Rewind_80_90/Sandra - Everlasting Love.mp3
+02_Rewind_80_90/Scorpions - holiday.mp3
+02_Rewind_80_90/Simple Minds - Don't You (Forget About Me).mp3
+02_Rewind_80_90/Soft Cell - Tainted Love.mp3
+02_Rewind_80_90/Spandau Ballet - True.mp3
+02_Rewind_80_90/Tears For Fears - Head Over Heels.mp3
+02_Rewind_80_90/The Contours - Do You Love Me.mp3
+02_Rewind_80_90/The Cure - Boys Don't Cry.mp3
+02_Rewind_80_90/The Cure - Just Like Heaven.mp3
+02_Rewind_80_90/The Jackson 5 - I'll Be There.mp3
+02_Rewind_80_90/Toto - Hold The Line.mp3
+02_Rewind_80_90/U2 - With Or Without You.mp3
+02_Rewind_80_90/hits/Bon Jovi - Livin' On A Prayer.mp3
+02_Rewind_80_90/hits/Bonnie Tyler - Total Eclipse of the Heart.mp3
+02_Rewind_80_90/hits/Cyndi Lauper - Girls Just Want to Have Fun.mp3
+02_Rewind_80_90/hits/Eurythmics - Sweet Dreams (Are Made Of This).mp3
+02_Rewind_80_90/hits/George Michael - Careless Whisper.mp3
+02_Rewind_80_90/hits/Guns N' Roses - Sweet Child O' Mine.mp3
+02_Rewind_80_90/hits/Journey - Don't Stop Believin'.mp3
+02_Rewind_80_90/hits/Kate Bush - Running Up That Hill.mp3
+02_Rewind_80_90/hits/Kenny Loggins - Danger Zone.mp3
+02_Rewind_80_90/hits/Michael Jackson - Beat It.mp3
+02_Rewind_80_90/hits/Michael Jackson - Billie Jean.mp3
+02_Rewind_80_90/hits/Michael Jackson - Thriller.mp3
+02_Rewind_80_90/hits/Queen & David Bowie - Under Pressure.mp3
+02_Rewind_80_90/hits/Survivor - Eye Of The Tiger.mp3
+02_Rewind_80_90/hits/Tears For Fears - Everybody Wants To Rule The World.mp3
+02_Rewind_80_90/hits/The Police - Every Breath You Take.mp3
+02_Rewind_80_90/hits/Toto - Africa.mp3
+02_Rewind_80_90/hits/Van Halen - Jump.mp3
+02_Rewind_80_90/hits/Whitney Houston - I Wanna Dance With Somebody.mp3
+02_Rewind_80_90/hits/a-ha - Take On Me.mp3
+02_Rewind_80_90/vinhetas/geral_fita_enrolada_bic.mp3
+02_Rewind_80_90/vinhetas/geral_fliperama_sem_ficha.mp3
+02_Rewind_80_90/vinhetas/geral_internet_discada_56k.mp3
+02_Rewind_80_90/vinhetas/geral_locutor_chato_k7.mp3
+02_Rewind_80_90/vinhetas/geral_mullet_no_espelho.mp3
+02_Rewind_80_90/vinhetas/geral_zapping_maluco.mp3
+02_Rewind_80_90/vinhetas/noite_locadora_multa.mp3
+03_SubZero_140/Ace Hood - Bugatti (Diamond Pistols Remix).mp3
+03_SubZero_140/Adventure Club feat. The Kite String Tangle - Wonder (Pegboard Nerds Remix).mp3
+03_SubZero_140/Aero Chord - Ctrl Alt Destruction.mp3
+03_SubZero_140/Arion - Pokémon (Dubstep Remix).mp3
+03_SubZero_140/Asking Alexandria - A Prophecy (GoldElectro Remix).mp3
+03_SubZero_140/BAR9 & PhaseOne - Why They Need Us.mp3
+03_SubZero_140/BAR9 - What You Gonna Do.mp3
+03_SubZero_140/Black Tiger Sex Machine & Kai Wachi - Tribal Gangs.mp3
+03_SubZero_140/Caspa feat. Diane Charlemagne - Reach for the Sky (The Others Remix).mp3
+03_SubZero_140/Creaky Jackals feat. Eekoz - Ethereal.mp3
+03_SubZero_140/Current Value - Loner.mp3
+03_SubZero_140/DEAF KEV - Invincible.mp3
+03_SubZero_140/DNNYD feat. DyCy - Don't Hold Me Back (Henriique.G Remix).mp3
+03_SubZero_140/Dada Life - Fight Club Is Closed (Henriique.G Remix).mp3
+03_SubZero_140/Dirtyphonics feat. Modestep - Los Angeles (Protohype Remix).mp3
+03_SubZero_140/F.O.O.L - Invaders.mp3
+03_SubZero_140/Feed Me - One Click Headshot.mp3
+03_SubZero_140/Geotheory - Aristocrat.mp3
+03_SubZero_140/Knife Party - Fire Hive (Krewella Remix).mp3
+03_SubZero_140/Liquid Stranger - Justice.mp3
+03_SubZero_140/Pegboard Nerds - Disconnected.mp3
+03_SubZero_140/Sage the Gemini - Gas Pedal (Diamond Pistols Remix).mp3
+03_SubZero_140/Skrillex - First of the Year (Equinox Demo).mp3
+03_SubZero_140/Skrux & Venemy - Eternity.mp3
+03_SubZero_140/Stabby - Cubic.mp3
+03_SubZero_140/The Chainsmokers - Don't Let Me Down (Zomboy Remix).mp3
+03_SubZero_140/The Glitch Mob - Skullclub (Emalkay Remix).mp3
+03_SubZero_140/Trinergy & Nitro Fun - Keygen.mp3
+03_SubZero_140/Virtual Riot - Different World.mp3
+03_SubZero_140/hits/Avicii - Levels (Skrillex Remix).mp3
+03_SubZero_140/hits/DJ Fresh - Louder (Doctor P & Flux Pavilion Remix).mp3
+03_SubZero_140/hits/Damian Marley & Skrillex - Make It Bun Dem.mp3
+03_SubZero_140/hits/David Guetta feat. Sia - Titanium (Eos Dubstep Remix).mp3
+03_SubZero_140/hits/Eiffel 65 - Blue (Obsidia Dubstep Remix).mp3
+03_SubZero_140/hits/Knife Party - Power Glove.mp3
+03_SubZero_140/hits/Skrillex feat. Ellie Goulding - Summit.mp3
+03_SubZero_140/vinhetas/geral_amortecedor_chorando.mp3
+03_SubZero_140/vinhetas/geral_aviso_de_parachoque.mp3
+03_SubZero_140/vinhetas/geral_comercial_tiao_turbo.mp3
+03_SubZero_140/vinhetas/geral_tremor_na_janela.mp3
+03_SubZero_140/vinhetas/geral_vizinho_chamou_nasa.mp3
+03_SubZero_140/vinhetas/velocidade_teleporte_turbo.mp3
+04_Afterhours/Adele - Hello (Marshmello Remix).mp3
+04_Afterhours/Alok & Bhaskar - FUEGO.mp3
+04_Afterhours/Alok & Bruno Martini - Hear Me Now (ft. Zeeba).mp3
+04_Afterhours/Alok & Bruno Martini - Never Let Me Go (ft. Zeeba).mp3
+04_Afterhours/Alok & Ilkay Sencan - Don't Say Goodbye (ft. Tove Lo).mp3
+04_Afterhours/Alok & Liu - All I Want (ft. Stonefox).mp3
+04_Afterhours/Alok & Sevenn - BYOB.mp3
+04_Afterhours/Alok & Sevenn - Symphonia.mp3
+04_Afterhours/Alpha Code - Vision.mp3
+04_Afterhours/American Authors - Best Day of My Life (Gazzo Radio Edit).mp3
+04_Afterhours/Arash feat. Sean Paul - She Makes Me Go (Electro House Remix).mp3
+04_Afterhours/AronChupa & Little Sis Nora - I'm an Albatraoz.mp3
+04_Afterhours/Audien feat. Lady Antebellum - Something Better (Vanze Remix).mp3
+04_Afterhours/Avicii & Daft Punk - Dear Boy (Dave Edwards Remix).mp3
+04_Afterhours/Avicii - Fade Into Darkness (Vocal Radio Edit).mp3
+04_Afterhours/Avicii - Hey Brother (Davis Redfield Remix).mp3
+04_Afterhours/Avicii - Street Dancer.mp3
+04_Afterhours/Avicii - Wake Me Up.mp3
+04_Afterhours/Borgeous - This Could Be Love (Ryos Remix).mp3
+04_Afterhours/BounceMakers - Raptor.mp3
+04_Afterhours/Bruno Martini - Living On The Outside.mp3
+04_Afterhours/Calvin Harris - Summer (R3hab & Ummet Ozcan Remix).mp3
+04_Afterhours/Calvin Harris feat. Ellie Goulding - I Need Your Love (Extended Mix).mp3
+04_Afterhours/Calvin Harris feat. Ellie Goulding - Outside (Dash Berlin Rework).mp3
+04_Afterhours/Calvin Harris feat. Example - We'll Be Coming Back.mp3
+04_Afterhours/Capital Cities - Safe and Sound (Cash Cash Remix).mp3
+04_Afterhours/Capital Cities - Safe and Sound (Party Ghost Remix).mp3
+04_Afterhours/Chapeleiro & Samantha Machado - Portal do Universo.mp3
+04_Afterhours/DJ Ross - Emotion (Phonomatika Radio Edit).mp3
+04_Afterhours/DJ Sammy - Look for Love.mp3
+04_Afterhours/Dancecom Project - All Around the World.mp3
+04_Afterhours/Dirty Sound System - Wake Me Up.mp3
+04_Afterhours/Edi Rock - That's My Way (Alok Remix, ft. Seu Jorge).mp3
+04_Afterhours/Eiffel 65 & David Guetta - Blue (Club Remix).mp3
+04_Afterhours/Eric Chase - A Night Like This.mp3
+04_Afterhours/GOTHBOY - Without a Face.mp3
+04_Afterhours/Geo Da Silva & Jack Mazzoni - Booma Yee.mp3
+04_Afterhours/Groove Delight & Samantha Machado - Peter Pan.mp3
+04_Afterhours/House Republic - Nuggetz.mp3
+04_Afterhours/Jack Holiday & Mike Candys - Children 2012.mp3
+04_Afterhours/Jack Ü feat. Justin Bieber - Where Are Ü Now (Marshmello Remix).mp3
+04_Afterhours/Jean-Roch - Can You Feel It.mp3
+04_Afterhours/KEAN DYSSO - Give It to Me (Techno Extended Remix).mp3
+04_Afterhours/Klaas feat. Carlprit - Do What You Do.mp3
+04_Afterhours/Kungs vs Cookin' On 3 Burners - This Girl.mp3
+04_Afterhours/Lana Del Rey - Summertime Sadness (Club Remix).mp3
+04_Afterhours/Liu & Samantha Machado - Nave Espacial.mp3
+04_Afterhours/Marshmello & Anne-Marie - FRIENDS.mp3
+04_Afterhours/Marshmello - Find Me.mp3
+04_Afterhours/Marshmello - Keep it Mello (ft. Omar LinX).mp3
+04_Afterhours/Marshmello - Stars.mp3
+04_Afterhours/Marshmello - Summer.mp3
+04_Afterhours/Marshmello, YUNGBLUD & blackbear - Tongue Tied.mp3
+04_Afterhours/Martin Garrix & Bebe Rexha - In the Name of Love.mp3
+04_Afterhours/Meduza, Alok & Goodboys - Piece of Your Heart (Alok Remix).mp3
+04_Afterhours/Navjaxx - Cyberdream.mp3
+04_Afterhours/ONEIL, KANVISE & ERCODES - Outside.mp3
+04_Afterhours/Oliver Tree & Robin Schulz - Miss You.mp3
+04_Afterhours/Prezioso & Marvin - The Riddle.mp3
+04_Afterhours/Robin Schulz feat. Francesco Yates - Sugar.mp3
+04_Afterhours/Royal Gigolos - California Dreamin'.mp3
+04_Afterhours/Sigala - Sweet Lovin'.mp3
+04_Afterhours/Skrillex & Diplo feat. AlunaGeorge - To Ü.mp3
+04_Afterhours/Temper City - Self Aware.mp3
+04_Afterhours/ZHU - Working For It.mp3
+04_Afterhours/Zedd - I Want You To Know (ft. Selena Gomez).mp3
+04_Afterhours/hits/Alan Walker - Alone.mp3
+04_Afterhours/hits/Avicii - The Nights.mp3
+04_Afterhours/hits/Avicii - Waiting For Love.mp3
+04_Afterhours/hits/Calvin Harris & Disciples - How Deep Is Your Love.mp3
+04_Afterhours/hits/DJ Snake feat. Justin Bieber - Let Me Love You.mp3
+04_Afterhours/hits/David Guetta & Bebe Rexha - I'm Good (Blue).mp3
+04_Afterhours/hits/Dynoro & Gigi D'Agostino - In My Mind.mp3
+04_Afterhours/hits/Marshmello & Bastille - Happier.mp3
+04_Afterhours/hits/Mike Posner - I Took A Pill In Ibiza (Seeb Remix).mp3
+04_Afterhours/hits/O-Zone - Dragostea Din Tei.mp3
+04_Afterhours/hits/Pitbull feat. Ne-Yo, Afrojack & Nayer - Give Me Everything.mp3
+04_Afterhours/hits/The Weeknd feat. Daft Punk - Starboy.mp3
+04_Afterhours/vinhetas/geral_after_na_padaria.mp3
+04_Afterhours/vinhetas/geral_cade_o_drop.mp3
+04_Afterhours/vinhetas/geral_cafe_com_energetico.mp3
+04_Afterhours/vinhetas/geral_uber_cinco_estrelas.mp3
+04_Afterhours/vinhetas/noite_horoscopo_sincerao.mp3
+04_Afterhours/vinhetas/noite_oculos_no_escuro.mp3
+04_Afterhours/vinhetas/noite_receba__Starboy.mp3
+05_Brasilidades_FM/A Cera - O Surto.mp3
+05_Brasilidades_FM/A mais pedida (feat. Érika Martins) - Raimundos, Érika Martins.mp3
+05_Brasilidades_FM/Alagados - Os Paralamas Do Sucesso.mp3
+05_Brasilidades_FM/Além do Horizonte - Jota Quest.mp3
+05_Brasilidades_FM/Até Quando Esperar - Plebe Rude.mp3
+05_Brasilidades_FM/Barão Vermelho - Bete Balanço.mp3
+05_Brasilidades_FM/Bla, Bla, Bla...Eu Te Amo - Lobão.mp3
+05_Brasilidades_FM/CPM 22 - dias atrás.mp3
+05_Brasilidades_FM/Cabrobro - Tianastacia.mp3
+05_Brasilidades_FM/Camila, Camila - Nenhum De Nós.mp3
+05_Brasilidades_FM/Capital Inicial - Natasha (Ao Vivo).mp3
+05_Brasilidades_FM/Carry On - ANGRA.mp3
+05_Brasilidades_FM/Charlie Brown Jr. - Senhor do Tempo (Ao Vivo).mp3
+05_Brasilidades_FM/Display - Um Dia Pra Sonhar.mp3
+05_Brasilidades_FM/Ela Roubou Meu Caminhão - Matanza.mp3
+05_Brasilidades_FM/Exagerado - Cazuza.mp3
+05_Brasilidades_FM/Free World - Mundo Livre SA.mp3
+05_Brasilidades_FM/Garota de Berlim - Supla.mp3
+05_Brasilidades_FM/Homem primata - Titãs.mp3
+05_Brasilidades_FM/Infinita Highway - Engenheiros Do Hawaii.mp3
+05_Brasilidades_FM/Inútil - Ao vivo - Ultraje a Rigor.mp3
+05_Brasilidades_FM/Legião Urbana - Ainda É Cedo.mp3
+05_Brasilidades_FM/Levo Comigo - Restart.mp3
+05_Brasilidades_FM/Lágrimas e chuva - Kid Abelha.mp3
+05_Brasilidades_FM/Mamonas assassinas - robocop gay.mp3
+05_Brasilidades_FM/Manguetown - Chico Science, Nação Zumbi.mp3
+05_Brasilidades_FM/Mantenha o Respeito - Planet Hemp.mp3
+05_Brasilidades_FM/Me Adora - Pitty.mp3
+05_Brasilidades_FM/Melissa - Bidê ou Balde.mp3
+05_Brasilidades_FM/Meu Amigo Pedro - Raul Seixas.mp3
+05_Brasilidades_FM/Meu Erro - Os Paralamas Do Sucesso.mp3
+05_Brasilidades_FM/NX Zero - Nessa Cidade.mp3
+05_Brasilidades_FM/O Coro Vai Comê - Charlie Brown Jr.mp3
+05_Brasilidades_FM/O Dotadão Deve Morrer (Cascavelletes) - Ratos De Porão.mp3
+05_Brasilidades_FM/O Rappa - Mar de Gente.mp3
+05_Brasilidades_FM/O Segundo Sol - Cássia Eller.mp3
+05_Brasilidades_FM/O Tempo - Móveis Coloniais de Acaju.mp3
+05_Brasilidades_FM/O dia que não terminou - Detonautas.mp3
+05_Brasilidades_FM/Papai Noel, Velho Batuta - Garotos Podres.mp3
+05_Brasilidades_FM/Perdendo Dentes - Pato Fu.mp3
+05_Brasilidades_FM/Piloto Automático - Supercombo.mp3
+05_Brasilidades_FM/Pula - Tihuana.mp3
+05_Brasilidades_FM/Pânico em SP - Inocentes.mp3
+05_Brasilidades_FM/Queda Livre - Dead Fish.mp3
+05_Brasilidades_FM/Quem Sabe - Los Hermanos.mp3
+05_Brasilidades_FM/Ratamahatta - Sepultura.mp3
+05_Brasilidades_FM/Raul seixas - tente outra vez.mp3
+05_Brasilidades_FM/Repente Envenenado - Sheik Tosado.mp3
+05_Brasilidades_FM/Roupa Nova - Whisky a Go-Go.mp3
+05_Brasilidades_FM/Rpm - Alvorada voraz.mp3
+05_Brasilidades_FM/Sinceramente - Cachorro Grande.mp3
+05_Brasilidades_FM/Sobre o Tempo - Pato Fu.mp3
+05_Brasilidades_FM/Supercombo - Amianto (Acústica).mp3
+05_Brasilidades_FM/Supercombo - Monstros.mp3
+05_Brasilidades_FM/Supercombo - Sol da Manhã.mp3
+05_Brasilidades_FM/Tarde Livre - Selvagens à Procura de Lei.mp3
+05_Brasilidades_FM/Tempo Perdido - Legião Urbana.mp3
+05_Brasilidades_FM/Toda Forma de Amor - Lulu Santos.mp3
+05_Brasilidades_FM/Tão Seu - Skank, Michael Fossenkemper.mp3
+05_Brasilidades_FM/Um Minuto Para O Fim Do Mundo - CPM 22.mp3
+05_Brasilidades_FM/Você Sabe - Autoramas.mp3
+05_Brasilidades_FM/Zé Ninguém - Biquini Cavadão.mp3
+05_Brasilidades_FM/Zé Ramalho - Metamorfose Ambulante.mp3
+05_Brasilidades_FM/deixe-se acreditar - Mombojó.mp3
+05_Brasilidades_FM/vinhetas/geral_audio_da_vo.mp3
+05_Brasilidades_FM/vinhetas/geral_chinelo_voando.mp3
+05_Brasilidades_FM/vinhetas/geral_churrasco_de_domingo.mp3
+05_Brasilidades_FM/vinhetas/geral_feira_do_pastel.mp3
+05_Brasilidades_FM/vinhetas/geral_tio_do_pave.mp3
+05_Brasilidades_FM/vinhetas/tarde_agua_de_coco.mp3
+06_Baile_da_Rua/21 Savage feat. J. Cole - a lot.mp3
+06_Baile_da_Rua/50 Cent - In Da Club (San Holo Remix).mp3
+06_Baile_da_Rua/A Liga & Shark - Tá OK x Play Hard x Os Mlk É Liso (Remix).mp3
+06_Baile_da_Rua/Ari - A Droga do Amor.mp3
+06_Baile_da_Rua/Bailo Beatz - Clappers.mp3
+06_Baile_da_Rua/Childish Gambino - This Is America.mp3
+06_Baile_da_Rua/Ciso feat. Tory Lanez - On My Way.mp3
+06_Baile_da_Rua/Classics of MPB - Shake It Bololô.mp3
+06_Baile_da_Rua/Claudinho & Buchecha - Fico Assim Sem Você.mp3
+06_Baile_da_Rua/Claudinho & Buchecha - Quero Te Encontrar.mp3
+06_Baile_da_Rua/Claudinho & buchecha - xereta.mp3
+06_Baile_da_Rua/Claudinho e buchecha - conquista.mp3
+06_Baile_da_Rua/ConeCrew Diretoria - 15 Segundos.mp3
+06_Baile_da_Rua/ConeCrew Diretoria - Calma na Alma.mp3
+06_Baile_da_Rua/ConeCrew Diretoria - Escravizado.mp3
+06_Baile_da_Rua/ConeCrew Diretoria - EuVoluindo.mp3
+06_Baile_da_Rua/ConeCrew Diretoria - Me Sinto Bem.mp3
+06_Baile_da_Rua/ConeCrew Diretoria - Ninguém Paga Minhas Contas.mp3
+06_Baile_da_Rua/ConeCrew Diretoria - O Mundo Dá Voltas.mp3
+06_Baile_da_Rua/ConeCrew Diretoria - Rainha da Pista.mp3
+06_Baile_da_Rua/ConeCrew Diretoria feat. Marcelo D2 - Falo Nada.mp3
+06_Baile_da_Rua/ConeCrew Diretoria feat. Shaw - Homenagem à Liberdade.mp3
+06_Baile_da_Rua/DJ Topo & MC Livinho - MTG Na Imaginação.mp3
+06_Baile_da_Rua/Dadá Boladão & Tati Zaqui feat. OIK - Surtada (Remix BregaFunk).mp3
+06_Baile_da_Rua/Dennis DJ - Agora é Tudo Meu.mp3
+06_Baile_da_Rua/Denzel Curry - Walkin.mp3
+06_Baile_da_Rua/Drake - Hotline Bling (Benji Reyes Remix).mp3
+06_Baile_da_Rua/Drake feat. 21 Savage - Jimmy Cooks.mp3
+06_Baile_da_Rua/Drake feat. J. Cole - First Person Shooter.mp3
+06_Baile_da_Rua/Funk do Mortal Kombat.mp3
+06_Baile_da_Rua/Furacão 2000 - Lindmix.mp3
+06_Baile_da_Rua/Future feat. Drake & Tems - WAIT FOR U.mp3
+06_Baile_da_Rua/Future, Metro Boomin, Travis Scott & Playboi Carti - Type Shit.mp3
+06_Baile_da_Rua/GP da ZL & NICK - Perigosamente.mp3
+06_Baile_da_Rua/GP da ZL & Yuri Redicopa - Melodia Visionária.mp3
+06_Baile_da_Rua/Gabriel o Pensador - 2345meia78.mp3
+06_Baile_da_Rua/Haikaiss feat. Jonas Bento - Rap Lord.mp3
+06_Baile_da_Rua/J.I.D feat. 21 Savage & Baby Tate - Surround Sound.mp3
+06_Baile_da_Rua/Jay-Z & Kanye West - Niggas In Paris (Onderkoffer Remix).mp3
+06_Baile_da_Rua/Jhef - Vida Mítica.mp3
+06_Baile_da_Rua/Jhow MC, GP da ZL & MC Makauli - Violino Subverso.mp3
+06_Baile_da_Rua/Kawe & Lele JP - MDS.mp3
+06_Baile_da_Rua/Kendrick Lamar - N95.mp3
+06_Baile_da_Rua/Kendrick Lamar - tv off.mp3
+06_Baile_da_Rua/Lil Nas X & Katy Perry - Industry Baby vs E.T. (Mashup).mp3
+06_Baile_da_Rua/Lil Peep & XXXTENTACION - Falling Down.mp3
+06_Baile_da_Rua/Lil Uzi Doguinha - XO Tour Aqui Na Bas3 (OMULU Mashup).mp3
+06_Baile_da_Rua/Lil Uzi Vert - XO Tour Llif3.mp3
+06_Baile_da_Rua/Lil Wayne & Ty Dolla $ign feat. XXXTENTACION - Scared of the Dark.mp3
+06_Baile_da_Rua/Lou Garcia & DJ Luan Gomes - MTG Não Fosse Tão Tarde.mp3
+06_Baile_da_Rua/MC Brinquedo - Roça Roça 2 (Over Jack Remix).mp3
+06_Baile_da_Rua/MC Delano - Devagarinho (Trap Funk Remix).mp3
+06_Baile_da_Rua/MC Don Juan - Amar, Amei.mp3
+06_Baile_da_Rua/MC Don Juan - Vou Botar (DJ Lucke Remix).mp3
+06_Baile_da_Rua/MC Du Black - Gaiola é o Troco.mp3
+06_Baile_da_Rua/MC Jottapê & MC M10 feat. DJ RD - Sentou e Gostou.mp3
+06_Baile_da_Rua/MC Kevin e MC Davi - Pra Inveja é Tchau.mp3
+06_Baile_da_Rua/MC L Da Vinte e MC Gury - Parado No Bailão.mp3
+06_Baile_da_Rua/MC Livinho & MC Pedrinho - Se Prepara 2 (Perera DJ).mp3
+06_Baile_da_Rua/MC Livinho - Fazer Falta.mp3
+06_Baile_da_Rua/MC Livinho - Hoje Eu Vou Parar na Gaiola (ft. Rennan da Penha).mp3
+06_Baile_da_Rua/MC Maneirinho - Chefe É Chefe Né Pai (Dj Juliassis Remix).mp3
+06_Baile_da_Rua/MC Menor da VG - Só Para as Meninas (Maffalda Remix).mp3
+06_Baile_da_Rua/MC Pedrinho - Seu Hobby.mp3
+06_Baile_da_Rua/MC Tekinho SP - Lá no Camarote (Pesadão Remix).mp3
+06_Baile_da_Rua/Matuê - Kenny G.mp3
+06_Baile_da_Rua/Mc Laranjinha, MC HK DA 7 & PrivbyG - One Piece.mp3
+06_Baile_da_Rua/Mike WiLL Made-It feat. Miley Cyrus & Wiz Khalifa - 23 (Max Methods Remix).mp3
+06_Baile_da_Rua/Montagem - Montagem Xonada.mp3
+06_Baile_da_Rua/Montagem - No Batidão.mp3
+06_Baile_da_Rua/Niack - Oh Juliana.mp3
+06_Baile_da_Rua/Noah Cyrus feat. XXXTENTACION - Again.mp3
+06_Baile_da_Rua/Pacificadores - Eu Queria Mudar (feat. Misael).mp3
+06_Baile_da_Rua/Pasha - TieDye.mp3
+06_Baile_da_Rua/Pedro Sampaio - Sentadão.mp3
+06_Baile_da_Rua/Pollo & MC Pedrinho - Fim de Semana Na Quebrada.mp3
+06_Baile_da_Rua/Post Malone feat. 21 Savage - rockstar.mp3
+06_Baile_da_Rua/Projota - Muleque De Vila (Ao Vivo).mp3
+06_Baile_da_Rua/Racionais MCs - Vida Loka Parte 2.mp3
+06_Baile_da_Rua/Rappin' Hood - Zé Brasileiro.mp3
+06_Baile_da_Rua/Rennan da Penha & MC 2jhow - Talarica.mp3
+06_Baile_da_Rua/Rincon Sapiência - Ponta de Lança.mp3
+06_Baile_da_Rua/Shevchenko e Elloco - Dally.mp3
+06_Baile_da_Rua/Sikdope - Black Magic (Unicorn Trap VIP).mp3
+06_Baile_da_Rua/The Weeknd & Anitta - São Paulo.mp3
+06_Baile_da_Rua/Travis Scott feat. Drake - SICKO MODE.mp3
+06_Baile_da_Rua/Travis Scott feat. Playboi Carti - FE!N.mp3
+06_Baile_da_Rua/Troyse - Body Count.mp3
+06_Baile_da_Rua/Wiz Khalifa - We Dem Boyz (Giovanny Trap Remix).mp3
+06_Baile_da_Rua/XXXTENTACION - F_ck Love (ft. Trippie Redd).mp3
+06_Baile_da_Rua/XXXTENTACION - Hope.mp3
+06_Baile_da_Rua/XXXTENTACION - Jocelyn Flores.mp3
+06_Baile_da_Rua/XXXTENTACION - Look At Me!.mp3
+06_Baile_da_Rua/XXXTENTACION - Moonlight.mp3
+06_Baile_da_Rua/XXXTENTACION - Revenge.mp3
+06_Baile_da_Rua/XXXTENTACION - SAD!.mp3
+06_Baile_da_Rua/conecrew diretoria - até o final.mp3
+06_Baile_da_Rua/¥$, Ye & Ty Dolla $ign feat. Playboi Carti & Rich The Kid - CARNIVAL.mp3
+06_Baile_da_Rua/hits/A$AP Rocky feat. Skepta - Praise The Lord (Da Shine).mp3
+06_Baile_da_Rua/hits/Baby Keem & Kendrick Lamar - family ties.mp3
+06_Baile_da_Rua/hits/Dr. Dre feat. Snoop Dogg - Still D.R.E..mp3
+06_Baile_da_Rua/hits/Drake & 21 Savage - Rich Flex.mp3
+06_Baile_da_Rua/hits/Eminem - Houdini.mp3
+06_Baile_da_Rua/hits/Eminem - Lose Yourself.mp3
+06_Baile_da_Rua/hits/Future - Mask Off.mp3
+06_Baile_da_Rua/hits/Future, Metro Boomin & Kendrick Lamar - Like That.mp3
+06_Baile_da_Rua/hits/Kendrick Lamar & SZA - luther.mp3
+06_Baile_da_Rua/hits/Lil Nas X feat. Jack Harlow - Industry Baby.mp3
+06_Baile_da_Rua/hits/Metro Boomin & Future - Superhero (Heroes & Villains).mp3
+06_Baile_da_Rua/hits/Oreozin feat. Orochi & Oruam - Gabriela.mp3
+06_Baile_da_Rua/hits/The Weeknd & Playboi Carti - Timeless.mp3
+06_Baile_da_Rua/vinhetas/geral_grave_que_abre_portao.mp3
+06_Baile_da_Rua/vinhetas/geral_interrupcao_classica.mp3
+06_Baile_da_Rua/vinhetas/geral_marmita_tremendo.mp3
+06_Baile_da_Rua/vinhetas/geral_paredao_do_sindico.mp3
+06_Baile_da_Rua/vinhetas/pedrada_do_criador__Pra_Inveja_e_Tchau.mp3
+06_Baile_da_Rua/vinhetas/policia_fuga_de_chinelo.mp3
+06_Baile_da_Rua/vinhetas/policia_helicoptero_aovivo.mp3
+07_Modo_Foco/Afrojack - Crash The Party.mp3
+07_Modo_Foco/Afrojack - Rock The House.mp3
+07_Modo_Foco/Against The Current - Legends Never Die.mp3
+07_Modo_Foco/Agata Kulik - Umiera Świat (Novik Remix).mp3
+07_Modo_Foco/Alesso & Dirty South - City of Dreams (Jakob Liedholm Edit).mp3
+07_Modo_Foco/Asking Alexandria - A Prophecy (Victorprod Remix).mp3
+07_Modo_Foco/Asking Alexandria - Poison.mp3
+07_Modo_Foco/Asking Alexandria - The Final Episode.mp3
+07_Modo_Foco/Avenged Sevenfold - Afterlife.mp3
+07_Modo_Foco/Avenged Sevenfold - Almost Easy.mp3
+07_Modo_Foco/Avenged Sevenfold - Beast and the Harlot.mp3
+07_Modo_Foco/Avenged Sevenfold - Chapter Four.mp3
+07_Modo_Foco/Avenged Sevenfold - Dancing Dead.mp3
+07_Modo_Foco/Bryce feat. J-Malik - Body Rock.mp3
+07_Modo_Foco/Bsannt - Beat Killer.mp3
+07_Modo_Foco/Bsannt - Resident Evil 3 Nemesis (Hard Electro Mix).mp3
+07_Modo_Foco/Bsannt - Vengeance.mp3
+07_Modo_Foco/CS Project feat. R.K.D Project - Angry Birds Theme.mp3
+07_Modo_Foco/DragonForce - Through the Fire and Flames.mp3
+07_Modo_Foco/Dropkick Murphys - I'm Shipping Up To Boston.mp3
+07_Modo_Foco/Eminem feat. Juice WRLD - Godzilla.mp3
+07_Modo_Foco/Eminem feat. Nate Dogg - 'Till I Collapse.mp3
+07_Modo_Foco/Escape the Fate - This War Is Ours.mp3
+07_Modo_Foco/Faarmer - Harlem Shake.mp3
+07_Modo_Foco/Falling In Reverse feat. Corey Taylor & Serj Tankian - Joseph.mp3
+07_Modo_Foco/Felguk & Skrillex - Unleash the Scary Side (Mashup).mp3
+07_Modo_Foco/Hanumankind & Kalmi - Big Dawgs.mp3
+07_Modo_Foco/Hippie Sabotage - Devil Eyes.mp3
+07_Modo_Foco/Imagine Dragons & J.I.D - Enemy.mp3
+07_Modo_Foco/Imagine Dragons - Bones.mp3
+07_Modo_Foco/JAAYB - Bass to the Sound.mp3
+07_Modo_Foco/JAAYB feat. RafaelRodrigoFS - Pikachu V3.mp3
+07_Modo_Foco/Kanye West - Power.mp3
+07_Modo_Foco/Kanye West - Stronger.mp3
+07_Modo_Foco/Karetus & Sue Cho - Dance No More.mp3
+07_Modo_Foco/Korn - Blind.mp3
+07_Modo_Foco/Korn - Chi.mp3
+07_Modo_Foco/Korn - Helmet in the Bush.mp3
+07_Modo_Foco/Korn - Hollow Life.mp3
+07_Modo_Foco/Korn feat. Amy Lee - Freak on a Leash.mp3
+07_Modo_Foco/Niels van gogh - jump.mp3
+07_Modo_Foco/Oscar Santos - Megalovania.mp3
+07_Modo_Foco/Papa Roach - Last Resort.mp3
+07_Modo_Foco/Sander Van doorn - Joyenergizer.mp3
+07_Modo_Foco/Skillet - Monster.mp3
+07_Modo_Foco/System Of A Down - Toxicity.mp3
+07_Modo_Foco/System of a Down - B.Y.O.B.mp3
+07_Modo_Foco/System of a Down - Bubbles.mp3
+07_Modo_Foco/System of a Down - Chic 'n' Stu.mp3
+07_Modo_Foco/System of a Down - Innervision.mp3
+07_Modo_Foco/System of a Down - Know.mp3
+07_Modo_Foco/System of a Down - Sugar.mp3
+07_Modo_Foco/System of a Down - Suite-Pee.mp3
+07_Modo_Foco/Thousand Foot Krutch - Courtesy Call.mp3
+07_Modo_Foco/Three Days Grace - Animal I Have Become.mp3
+07_Modo_Foco/Tove Lo - Habits (Stay High) (Hippie Sabotage Remix).mp3
+07_Modo_Foco/Yuki Hayashi - You Say Run.mp3
+07_Modo_Foco/vinhetas/geral_frango_de_academia.mp3
+07_Modo_Foco/vinhetas/geral_personal_surtado.mp3
+07_Modo_Foco/vinhetas/geral_projeto_verao_atrasado.mp3
+07_Modo_Foco/vinhetas/geral_whey_de_feijao.mp3
+07_Modo_Foco/vinhetas/velocidade_esteira_turbinada.mp3
+07_Modo_Foco/vinhetas/velocidade_radar_foto.mp3
+08_Estudio_Talk/Cérebro Jovem e Álcool_ A Incrível Jornada da Recuperação.mp3
+08_Estudio_Talk/Horóscopo, Testes Online_ Por Que Acreditamos em Descrições Genéricas_ (O Efeito Forer Explicado).mp3
+08_Estudio_Talk/Pílula ou Conexão Humana_ Desvendando os Caminhos da Saúde Mental.mp3
+08_Estudio_Talk/QI em Queda Livre_ O Efeito Flynn Revertido e o Alerta para o Brasil na Era Digital.mp3
+08_Estudio_Talk/Seu Cérebro em 47 Segundos_ Desvendando os Segredos da Nossa Atenção Digital.mp3
+08_Estudio_Talk/TDAH_ Motor de Ferrari com Freios de Bicicleta na Lente da Neurociência e da Sociedade.mp3
+08_Estudio_Talk/vinhetas/abertura_estagiario_sem_pauta.mp3
+08_Estudio_Talk/vinhetas/abertura_grupo_da_familia.mp3
+08_Estudio_Talk/vinhetas/encerramento_microfone_ligado.mp3
+08_Estudio_Talk/vinhetas/geral_teoria_da_pizzaria.mp3
+09_Balada_VIP/Aaron Smith feat. Luvli - Dancin (Krono Remix).mp3
+09_Balada_VIP/Aksioma Project - Love Confession (Radio Edit).mp3
+09_Balada_VIP/Bodybangers feat. Carlprit & Linda Teodosiu - One More Time.mp3
+09_Balada_VIP/Boyzinho e Léo Santana - Trip do Boyzinho.mp3
+09_Balada_VIP/Chromeo - Fancy Footwork.mp3
+09_Balada_VIP/DJ Antoine - In My Dreams (Paul Walker Mix).mp3
+09_Balada_VIP/DJ Antoine vs. Mad Mark - Out of the Dark (Club Mix).mp3
+09_Balada_VIP/DJ Fon - Night City (X-Killer Remix).mp3
+09_Balada_VIP/DJ Janps - JENOFILE.mp3
+09_Balada_VIP/DJ Joe K feat. Jerique - I Want You Back.mp3
+09_Balada_VIP/DJ Power - Passion (DJ Fromstone Remix).mp3
+09_Balada_VIP/DJ Topo - Rave Dua Lipa (Don't Start Now).mp3
+09_Balada_VIP/DR MØB - Light It Up Funk.mp3
+09_Balada_VIP/Dillon Francis & DJ Snake - Get Low.mp3
+09_Balada_VIP/Dj Janps - Arabia.mp3
+09_Balada_VIP/Get Cool - Shawty Got Moves.mp3
+09_Balada_VIP/Get Cool feat. Petey Pablo - Let Me C It.mp3
+09_Balada_VIP/Ian Asher & Olly Alexander - Desire.mp3
+09_Balada_VIP/Ian Asher - Way Too Self Aware.mp3
+09_Balada_VIP/Infernal - Alone Together (DJ's From Mars Remix).mp3
+09_Balada_VIP/LUM!X - Self Aware (MNFZTO Remix).mp3
+09_Balada_VIP/Maxximal - Super Bitch 2.0.mp3
+09_Balada_VIP/R.I.O. - Like I Love You (Jay Amato Mix).mp3
+09_Balada_VIP/Stefy - Tu (Remix 2005).mp3
+09_Balada_VIP/The Weeknd & Ember Island - Can't Feel My Face (Steve Void Remix).mp3
+09_Balada_VIP/The Weeknd - The Hills (RL Grime Remix).mp3
+09_Balada_VIP/Tiko's Groove feat. Gosha - I Can't Get Nothing.mp3
+09_Balada_VIP/Timati feat. La La Land - Not All About the Money (PH Electro Edit).mp3
+09_Balada_VIP/Y2K & bbno$ - Lalala.mp3
+09_Balada_VIP/hits/Crazy Frog - Axel F.mp3
+09_Balada_VIP/hits/DJ Antoine vs. Timati - Welcome to St. Tropez.mp3
+09_Balada_VIP/hits/DJ Holanda, Detagaz & MC Guh SR - Vibe Sensacional.mp3
+09_Balada_VIP/hits/David Guetta feat. Flo Rida & Nicki Minaj - Where Them Girls At.mp3
+09_Balada_VIP/hits/David Guetta feat. Kid Cudi - Memories.mp3
+09_Balada_VIP/hits/David Guetta feat. Nicki Minaj & Afrojack - Hey Mama (DISTO Remix).mp3
+09_Balada_VIP/hits/David Guetta feat. Usher - Without You.mp3
+09_Balada_VIP/hits/Duck Sauce - Barbra Streisand.mp3
+09_Balada_VIP/hits/Flo Rida - Whistle.mp3
+09_Balada_VIP/hits/Flo Rida feat. David Guetta - Club Can't Handle Me.mp3
+09_Balada_VIP/hits/Flo Rida feat. T-Pain - Low.mp3
+09_Balada_VIP/hits/GP da ZL, Lee Jack, Jhow & DJ Alexia - 2027.mp3
+09_Balada_VIP/hits/Ida Corr vs. Fedde Le Grand - Let Me Think About It.mp3
+09_Balada_VIP/hits/LMFAO - Sexy and I Know It.mp3
+09_Balada_VIP/hits/MC Jhey, DJ Clei & DJ LL - Submundo Bailão.mp3
+09_Balada_VIP/hits/Major Lazer & DJ Snake - Lean On.mp3
+09_Balada_VIP/hits/Marshmello - Alone.mp3
+09_Balada_VIP/hits/Martin Solveig & Dragonette - Hello.mp3
+09_Balada_VIP/hits/PSY - Gangnam Style.mp3
+09_Balada_VIP/hits/Snoop Dogg - Sweat (David Guetta Remix).mp3
+09_Balada_VIP/hits/Swedish House Mafia - Greyhound.mp3
+09_Balada_VIP/vinhetas/geral_garrafa_com_pisca.mp3
+09_Balada_VIP/vinhetas/geral_nome_na_lista.mp3
+09_Balada_VIP/vinhetas/geral_pix_do_camarote.mp3
+09_Balada_VIP/vinhetas/geral_seguranca_do_chinelo.mp3
+09_Balada_VIP/vinhetas/noite_ultimo_copo_mentira.mp3
+10_Forro_e_Sertanejo/Bruno & Marrone - Amor Não Vai Faltar.mp3
+10_Forro_e_Sertanejo/Bruno & Marrone - Eu Não Vou Aceitar.mp3
+10_Forro_e_Sertanejo/Chitãozinho & Xororó feat. Zé Ramalho - Sinônimos.mp3
+10_Forro_e_Sertanejo/César Menotti & Fabiano - Ciumenta.mp3
+10_Forro_e_Sertanejo/Eduardo Costa - Amor de Violeiro.mp3
+10_Forro_e_Sertanejo/Eduardo Costa - Eu Sou Desejo, Você É Paixão.mp3
+10_Forro_e_Sertanejo/Eduardo Costa - Me Apaixonei.mp3
+10_Forro_e_Sertanejo/Eduardo Costa - Não Acredito.mp3
+10_Forro_e_Sertanejo/Eduardo Costa - Tatuagem.mp3
+10_Forro_e_Sertanejo/Fernando & Sorocaba - Apelou.mp3
+10_Forro_e_Sertanejo/Fernando & Sorocaba - Noite Enluarada.mp3
+10_Forro_e_Sertanejo/Gabriel Gava - Vai Bonitinha.mp3
+10_Forro_e_Sertanejo/Guilherme & Santiago - Tô Solteiro Tô Feliz.mp3
+10_Forro_e_Sertanejo/Gusttavo Lima - Balada (Tchê Tcherere Tchê Tchê).mp3
+10_Forro_e_Sertanejo/Gusttavo Lima - Gatinha Assanhada.mp3
+10_Forro_e_Sertanejo/Hugo Pena & Gabriel - Fora do Eixo.mp3
+10_Forro_e_Sertanejo/Jorge & Mateus - A Gente Nem Ficou.mp3
+10_Forro_e_Sertanejo/Jorge & Mateus - De Tanto Te Querer.mp3
+10_Forro_e_Sertanejo/Jorge & Mateus - Flor.mp3
+10_Forro_e_Sertanejo/Jorge & Mateus - Pergunta Boba.mp3
+10_Forro_e_Sertanejo/Jorge & Mateus - Querendo Te Amar.mp3
+10_Forro_e_Sertanejo/Jorge & Mateus feat. Victor & Leo - Amor de Faculdade.mp3
+10_Forro_e_Sertanejo/João Bosco & Vinícius - Chora Peito Chora.mp3
+10_Forro_e_Sertanejo/João Bosco & Vinícius - Falando Sério.mp3
+10_Forro_e_Sertanejo/João Bosco & Vinícius - Magia e Mistério (Caso Sério).mp3
+10_Forro_e_Sertanejo/João Bosco & Vinícius - Magia.mp3
+10_Forro_e_Sertanejo/João Bosco & Vinícius - Vem Me Amar.mp3
+10_Forro_e_Sertanejo/João Lucas & Marcelo feat. MC K9 - Louca Louquinha.mp3
+10_Forro_e_Sertanejo/João Pedro & Felipe feat. Cristiano Araújo - Arrocha com Tequila.mp3
+10_Forro_e_Sertanejo/Maria Cecília & Rodolfo - 1 Passo.mp3
+10_Forro_e_Sertanejo/Maria Cecília & Rodolfo - Você Não Merece.mp3
+10_Forro_e_Sertanejo/vinhetas/geral_bluetooth_traira.mp3
+10_Forro_e_Sertanejo/vinhetas/geral_botina_no_asfalto.mp3
+10_Forro_e_Sertanejo/vinhetas/geral_chapeu_no_arcondicionado.mp3
+10_Forro_e_Sertanejo/vinhetas/geral_ex_bloqueada_sqn.mp3
+10_Forro_e_Sertanejo/vinhetas/geral_sofrencia_190.mp3
+10_Forro_e_Sertanejo/vinhetas/geral_terapia_do_casal.mp3
+11_Chuva_e_Madrugada/AK - Lovestory.mp3
+11_Chuva_e_Madrugada/AK - Snowflakes (ft. Anuka & Lox Chatterbox).mp3
+11_Chuva_e_Madrugada/AURORA - Half The World Away.mp3
+11_Chuva_e_Madrugada/AURORA - Runaway.mp3
+11_Chuva_e_Madrugada/Adele - Hello.mp3
+11_Chuva_e_Madrugada/Alina Baraz & Galimatias - Can I (Ekali Remix).mp3
+11_Chuva_e_Madrugada/Alina Baraz & Galimatias - Maybe (Stwo Remix).mp3
+11_Chuva_e_Madrugada/Aphex Twin - QKThr.mp3
+11_Chuva_e_Madrugada/Arctic Monkeys - I Wanna Be Yours.mp3
+11_Chuva_e_Madrugada/Ark Patrol - Let Go (feat. Veronika Redd).mp3
+11_Chuva_e_Madrugada/Beach Bunny - Prom Queen.mp3
+11_Chuva_e_Madrugada/Beach House - Space Song.mp3
+11_Chuva_e_Madrugada/Billie Eilish & Khalid - lovely.mp3
+11_Chuva_e_Madrugada/Billie Eilish - when the party's over.mp3
+11_Chuva_e_Madrugada/BoyWithUke - Falling for You.mp3
+11_Chuva_e_Madrugada/Boyce Avenue feat. Jennel Garcia - Demons (Acoustic Cover).mp3
+11_Chuva_e_Madrugada/Chance Peña - In My Room.mp3
+11_Chuva_e_Madrugada/Cheriimoya feat. Sierra Kidd - Living Life, In The Night (Zusebi Remix).mp3
+11_Chuva_e_Madrugada/Chris Andrian Yang - Stay With Me (Miki Matsubara cover).mp3
+11_Chuva_e_Madrugada/Dabin feat. Daniela Andrade - Touch.mp3
+11_Chuva_e_Madrugada/Dybbukk & Sabrina Gomes - It's Not So Bad.mp3
+11_Chuva_e_Madrugada/Evanescence - My Immortal (Acoustic Version).mp3
+11_Chuva_e_Madrugada/FKJ - Ylang Ylang.mp3
+11_Chuva_e_Madrugada/GenriX & Shiloh Dynasty - novocaine.mp3
+11_Chuva_e_Madrugada/GenriX - so low (Slowed).mp3
+11_Chuva_e_Madrugada/Goomp - September (Instrumental).mp3
+11_Chuva_e_Madrugada/Halsey - Without Me.mp3
+11_Chuva_e_Madrugada/IAMNOBODI - Found You.mp3
+11_Chuva_e_Madrugada/Instupendo - Comfort Chain.mp3
+11_Chuva_e_Madrugada/Jack Johnson - Better Together.mp3
+11_Chuva_e_Madrugada/James Clarke - Relaxed Scene.mp3
+11_Chuva_e_Madrugada/Jeremy Zucker - comethru.mp3
+11_Chuva_e_Madrugada/Johnny Cash - Hurt.mp3
+11_Chuva_e_Madrugada/José González - Against the Dying of the Light.mp3
+11_Chuva_e_Madrugada/José González - Stay Alive.mp3
+11_Chuva_e_Madrugada/José González - Step Out.mp3
+11_Chuva_e_Madrugada/June Marieezy - Fly (FKJ Remix).mp3
+11_Chuva_e_Madrugada/Killmonday Games - Black Tears.mp3
+11_Chuva_e_Madrugada/Killmonday Games - Duality.mp3
+11_Chuva_e_Madrugada/Killmonday Games - Mr. Midnight.mp3
+11_Chuva_e_Madrugada/Killmonday Games - The White Rabbit Question.mp3
+11_Chuva_e_Madrugada/Killmonday Games - When Things Are Said.mp3
+11_Chuva_e_Madrugada/Labrinth - Still Don't Know My Name.mp3
+11_Chuva_e_Madrugada/Lana Del Rey - Summertime Sadness.mp3
+11_Chuva_e_Madrugada/Lord Huron - The Night We Met.mp3
+11_Chuva_e_Madrugada/Low Roar - Give Up.mp3
+11_Chuva_e_Madrugada/Mac DeMarco - Heart To Heart.mp3
+11_Chuva_e_Madrugada/Manila Killa - All That's Left (ft. Joni Fatora).mp3
+11_Chuva_e_Madrugada/Mitski - My Love Mine All Mine.mp3
+11_Chuva_e_Madrugada/Mr. Kitty & The Neighbourhood - After Dark x Sweater Weather.mp3
+11_Chuva_e_Madrugada/Mree - Lift Me Up (Sensi Sye Remix).mp3
+11_Chuva_e_Madrugada/Oshi - Oceans.mp3
+11_Chuva_e_Madrugada/Paramore - When It Rains.mp3
+11_Chuva_e_Madrugada/Patrick Watson - Je te laisserai des mots.mp3
+11_Chuva_e_Madrugada/Peachy! - Falling For U.mp3
+11_Chuva_e_Madrugada/Real Slow - 1990.mp3
+11_Chuva_e_Madrugada/Stephen Sanchez - Until I Found You.mp3
+11_Chuva_e_Madrugada/Steven Universe - Love Like You (feat. Rebecca Sugar).mp3
+11_Chuva_e_Madrugada/Sub Urban - Cradles.mp3
+11_Chuva_e_Madrugada/TWO LANES - Silence.mp3
+11_Chuva_e_Madrugada/The Rare Occasions - Notion.mp3
+11_Chuva_e_Madrugada/The Walters - I Love You So (Acoustic).mp3
+11_Chuva_e_Madrugada/Toshifumi Hinata - Reflections.mp3
+11_Chuva_e_Madrugada/Trevor Daniel - Falling.mp3
+11_Chuva_e_Madrugada/VØJ & Narvent - Memory Reboot.mp3
+11_Chuva_e_Madrugada/Wabie - Hey Lover!.mp3
+11_Chuva_e_Madrugada/Whispa - Hamārā.mp3
+11_Chuva_e_Madrugada/beabadoobee - Coffee.mp3
+11_Chuva_e_Madrugada/d4vd - Romantic Homicide.mp3
+11_Chuva_e_Madrugada/girl in red - i wanna be your girlfriend.mp3
+11_Chuva_e_Madrugada/girl in red - we fell in love in october.mp3
+11_Chuva_e_Madrugada/hisohkah & WMD - School Rooftop.mp3
+11_Chuva_e_Madrugada/itssvd - Losing Interest.mp3
+11_Chuva_e_Madrugada/liana flores - rises the moon.mp3
+11_Chuva_e_Madrugada/timmies & nineteen95 - ugly.mp3
+11_Chuva_e_Madrugada/timmies - again (ft. shiloh).mp3
+11_Chuva_e_Madrugada/timmies - tell me why i'm waiting (ft. shiloh).mp3
+11_Chuva_e_Madrugada/vinhetas/chuva_criador_lofi.mp3
+11_Chuva_e_Madrugada/vinhetas/chuva_parabrisa_dramatico.mp3
+11_Chuva_e_Madrugada/vinhetas/geral_cobertor_de_orelha.mp3
+11_Chuva_e_Madrugada/vinhetas/geral_filosofia_xtudo.mp3
+11_Chuva_e_Madrugada/vinhetas/geral_gato_julgando.mp3
+11_Chuva_e_Madrugada/vinhetas/noite_geladeira_vazia.mp3
+12_MPBrazil/11. Sangue latino.mp3
+12_MPBrazil/13. O Mundo É Um Moinho.mp3
+12_MPBrazil/14. Diz Que Fui por Aí.mp3
+12_MPBrazil/16. Andança.mp3
+12_MPBrazil/17. Coisas Do Mundo, Minha Nêga.mp3
+12_MPBrazil/18. Apesar De Você.mp3
+12_MPBrazil/18. Água de Beber.mp3
+12_MPBrazil/19. Balada Do Louco.mp3
+12_MPBrazil/2. Construção.mp3
+12_MPBrazil/22. Roda-Viva.mp3
+12_MPBrazil/23. Disparada.mp3
+12_MPBrazil/23. Maria Maria.mp3
+12_MPBrazil/24. Ando Meio Desligado.mp3
+12_MPBrazil/24. Sá Marina.mp3
+12_MPBrazil/25. Noite Dos Mascarados.mp3
+12_MPBrazil/26. Cotidiano.mp3
+12_MPBrazil/28. Como Nossos Pais.mp3
+12_MPBrazil/31. Apenas Um Rapaz Latino Americano.mp3
+12_MPBrazil/32. Paisagem Da Janela.mp3
+12_MPBrazil/35. Lua De São Jorge.mp3
+12_MPBrazil/36. Samba De Orly.mp3
+12_MPBrazil/42. Frevo Mulher.mp3
+12_MPBrazil/45. O Que Será (A Flor Da Terra).mp3
+12_MPBrazil/47. O Bêbado e a Equilibrista.mp3
+12_MPBrazil/48. Odara - Nova Mixagem.mp3
+12_MPBrazil/53. Alegria, Alegria.mp3
+12_MPBrazil/54. Preciso Me Encontrar.mp3
+12_MPBrazil/55. Eu Quero É Botar Meu Bloco Na Rua.mp3
+12_MPBrazil/56. Pra Não Dizer Que Não Falei das Flores.mp3
+12_MPBrazil/57. A Palo Seco.mp3
+12_MPBrazil/58. Águas De Março.mp3
+12_MPBrazil/60. Madalena.mp3
+12_MPBrazil/66. Canto de Ossanha.mp3
+12_MPBrazil/67. Qualquer Coisa.mp3
+12_MPBrazil/67. Sujeito De Sorte.mp3
+12_MPBrazil/68. Avôhai.mp3
+12_MPBrazil/71. Força Estranha.mp3
+12_MPBrazil/75. A Mulher do Fim do Mundo.mp3
+12_MPBrazil/76. Pérola Negra.mp3
+12_MPBrazil/77. Meu Caro Amigo.mp3
+12_MPBrazil/78. Sina.mp3
+12_MPBrazil/8. Kilario.mp3
+12_MPBrazil/8. Mas, Que Nada!.mp3
+12_MPBrazil/80. Palco.mp3
+12_MPBrazil/81. Não Deixe O Samba Morrer.mp3
+12_MPBrazil/82. Azul.mp3
+12_MPBrazil/89. De Volta Pro Aconchego.mp3
+12_MPBrazil/90. Gostoso Demais.mp3
+12_MPBrazil/91. Andar com fé.mp3
+12_MPBrazil/94. Drão.mp3
+12_MPBrazil/99. Tiro Ao Álvaro.mp3
+12_MPBrazil/A Maçã - Raul Seixas.mp3
+12_MPBrazil/Bandolins.mp3
+12_MPBrazil/Barbatuques - Baianá.mp3
+12_MPBrazil/Bem Que Se Quis - Ao Vivo - Marisa Monte.mp3
+12_MPBrazil/Cidade Negra - Onde Você Mora.mp3
+12_MPBrazil/Dia Branco.mp3
+12_MPBrazil/Divino Maravilhoso.mp3
+12_MPBrazil/Felicidade - Seu Jorge.mp3
+12_MPBrazil/Fera Ferida.mp3
+12_MPBrazil/Maneva - Pisando Descalço.mp3
+12_MPBrazil/Natiruts - Sorri, Sou Rei (Acústico).mp3
+12_MPBrazil/O Telefone Tocou Novamente.mp3
+12_MPBrazil/Ovelha Negra - Rita Lee.mp3
+12_MPBrazil/Plinio PB - Atlântida.mp3
+12_MPBrazil/Poema - Ney Matogrosso.mp3
+12_MPBrazil/Pollo - Vagalumes (part. Ivo Mozart).mp3
+12_MPBrazil/Revelação - Fagner.mp3
+12_MPBrazil/Rubel - Quando Bate Aquela Saudade.mp3
+12_MPBrazil/Réu Confesso - Tim Maia.mp3
+12_MPBrazil/Sandy & Junior - Dig-Dig-Joy.mp3
+12_MPBrazil/Tudo Vai Dar Certo - Natiruts, Amani Kush.mp3
+12_MPBrazil/Vinicius de Moraes & Toquinho - Onde Anda Você.mp3
+12_MPBrazil/É Preciso Dar Um Jeito, Meu Amigo.mp3
+12_MPBrazil/vinhetas/01-abertura-final.mp3
+12_MPBrazil/vinhetas/02-transito-final.mp3
+12_MPBrazil/vinhetas/03-memoria-final.mp3
+12_MPBrazil/vinhetas/04-bom-dia-final.mp3
+12_MPBrazil/vinhetas/05-rush-final.mp3
+12_MPBrazil/vinhetas/06-classicos-final.mp3
+12_MPBrazil/vinhetas/07-pela-cidade-final.mp3
+12_MPBrazil/vinhetas/08-gps-final.mp3
+12_MPBrazil/vinhetas/09-vizinho-final.mp3
+12_MPBrazil/vinhetas/10-fuga-final.mp3
+13_Anime/Aisagasu Eye Shadow - ex;curse velvet.mp3
+13_Anime/Ayumi Miyazaki - Brave Heart (Digimon).mp3
+13_Anime/Brian the Sun - Heroes (My Hero Academia).mp3
+13_Anime/Bruno Sutter - Ultimate Battle (Dragon Ball Super).mp3
+13_Anime/Corte Dimensional.mp3
+13_Anime/Creepy Nuts - Otonoke.mp3
+13_Anime/Curtain Call.mp3
+13_Anime/Devil May Cry 5 - Devil Trigger.mp3
+13_Anime/Dia Delícia - Nakama.mp3
+13_Anime/Digimon (feat. Tussle+).mp3
+13_Anime/Digimon 02 - Target (Versão BR).mp3
+13_Anime/Digimon Tamers - Lendário Sonhador (Versão BR).mp3
+13_Anime/Donkey Kong Country - Aquatic Ambience.mp3
+13_Anime/Dragon Ball GT - Sorriso Resplandecente (Versão BR).mp3
+13_Anime/Dragon Ball Rap.mp3
+13_Anime/Dragon Ball Super - Chou Super Dragon Soul.mp3
+13_Anime/Dragon Ball Super - Limit Break x Survivor.mp3
+13_Anime/Dragon Ball Super - Royal Blue 2.mp3
+13_Anime/Dragon Ball Super - Ultra Instinct (Epic Version).mp3
+13_Anime/Dragon Ball Z Budokai 3 - Ore Wa Tokoton Tomaranai.mp3
+13_Anime/Dragon Ball Z Budokai Tenkaichi 3 - Super Survivor.mp3
+13_Anime/Enygma - Rei dos Piratas (Luffy).mp3
+13_Anime/Evanescence - Afterlife (Devil May Cry).mp3
+13_Anime/Eve - Bokurano.mp3
+13_Anime/Giorgio Vanni - My Hero Academia (Abertura Italiana).mp3
+13_Anime/JAM Project - THE HERO!! (One Punch Man).mp3
+13_Anime/Kenshi Yonezu - IRIS OUT.mp3
+13_Anime/Kishida Kyoudan & The Akeboshi Rockets - Entertainment Punks.mp3
+13_Anime/Kouji Wada - Butter-Fly 2015 (Digimon Adventure).mp3
+13_Anime/Kouji Wada - The Biggest Dreamer (Digimon Tamers).mp3
+13_Anime/Kyary Pamyu Pamyu - PONPONPON.mp3
+13_Anime/M4rkim - Herói do Escudo (Naofumi).mp3
+13_Anime/MHRAP & Vários - Akatsuki Gang (Naruto).mp3
+13_Anime/Miki Matsubara - Stay With Me (Club Mix).mp3
+13_Anime/My Hero Academia - Bakugo vs All For One.mp3
+13_Anime/My Hero Academia - Great Hero.mp3
+13_Anime/My Hero Academia - HERO A.mp3
+13_Anime/My Hero Academia - Successor.mp3
+13_Anime/My Hero Academia - Tema Principal.mp3
+13_Anime/My Hero Academia - You Can Become A Hero.mp3
+13_Anime/My Hero Academia - You Say Run.mp3
+13_Anime/Naruto - Akatsuki.mp3
+13_Anime/Naruto - Fourth Hokage.mp3
+13_Anime/Nerd Hits - Rap do Asta (Black Clover).mp3
+13_Anime/O Conflito.mp3
+13_Anime/Official HIGE DANdism - Mixed Nuts (Spy x Family).mp3
+13_Anime/One Piece - DREAMIN' ON.mp3
+13_Anime/One Piece - Kaze wo Sagashite (Abertura 12).mp3
+13_Anime/One Piece - Overtaken (Drums of Liberation).mp3
+13_Anime/One Piece - Overtaken (Trap Remix).mp3
+13_Anime/One Piece - Tema de Wano.mp3
+13_Anime/One Piece - We Are! (Epic Version).mp3
+13_Anime/One Punch Man - Tema Principal.mp3
+13_Anime/Park Jaeyone - Rap dos 9 Titãs Primordiais (Attack on Titan).mp3
+13_Anime/RADWIMPS - Nandemonaiya (Your Name).mp3
+13_Anime/RADWIMPS - Sparkle.mp3
+13_Anime/RESONANCE.mp3
+13_Anime/Ricardo Silva - Sake de Binks (One Piece).mp3
+13_Anime/Stereopony - Hitohira no Hanabira.mp3
+13_Anime/The Living Tombstone - My Ordinary Life.mp3
+13_Anime/The ROOTLESS - One Day (One Piece).mp3
+13_Anime/Yorushika - Abuku.mp3
+13_Anime/hits/Ai Higuchi - Akuma no Ko (Attack on Titan).mp3
+13_Anime/hits/Aina The End - On The Way (Dandadan).mp3
+13_Anime/hits/BUMP OF CHICKEN - I (My Hero Academia Final Season).mp3
+13_Anime/hits/Creepy Nuts - Bling-Bang-Bang-Born.mp3
+13_Anime/hits/Digimon Adventure - Butter-Fly (Versão BR).mp3
+13_Anime/hits/Dragon Ball Z - Cha-La Head-Cha-La (Versão BR).mp3
+13_Anime/hits/Edu Falaschi - Pegasus Fantasy (Cavaleiros do Zodíaco).mp3
+13_Anime/hits/Field of View - Dan Dan Kokoro Hikareteku (Dragon Ball GT).mp3
+13_Anime/hits/Go Shiina & Nami Nakagawa - Kamado Tanjirou no Uta (Demon Slayer).mp3
+13_Anime/hits/Hatsune Miku - Ievan Polkka.mp3
+13_Anime/hits/Hiroshi Kitadani - Aaaassu! (One Piece Egghead).mp3
+13_Anime/hits/Ikimonogakari - Blue Bird (Naruto Shippuden).mp3
+13_Anime/hits/Initial D - Over the Top (Versão BR).mp3
+13_Anime/hits/KANA-BOON - Silhouette.mp3
+13_Anime/hits/Kana Hanazawa - Renai Circulation (Bakemonogatari).mp3
+13_Anime/hits/Kenshi Yonezu - Peace Sign.mp3
+13_Anime/hits/LiSA - Crossing Field (Sword Art Online).mp3
+13_Anime/hits/My Hero Academia - Hero too (Classe 1-A).mp3
+13_Anime/hits/Nerd Hits - Rap do Goku (Deus Super Saiyajin).mp3
+13_Anime/hits/One Piece - We Are! (Abertura 1).mp3
+13_Anime/hits/Shinsei Kamattechan - Boku no Sensou (Attack on Titan).mp3
+13_Anime/hits/THE ORAL CIGARETTES - Kyouran Hey Kids!! (Noragami).mp3
+13_Anime/hits/UVERworld - Touch off (The Promised Neverland).mp3
+13_Anime/hits/Vicke Blanka - Black Catcher (Black Clover).mp3
+13_Anime/hits/Yoko Takahashi - Zankoku na Tenshi no Te-ze.mp3
+13_Anime/vinhetas/geral_abertura_pulada.mp3
+13_Anime/vinhetas/geral_episodio_filler.mp3
+13_Anime/vinhetas/geral_legenda_ou_dublado.mp3
+13_Anime/vinhetas/geral_poder_da_amizade.mp3
+13_Anime/vinhetas/geral_protagonista_de_cabelo.mp3
+13_Anime/vinhetas/velocidade_modo_turbo_isekai.mp3
+15_Forro/Chicabana - As Mina Curte e Bebe.mp3
+15_Forro/Chicabana - Camaro Amarelo.mp3
+15_Forro/Chicabana - Ex My Love.mp3
+15_Forro/DUPÊ - Te Amo, Te Odeio (Eu Sinto o Shadow).mp3
+15_Forro/Dorgival Dantas - Tarde Demais.mp3
+15_Forro/Falamansa - Xote dos Milagres.mp3
+15_Forro/Gabriel Diniz - Jenifer.mp3
+15_Forro/Magníficos - Chamego ou Xaveco.mp3
+15_Forro/Os Barões da Pisadinha - Nunca Vai Ser Eu (Lo-Fi Remix).mp3
+15_Forro/Reginaldo Rossi - A Raposa e as Uvas.mp3
+15_Forro/Wesley Safadão & Garota Safada - Aí Pede.mp3
+15_Forro/Wesley Safadão & Garota Safada - Bota Bota.mp3
+15_Forro/Wesley Safadão & Garota Safada - Joga Gelinho.mp3
+15_Forro/Wesley Safadão & Garota Safada - Lapada Lapada.mp3
+15_Forro/Wesley Safadão & Garota Safada - Menino Bobo.mp3
+15_Forro/Wesley Safadão & Garota Safada - Mulherada na Lancha.mp3
+15_Forro/Wesley Safadão & Garota Safada - Não Tô Valendo Nada.mp3
+15_Forro/Wesley Safadão - Pra Ser Safadão.mp3
+15_Forro/Wesley Safadão - Veja Só No Que Deu (OMULU Remix).mp3
+15_Forro/vinhetas/dirigindo_seresta_no_farol.mp3
+15_Forro/vinhetas/geral_bluetooth_traira.mp3
+15_Forro/vinhetas/geral_ex_bloqueada_sqn.mp3
+15_Forro/vinhetas/geral_sofrencia_190.mp3
+15_Forro/vinhetas/geral_terapia_do_casal.mp3
+16_Samba_e_Pagode/5 Letras - Kamisa 10.mp3
+16_Samba_e_Pagode/A Grande Família - Dudu Nobre.mp3
+16_Samba_e_Pagode/Amor Eterno - Ao Vivo - Jeito Moleque.mp3
+16_Samba_e_Pagode/Canta, Canta Minha Gente - Martinho Da Vila.mp3
+16_Samba_e_Pagode/Cohab City - Negritude Junior.mp3
+16_Samba_e_Pagode/Conselho - Almir Guineto.mp3
+16_Samba_e_Pagode/Dança da vassoura - Molejo.mp3
+16_Samba_e_Pagode/Deixa A Vida Me Levar - Zeca Pagodinho.mp3
+16_Samba_e_Pagode/Deixa Acontecer - Grupo Revelação.mp3
+16_Samba_e_Pagode/Estrela De Madureira - Roberto Ribeiro.mp3
+16_Samba_e_Pagode/Eu Não Sou de Me Entregar - Ferrugem.mp3
+16_Samba_e_Pagode/Eu e você sempre - Ao vivo - Jorge Aragão.mp3
+16_Samba_e_Pagode/Falta Você - Thiaguinho.mp3
+16_Samba_e_Pagode/Farol Das Estrelas - Soweto.mp3
+16_Samba_e_Pagode/Fulminante - Mumuzinho.mp3
+16_Samba_e_Pagode/Inaraí - Katinguelê.mp3
+16_Samba_e_Pagode/Isso é Fundo de Quintal - Leci Brandão.mp3
+16_Samba_e_Pagode/Juízo Final - Nelson Cavaquinho.mp3
+16_Samba_e_Pagode/Lapada Dela - Ao Vivo - Grupo Menos É Mais, Matheus Fernandes.mp3
+16_Samba_e_Pagode/Malandragem dá um Tempo - Bezerra Da Silva.mp3
+16_Samba_e_Pagode/Manda Áudio - Grupo Di Propósito.mp3
+16_Samba_e_Pagode/Melhor Eu Ir - Péricles.mp3
+16_Samba_e_Pagode/Meu Lugar - Arlindo Cruz.mp3
+16_Samba_e_Pagode/Mina de Fé - Os Morenos.mp3
+16_Samba_e_Pagode/Nem de Graça - Pixote.mp3
+16_Samba_e_Pagode/O Mar Serenou - Clara Nunes.mp3
+16_Samba_e_Pagode/Pimpolho - Art Popular.mp3
+16_Samba_e_Pagode/Péssimo Negócio - Dilsinho.mp3
+16_Samba_e_Pagode/Quando Te Encontrei - Raça Negra.mp3
+16_Samba_e_Pagode/Que Se Chama Amor - Só Pra Contrariar.mp3
+16_Samba_e_Pagode/Reinventar - Belo.mp3
+16_Samba_e_Pagode/Retalhos De Cetim - Benito Di Paula.mp3
+16_Samba_e_Pagode/Saudosa Maloca - Demonios Da Garoa.mp3
+16_Samba_e_Pagode/Sinais - Sorriso Maroto.mp3
+16_Samba_e_Pagode/Traição - Ao Vivo - Vitinho.mp3
+16_Samba_e_Pagode/Trem Das Onze - Adoniran Barbosa.mp3
+16_Samba_e_Pagode/Tá Vendo Aquela Lua - Exaltasamba.mp3
+16_Samba_e_Pagode/Tô te filmando (Sorria) - Os Travessos.mp3
+16_Samba_e_Pagode/Vitamina C - Ao Vivo - Suel, Grupo Menos É Mais.mp3
+16_Samba_e_Pagode/Vou Festejar - Beth Carvalho.mp3
+16_Samba_e_Pagode/vinhetas/tapa-vinheta-01.mp3
+16_Samba_e_Pagode/vinhetas/tapa-vinheta-02.mp3
+16_Samba_e_Pagode/vinhetas/tapa-vinheta-03.mp3
+16_Samba_e_Pagode/vinhetas/tapa-vinheta-04.mp3
+16_Samba_e_Pagode/vinhetas/tapa-vinheta-05.mp3
+16_Samba_e_Pagode/vinhetas/tapa-vinheta-06.mp3
+16_Samba_e_Pagode/vinhetas/tapa-vinheta-07.mp3
+16_Samba_e_Pagode/vinhetas/tapa-vinheta-08.mp3
+16_Samba_e_Pagode/vinhetas/tapa-vinheta-09.mp3
+16_Samba_e_Pagode/vinhetas/tapa-vinheta-10.mp3
+17_Nitro_FM/Askia - Imagined.mp3
+17_Nitro_FM/Aviral Kapasia - Tokyo Drift x Satisfaction.mp3
+17_Nitro_FM/Bob Rum - Rap do Silva.mp3
+17_Nitro_FM/DJ Shadow feat. Mos Def - Six Days (Tokyo Drift Remix).mp3
+17_Nitro_FM/Damian Marley - Welcome To Jamrock.mp3
+17_Nitro_FM/Don Omar & Tego Calderón - Bandoleros.mp3
+17_Nitro_FM/Don Omar - Danza Kuduro (ft. Lucenzo).mp3
+17_Nitro_FM/Dual Core - All The Things.mp3
+17_Nitro_FM/Eduardo Souto Neto - Tema da Vitória.mp3
+17_Nitro_FM/GRAVECHILL - Twilight.mp3
+17_Nitro_FM/GRITS - Ooh Ahh (My Life Be Like) (feat. tobyMac).mp3
+17_Nitro_FM/Hungria - Zorro do Asfalto.mp3
+17_Nitro_FM/INTERWORLD - METAMORPHOSIS.mp3
+17_Nitro_FM/Joe Budden - Pump It Up.mp3
+17_Nitro_FM/KORDHELL - Murder In My Mind.mp3
+17_Nitro_FM/Ludacris - Act A Fool.mp3
+17_Nitro_FM/Maksy - Str boyz UFA (Remix).mp3
+17_Nitro_FM/Marcelo D2 & Claudia - Desabafo ⁄ Deixa Eu Dizer.mp3
+17_Nitro_FM/Petey Pablo - Freek-A-Leek.mp3
+17_Nitro_FM/Pharmacist - North Memphis.mp3
+17_Nitro_FM/Pitbull - Blanco (ft. Pharrell Williams).mp3
+17_Nitro_FM/Run-DMC - It's Tricky.mp3
+17_Nitro_FM/Shadowave - Stay with Me.mp3
+17_Nitro_FM/Snoop Dogg & The Doors - Riders On The Storm (Fredwreck Remix).mp3
+17_Nitro_FM/Teriyaki Boyz - Tokyo Drift.mp3
+17_Nitro_FM/The Black Eyed Peas - Pump It.mp3
+17_Nitro_FM/The Game - How We Do.mp3
+18_Sinfonia_do_Abismo/Bach - Ária na Corda Sol.mp3
+18_Sinfonia_do_Abismo/Barber - Adagio para Cordas.mp3
+18_Sinfonia_do_Abismo/Beethoven - Ode à Alegria (Sinfonia nº 9).mp3
+18_Sinfonia_do_Abismo/Beethoven - Sinfonia nº 7 (2º Movimento).mp3
+18_Sinfonia_do_Abismo/Beethoven - Sinfonia nº 9 (2º Movimento).mp3
+18_Sinfonia_do_Abismo/Bizet - Habanera (Carmen).mp3
+18_Sinfonia_do_Abismo/Bizet - Les Toréadors (Carmen).mp3
+18_Sinfonia_do_Abismo/Chopin - Noturno Op. 9 nº 2.mp3
+18_Sinfonia_do_Abismo/Debussy - Clair de Lune.mp3
+18_Sinfonia_do_Abismo/Dvořák - Sinfonia do Novo Mundo.mp3
+18_Sinfonia_do_Abismo/Johann Strauss II - Abertura de O Morcego.mp3
+18_Sinfonia_do_Abismo/Johann Strauss II - O Danúbio Azul.mp3
+18_Sinfonia_do_Abismo/Mozart - Abertura de As Bodas de Fígaro.mp3
+18_Sinfonia_do_Abismo/Mozart - Eine Kleine Nachtmusik.mp3
+18_Sinfonia_do_Abismo/Mozart - Marcha Turca.mp3
+18_Sinfonia_do_Abismo/Mozart - Sinfonia nº 40 (1º Movimento).mp3
+18_Sinfonia_do_Abismo/Pachelbel - Cânone em Ré Maior.mp3
+18_Sinfonia_do_Abismo/Rachmaninoff - Prelúdio em Dó Sustenido Menor.mp3
+18_Sinfonia_do_Abismo/Ravel - Boléro.mp3
+18_Sinfonia_do_Abismo/Rossini - Abertura de Guilherme Tell (Final).mp3
+18_Sinfonia_do_Abismo/Rossini - Abertura de O Barbeiro de Sevilha.mp3
+18_Sinfonia_do_Abismo/Satie - Gnossienne nº 1.mp3
+18_Sinfonia_do_Abismo/Satie - Gymnopédie nº 1.mp3
+18_Sinfonia_do_Abismo/Schubert - Ave Maria.mp3
+18_Sinfonia_do_Abismo/Shostakovich - Valsa nº 2.mp3
+18_Sinfonia_do_Abismo/Tchaikovsky - Abertura 1812 (Final).mp3
+18_Sinfonia_do_Abismo/Tchaikovsky - Dança da Fada Açucarada.mp3
+18_Sinfonia_do_Abismo/Tchaikovsky - O Lago dos Cisnes.mp3
+18_Sinfonia_do_Abismo/Tchaikovsky - Valsa das Flores (O Quebra-Nozes).mp3
+18_Sinfonia_do_Abismo/Vivaldi - Inverno (As Quatro Estações).mp3
+18_Sinfonia_do_Abismo/Vivaldi - Primavera (As Quatro Estações).mp3
+18_Sinfonia_do_Abismo/hits/Bach - Toccata e Fuga em Ré Menor.mp3
+18_Sinfonia_do_Abismo/hits/Beethoven - Für Elise.mp3
+18_Sinfonia_do_Abismo/hits/Beethoven - Sinfonia nº 5 (1º Movimento).mp3
+18_Sinfonia_do_Abismo/hits/Beethoven - Sonata ao Luar (1º Movimento).mp3
+18_Sinfonia_do_Abismo/hits/Carl Orff - O Fortuna (Carmina Burana).mp3
+18_Sinfonia_do_Abismo/hits/Chopin - Marcha Fúnebre (Sonata nº 2).mp3
+18_Sinfonia_do_Abismo/hits/Grieg - Na Gruta do Rei da Montanha.mp3
+18_Sinfonia_do_Abismo/hits/Mussorgsky - Uma Noite no Monte Calvo.mp3
+18_Sinfonia_do_Abismo/hits/Prokofiev - Dança dos Cavaleiros (Romeu e Julieta).mp3
+18_Sinfonia_do_Abismo/hits/Richard Strauss - Assim Falou Zaratustra.mp3
+18_Sinfonia_do_Abismo/hits/Saint-Saëns - Dança Macabra.mp3
+18_Sinfonia_do_Abismo/hits/Wagner - A Cavalgada das Valquírias.mp3
+_smart/vinhetas/batida_barbeiro_aovivo.mp3
+_smart/vinhetas/batida_parachoque_seguro.mp3
+_smart/vinhetas/caixinha_bateria_cheia.mp3
+_smart/vinhetas/caixinha_churrasco_rolando.mp3
+_smart/vinhetas/caixinha_roda_de_amigos.mp3
+_smart/vinhetas/caixinha_som_na_rua.mp3
+_smart/vinhetas/escapou_alivio_piloto.mp3
+_smart/vinhetas/escapou_despistou_geral.mp3
+_smart/vinhetas/fone_caminhando_cidade.mp3
+_smart/vinhetas/fone_modo_protagonista.mp3
+_smart/vinhetas/fone_no_ouvido_firme.mp3
+_smart/vinhetas/fone_olho_na_rua.mp3
+_smart/vinhetas/fuga_aguia_no_ceu.mp3
+_smart/vinhetas/fuga_cercado_acelera.mp3
+_smart/vinhetas/fuga_estrelas_no_retrovisor.mp3
+_smart/vinhetas/raro_motor_roncando.mp3
+_smart/vinhetas/raro_nave_velozes.mp3
+_smart/vinhetas/raro_turbo_ativado.mp3
+_smart/vinhetas/salto_gravidade_zero.mp3
+_smart/vinhetas/salto_voando_alto.mp3
