@@ -89,6 +89,35 @@ const RVA_QUERY_CLOSEST_ST_CALL: usize = 0x0433_1568;
 const RVA_PED_DANCE_REASON: usize = 0x008D_C170;
 const RVA_COND_BEAT_TRACK: usize = 0x043E_2CE0;
 const RVA_G_MISSION_FLAG: usize = 0x09E4_0E38;
+/// Global current ring-buffer frame index (`u32`, guarded `< 4`) for `voice + frame_idx * 0xA0`.
+const RVA_VOICE_FRAME_IDX: usize = 0x0764_E82C;
+const VOICE_RING_STRIDE: usize = 0xA0;
+
+/// IEEE 754 binary16 (`f16`) -> `f32` decoder used for RAGE voice `+0x3B4` (`vcvtps2ph`).
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = ((bits & 0x8000) as u32) << 16;
+    let exp = (bits >> 10) & 0x1F;
+    let mant = bits & 0x03FF;
+    let f_bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            let mut m = mant as u32;
+            let mut e: i32 = -14;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x03FF;
+            sign | (((e + 127) as u32) << 23) | (m << 13)
+        }
+    } else if exp == 0x1F {
+        sign | 0x7F80_0000 | ((mant as u32) << 13)
+    } else {
+        sign | ((((exp as i32) - 15 + 127) as u32) << 23) | ((mant as u32) << 13)
+    };
+    f32::from_bits(f_bits)
+}
 
 const EXPECTED_IS_MUSIC_CORE_JMP: [u8; 5] = [0xE9, 0x0B, 0x00, 0x00, 0x00];
 const EXPECTED_DANCE_FIND_STATION_CALL: [u8; 5] = [0xE8, 0xD2, 0x90, 0x48, 0xFF];
@@ -213,10 +242,21 @@ pub struct ObservedWorldEmitter {
     pub emitter_id: u64,
     pub station_hash: u32,
     pub vt_rva: u32,
+    pub vt_kind: u8,
     pub x: f32,
     pub y: f32,
     pub z: f32,
     pub eff_vol: f32,
+    pub lpf_hz: u32,
+    pub hpf_hz: u32,
+    pub env_wet: f32,
+    pub occ_pct: u8,
+    pub eq0_hz: u16,
+    pub eq0_db: f32,
+    pub eq0_q: f32,
+    pub eq1_hz: u16,
+    pub eq1_db: f32,
+    pub eq1_q: f32,
     pub is_indoor: bool,
     pub is_ours: bool,
     pub seq: u64,
@@ -251,10 +291,19 @@ impl WorldEmitterTracker {
                     *slot = None;
                 } else {
                     let changed = cur.station_hash != em.station_hash
+                        || cur.vt_kind != em.vt_kind
                         || (cur.eff_vol - em.eff_vol).abs() > 0.005
                         || (cur.x - em.x).abs() > 0.05
                         || (cur.y - em.y).abs() > 0.05
                         || (cur.z - em.z).abs() > 0.05
+                        || cur.lpf_hz.abs_diff(em.lpf_hz) > 25
+                        || cur.hpf_hz.abs_diff(em.hpf_hz) > 20
+                        || (cur.env_wet - em.env_wet).abs() > 0.04
+                        || cur.occ_pct.abs_diff(em.occ_pct) > 3
+                        || cur.eq0_hz.abs_diff(em.eq0_hz) > 30
+                        || (cur.eq0_db - em.eq0_db).abs() > 0.4
+                        || cur.eq1_hz.abs_diff(em.eq1_hz) > 30
+                        || (cur.eq1_db - em.eq1_db).abs() > 0.4
                         || cur.is_indoor != em.is_indoor;
                     em.seq = if changed {
                         *next_seq = next_seq.wrapping_add(1).max(1);
@@ -845,6 +894,7 @@ mod win64 {
         static IN_MUTED_EMITTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static EMITTER_BOOST_DB: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
         static EMITTER_BOOST_HASH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static CAPTURED_EMITTER_VOICE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static SAW_OUR_STATION_IN_TRACK_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
@@ -881,7 +931,9 @@ mod win64 {
         let prev = IN_MUTED_EMITTER.with(|f| f.replace(muted));
         let prev_boost = EMITTER_BOOST_DB.with(|f| f.replace(boost_db));
         let prev_hash = EMITTER_BOOST_HASH.with(|f| f.replace(st_hash));
+        let prev_voice = CAPTURED_EMITTER_VOICE.with(|f| f.replace(0));
         orig(emitter);
+        let voice_ptr = CAPTURED_EMITTER_VOICE.with(|f| f.replace(prev_voice));
         IN_MUTED_EMITTER.with(|f| f.set(prev));
         EMITTER_BOOST_DB.with(|f| f.set(prev_boost));
         EMITTER_BOOST_HASH.with(|f| f.set(prev_hash));
@@ -891,15 +943,26 @@ mod win64 {
         }
         let vt = *(emitter as *const usize);
         let vt_rva = vt.wrapping_sub(base);
-        let (x, y, z, is_indoor) = match vt_rva {
+        let (vt_kind, x, y, z, is_indoor, mut lpf_hz, mut hpf_hz, mut env_wet) = match vt_rva {
             VT_RVA_STATIC_A | VT_RVA_STATIC_B => {
+                // Struct size 0x440 verified at 0x0245CAF4; filter setters verified at 0x0245CB80.
                 let pos = *((emitter as usize + 0x3F0) as *const [f32; 3]);
                 let indoor = *((emitter as usize + 0x408) as *const usize) != 0;
-                (pos[0], pos[1], pos[2], indoor)
+                let raw_lpf = *((emitter as usize + 0x430) as *const u32);
+                let raw_hpf = *((emitter as usize + 0x434) as *const u32);
+                let raw_env = *((emitter as usize + 0x42C) as *const f32);
+                let lpf = if (100..=20_000).contains(&raw_lpf) { raw_lpf } else { 0 };
+                let hpf = if (1..=4_000).contains(&raw_hpf) { raw_hpf } else { 0 };
+                let env = if raw_env.is_finite() && (0.0..=2.0).contains(&raw_env) {
+                    raw_env
+                } else {
+                    0.0
+                };
+                (1u8, pos[0], pos[1], pos[2], indoor, lpf, hpf, env)
             }
             VT_RVA_STATIC_C => {
                 let pos = *((emitter as usize + 0x3F0) as *const [f32; 3]);
-                (pos[0], pos[1], pos[2], false)
+                (2u8, pos[0], pos[1], pos[2], false, 0u32, 0u32, 0.0f32)
             }
             VT_RVA_DYNAMIC_PROP => {
                 let ptr = *((emitter as usize + 0x3F0) as *const usize);
@@ -908,12 +971,49 @@ mod win64 {
                 }
                 let pos = *(ptr as *const [f32; 3]);
                 let indoor = *((ptr + 0x48) as *const usize) != 0;
-                (pos[0], pos[1], pos[2], indoor)
+                (3u8, pos[0], pos[1], pos[2], indoor, 0u32, 0u32, 0.0f32)
             }
             _ => return,
         };
         if !x.is_finite() || !y.is_finite() || !z.is_finite() || (x * x + y * y + z * z) <= 1.0 {
             return;
+        }
+        // Mirror live RAGE voice DSP ring-buffer slot (`0x051729D0`) for ALL emitter kinds.
+        let mut occ_pct: u8 = 0;
+        let (mut eq0_hz, mut eq0_db, mut eq0_q): (u16, f32, f32) = (0, 0.0, 1.0);
+        let (mut eq1_hz, mut eq1_db, mut eq1_q): (u16, f32, f32) = (0, 0.0, 1.0);
+        if voice_ptr != 0 {
+            let frame_idx = *((base + RVA_VOICE_FRAME_IDX) as *const u32);
+            if frame_idx < 4 {
+                let slot = voice_ptr + (frame_idx as usize) * VOICE_RING_STRIDE;
+                let v_lpf = *((slot + 0x3C4) as *const u16) as u32;
+                let v_hpf = *((slot + 0x3C8) as *const u16) as u32;
+                let v_env = f16_to_f32(*((slot + 0x3B4) as *const u16));
+                let v_occ = *((slot + 0x3CE) as *const u8);
+                if (100..=20_000).contains(&v_lpf) {
+                    lpf_hz = v_lpf;
+                }
+                if (1..=4_000).contains(&v_hpf) {
+                    hpf_hz = v_hpf;
+                }
+                if v_env.is_finite() && (0.0..=2.0).contains(&v_env) && v_env > env_wet {
+                    env_wet = v_env;
+                }
+                occ_pct = v_occ.min(100);
+
+                let sanitize_eq = |off_db: usize, off_q: usize, off_hz: usize| -> (u16, f32, f32) {
+                    let db = *((slot + off_db) as *const f32);
+                    let q = *((slot + off_q) as *const f32);
+                    let hz = *((slot + off_hz) as *const u16);
+                    if (40..=18_000).contains(&hz) && db.is_finite() && db.abs() >= 0.35 && q.is_finite() {
+                        (hz, db.clamp(-18.0, 12.0), q.clamp(0.25, 10.0))
+                    } else {
+                        (0, 0.0, 1.0)
+                    }
+                };
+                (eq0_hz, eq0_db, eq0_q) = sanitize_eq(0x35C, 0x360, 0x364);
+                (eq1_hz, eq1_db, eq1_q) = sanitize_eq(0x36C, 0x370, 0x374);
+            }
         }
         let p = *((emitter as usize + 0x3CC) as *const f32);
         let s = *((emitter as usize + 0x3D0) as *const f32);
@@ -931,10 +1031,21 @@ mod win64 {
             emitter_id: emitter as usize as u64,
             station_hash: final_hash,
             vt_rva: vt_rva as u32,
+            vt_kind,
             x,
             y,
             z,
             eff_vol,
+            lpf_hz,
+            hpf_hz,
+            env_wet,
+            occ_pct,
+            eq0_hz,
+            eq0_db,
+            eq0_q,
+            eq1_hz,
+            eq1_db,
+            eq1_q,
             is_indoor,
             is_ours: final_is_ours,
             seq: 0,
@@ -942,6 +1053,13 @@ mod win64 {
     }
 
     unsafe extern "C" fn hook_per_emitter_voice_vol(voice: *mut u8, vol_db: f32) {
+        if !voice.is_null() {
+            CAPTURED_EMITTER_VOICE.with(|f| {
+                if f.get() == 0 {
+                    f.set(voice as usize);
+                }
+            });
+        }
         let muted = IN_MUTED_EMITTER.with(|f| f.get());
         let final_db = apply_emitter_voice_db(vol_db, muted, 0.0);
         let orig = SET_VOICE_VOL_FN.load(Ordering::Acquire);
@@ -952,6 +1070,13 @@ mod win64 {
     }
 
     unsafe extern "C" fn hook_per_emitter_final_voice_vol(voice: *mut u8, vol_db: f32) {
+        if !voice.is_null() {
+            CAPTURED_EMITTER_VOICE.with(|f| {
+                if f.get() == 0 {
+                    f.set(voice as usize);
+                }
+            });
+        }
         let muted = IN_MUTED_EMITTER.with(|f| f.get());
         let boost_db = EMITTER_BOOST_DB.with(|f| f.get());
         let final_db = apply_emitter_voice_db(vol_db, muted, boost_db);
@@ -2351,10 +2476,21 @@ mod tests {
             emitter_id: id,
             station_hash: hash,
             vt_rva: VT_RVA_STATIC_A as u32,
+            vt_kind: 1,
             x: -676.0,
             y: 499.0,
             z: 3.0,
             eff_vol: vol,
+            lpf_hz: 0,
+            hpf_hz: 0,
+            env_wet: 0.0,
+            occ_pct: 0,
+            eq0_hz: 0,
+            eq0_db: 0.0,
+            eq0_q: 1.0,
+            eq1_hz: 0,
+            eq1_db: 0.0,
+            eq1_q: 1.0,
             is_indoor: false,
             is_ours,
             seq: 0,
@@ -2454,5 +2590,16 @@ mod tests {
         assert_eq!(apply_emitter_voice_db(0.0, false, 9.0), 9.0);
         assert_eq!(apply_emitter_voice_db(6.0, false, 9.0), 12.0);
         assert_eq!(apply_emitter_voice_db(-12.0, false, 0.0), -12.0);
+    }
+
+    #[test]
+    fn f16_to_f32_decodes_normals_zero_subnormals_and_nan() {
+        assert_eq!(f16_to_f32(0x0000), 0.0);
+        assert_eq!(f16_to_f32(0x3C00), 1.0);
+        assert_eq!(f16_to_f32(0x3800), 0.5);
+        assert_eq!(f16_to_f32(0x3400), 0.25);
+        assert_eq!(f16_to_f32(0xBC00), -1.0);
+        assert!(f16_to_f32(0x0001) > 0.0 && f16_to_f32(0x0001) < 1e-6);
+        assert!(f16_to_f32(0x7E00).is_nan());
     }
 }

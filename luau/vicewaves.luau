@@ -231,7 +231,59 @@ local state: PlaybackState = {
     we_vol = 0.0,
     we_indoor = false,
     we_seq = 0,
+    we_vt_kind = 0,
+    we_lpf_hz = 0,
+    we_hpf_hz = 0,
+    we_env = 0.0,
+    we_occ_pct = 0,
+    we_eq0_hz = 0,
+    we_eq0_db = 0.0,
+    we_eq0_q = 1.0,
+    we_eq1_hz = 0,
+    we_eq1_db = 0.0,
+    we_eq1_q = 1.0,
     we_owned = false,
+    last_sent_native_lpf = 0,
+    last_sent_native_hpf = 0,
+    last_sent_fm_static = 0.0,
+    last_sent_eq0_hz = 0,
+    last_sent_eq0_db = 0.0,
+    last_sent_eq1_hz = 0,
+    last_sent_eq1_db = 0.0,
+    fm_static_smooth = 0.0,
+    tunnel_hold = 0.0,
+    veh_openness = function(veh: string?): number
+        if veh == nil or not vise.native.handle_valid(veh) then
+            return 0.0
+        end
+        local ok_cls, cls = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
+        if ok_cls and type(cls) == "number" and (cls == 8 or cls == 13 or cls == 14) then
+            return 1.0
+        end
+        local open = 0.0
+        local ok_conv, is_conv = pcall(vise.native.call, "VEHICLE::IS_VEHICLE_A_CONVERTIBLE", "h,b->b", veh, false)
+        if ok_conv and is_conv == true then
+            local ok_rs, rs = pcall(vise.native.call, "VEHICLE::GET_CONVERTIBLE_ROOF_STATE", "h->i32", veh)
+            if ok_rs and type(rs) == "number" and (rs == 1 or rs == 2 or rs == 3) then
+                open = math.max(open, 0.90)
+            end
+        end
+        for door = 0, 5 do
+            local ok_da, ratio = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", veh, door)
+            if ok_da and type(ratio) == "number" and ratio > 0.02 then
+                open = math.max(open, math.clamp(ratio, 0.0, 1.0) * (if door == 5 then 0.85 else 0.92))
+            end
+            local ok_dd, dmg = pcall(vise.native.call, "VEHICLE::IS_VEHICLE_DOOR_DAMAGED", "h,i32->b", veh, door)
+            if ok_dd and dmg == true then
+                open = math.max(open, 0.85)
+            end
+        end
+        local ok_wi, intact = pcall(vise.native.call, "VEHICLE::ARE_ALL_VEHICLE_WINDOWS_INTACT", "h->b", veh)
+        if ok_wi and intact == false then
+            open = math.min(1.0, open + 0.25)
+        end
+        return math.clamp(open, 0.0, 1.0)
+    end,
     wheel_mode = if vise.storage.get("wheel_mode") == "todas"
         or vise.storage.get("wheel_mode") == "original"
         or vise.storage.get("wheel_mode") == "mundo"
@@ -1105,15 +1157,48 @@ local function apply_wire_state(raw: string)
             state.we_vol = tonumber(we_parts[6]) or 0.0
             state.we_indoor = we_parts[7] == "1"
             state.we_seq = tonumber(we_parts[8]) or 0
+            state.we_vt_kind = tonumber(we_parts[9]) or 0
+            state.we_lpf_hz = tonumber(we_parts[10]) or 0
+            state.we_hpf_hz = tonumber(we_parts[11]) or 0
+            state.we_env = tonumber(we_parts[12]) or 0.0
+            state.we_occ_pct = tonumber(we_parts[13]) or 0
+            state.we_eq0_hz = tonumber(we_parts[14]) or 0
+            state.we_eq0_db = tonumber(we_parts[15]) or 0.0
+            state.we_eq0_q = tonumber(we_parts[16]) or 1.0
+            state.we_eq1_hz = tonumber(we_parts[17]) or 0
+            state.we_eq1_db = tonumber(we_parts[18]) or 0.0
+            state.we_eq1_q = tonumber(we_parts[19]) or 1.0
         else
             state.we_id = ""
             state.we_hash = 0
             state.we_vol = 0.0
+            state.we_vt_kind = 0
+            state.we_lpf_hz = 0
+            state.we_hpf_hz = 0
+            state.we_env = 0.0
+            state.we_occ_pct = 0
+            state.we_eq0_hz = 0
+            state.we_eq0_db = 0.0
+            state.we_eq0_q = 1.0
+            state.we_eq1_hz = 0
+            state.we_eq1_db = 0.0
+            state.we_eq1_q = 1.0
         end
     else
         state.we_id = ""
         state.we_hash = 0
         state.we_vol = 0.0
+        state.we_vt_kind = 0
+        state.we_lpf_hz = 0
+        state.we_hpf_hz = 0
+        state.we_env = 0.0
+        state.we_occ_pct = 0
+        state.we_eq0_hz = 0
+        state.we_eq0_db = 0.0
+        state.we_eq0_q = 1.0
+        state.we_eq1_hz = 0
+        state.we_eq1_db = 0.0
+        state.we_eq1_q = 1.0
     end
     state.track_index = tonumber(kv["I"]) or 0
     state.track_count = tonumber(kv["L"]) or 0
@@ -1325,7 +1410,52 @@ local function tick_hidden_probe(dt: number)
 end
 
 local function try_setup_native_wheel(dt: number)
-    if wheel_setup_done or wheel_reload_requested then
+    if wheel_reload_requested then
+        return
+    end
+    if wheel_setup_done then
+        if (Guard.pic_retry_left or 0) > 0 then
+            Guard.pic_retry_timer = (Guard.pic_retry_timer or 1.0) - dt
+            if Guard.pic_retry_timer <= 0 then
+                Guard.pic_retry_timer = 1.0
+                Guard.pic_retry_left = (Guard.pic_retry_left or 1) - 1
+                local g_r: any = (vise :: any).gameui
+                if type(g_r) == "table" and type(g_r.picture_release) == "function" and type(Guard.pending_pic_releases) == "table" then
+                    for _, pk in ipairs(Guard.pending_pic_releases) do
+                        pcall(g_r.picture_release, pk)
+                    end
+                    Guard.pending_pic_releases = nil
+                end
+                local missing = 0
+                if type(g_r) == "table" and type(g_r.picture_load) == "function" then
+                    for _, binding in pairs(wheel_by_slot) do
+                        if binding.pic_key == nil and binding.stock_name ~= nil then
+                            missing += 1
+                            local tidx = -1
+                            for idx, st in ipairs(state.stations) do
+                                if st.id == binding.station_id then
+                                    tidx = idx - 1
+                                    break
+                                end
+                            end
+                            if tidx >= 0 then
+                                local pk = load_wheel_pic(g_r, tidx)
+                                if pk ~= nil then
+                                    binding.pic_key = pk
+                                    if type(g_r.picture_bind) == "function" then
+                                        bind_wheel_picture(g_r, binding.stock_name, pk)
+                                    end
+                                    missing -= 1
+                                end
+                            end
+                        end
+                    end
+                end
+                if missing == 0 then
+                    Guard.pic_retry_left = 0
+                end
+            end
+        end
         return
     end
     if MAX_WHEEL_STATIONS == 0 then
@@ -1448,6 +1578,12 @@ local function try_setup_native_wheel(dt: number)
     end
 
     local lookup = ensure_stock_hash_table()
+    if type(g.picture_release) == "function" and type(Guard.pending_pic_releases) == "table" then
+        for _, pk in ipairs(Guard.pending_pic_releases) do
+            pcall(g.picture_release, pk)
+        end
+        Guard.pending_pic_releases = nil
+    end
     local registered_any = false
     -- Uma estacao por vez, com intervalo: se uma vaga derrubar o jogo, o log mostra qual foi.
     local added_this_pass = false
@@ -2329,6 +2465,28 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
     local ok_fc, focusing = pcall(vise.native.call, "PLAYER::_IS_PLAYER_INTERACTIVE_FOCUSING", "b->b", false)
     local player_focusing = ok_fc and focusing == true
 
+    -- Ligacao de celular direta (VISE gameui.phone.call_state): abaixa na hora ao atender/tocar,
+    -- tanto em radio offline quanto em Radio Ao Vivo.
+    local g_ph: any = (vise :: any).gameui
+    if type(g_ph) == "table" and type(g_ph.phone) == "table" and type(g_ph.phone.call_state) == "function" then
+        local ok_cs, cs = pcall(g_ph.phone.call_state)
+        if ok_cs and type(cs) == "table" then
+            if cs.is_on_call == true or cs.state == "connected" then
+                target = math.min(target, 0.06)
+                hold_req = math.max(hold_req, 0.50)
+                if speech_source == "" then
+                    speech_source = "ligacao no celular"
+                end
+            elseif cs.state == "ringing" then
+                target = math.min(target, 0.35)
+                hold_req = math.max(hold_req, 0.35)
+                if speech_source == "" then
+                    speech_source = "celular tocando"
+                end
+            end
+        end
+    end
+
     if ped ~= nil and vise.native.handle_valid(ped) then
         local ok_pc, ped_in_conv = pcall(vise.native.call, "AUDIO::_IS_PED_IN_ANY_CONVERSATION", "h,b->b", ped, false)
         if ok_pc and ped_in_conv == true then
@@ -3118,6 +3276,7 @@ function update_neighbor_radio(dt: number, ped: string?, has_pos: boolean, px: n
         neighbor_stop_now()
         return
     end
+    local n_open = state.veh_openness(nv)
     local level, floor
     if own_veh ~= nil then
         if own_radio_on then
@@ -3126,7 +3285,8 @@ function update_neighbor_radio(dt: number, ped: string?, has_pos: boolean, px: n
             level, floor = 0.08, 0.80
         end
     else
-        level, floor = 0.16, CAR_EXTERIOR_MUFFLE
+        level = 0.16 + n_open * 0.18
+        floor = clamp(CAR_EXTERIOR_MUFFLE * (1.0 - n_open * 0.71), 0.18, CAR_EXTERIOR_MUFFLE)
     end
     local gain = g * level
     local muffle = clamp(floor + m * 0.35, floor, 0.93)
@@ -3907,8 +4067,14 @@ local function poll_game_state(dt: number)
     local spatial_gain = 1.0
     local spatial_pan = 0.0
     local spatial_muffle = 0.0
-    local spatial_acoustic_mode = 0 -- 0=CarCabin, 1=ClubPA, 2=SmallSpeaker
+    local spatial_acoustic_mode = 0 -- 0=CarCabin, 1=ClubPA, 2=SmallSpeaker, 3=VenueAmbient, 4=OutdoorPA, 5=Headphones
     local spatial_reverb = 0.0
+    local spatial_native_lpf = 0
+    local spatial_native_hpf = 0
+    local spatial_eq0_hz, spatial_eq0_db, spatial_eq0_q = 0, 0.0, 1.0
+    local spatial_eq1_hz, spatial_eq1_db, spatial_eq1_q = 0, 0.0, 1.0
+    local ok_vi, view_int_raw = pcall(vise.native.call, "INTERIOR::GET_INTERIOR_FROM_PRIMARY_VIEW", "->i32")
+    local view_int = if ok_vi and type(view_int_raw) == "number" and view_int_raw > 0 then view_int_raw else 0
 
     if in_vehicle and veh ~= nil then
         local veh_eng_on = VehicleHelpers.is_engine_running(veh)
@@ -4205,6 +4371,7 @@ local function poll_game_state(dt: number)
                     if mapped_foot ~= nil then
                         want_frontend_mute = true
                         spatial_active = true
+                        spatial_acoustic_mode = 5
                         spatial_gain = 1.0
                         spatial_pan = 0.0
                         spatial_muffle = 0.0
@@ -4281,12 +4448,36 @@ local function poll_game_state(dt: number)
                                     local obj_interior = get_entity_interior(world_radio_entity)
                                     local obj_room = get_entity_room_key(world_radio_entity)
                                     local ped_room = if ped ~= nil then get_entity_room_key(ped) else 0
-                                    if obj_interior ~= cur_interior then
+                                    local obj_same_int = (obj_interior == cur_interior) or (obj_interior ~= 0 and obj_interior == view_int)
+                                    if not obj_same_int then
                                         spatial_gain *= 0.48
                                         spatial_muffle = clamp(spatial_muffle + 0.34, 0.0, 0.94)
+                                        spatial_reverb = if obj_interior ~= 0 then 0.03 else 0.0
                                     elseif obj_room ~= 0 and ped_room ~= 0 and obj_room ~= ped_room then
                                         spatial_gain *= 0.72
                                         spatial_muffle = clamp(spatial_muffle + 0.22, 0.0, 0.94)
+                                        spatial_reverb = if obj_interior ~= 0 then 0.08 else 0.0
+                                    else
+                                        spatial_reverb = if obj_interior ~= 0 then 0.14 else 0.0
+                                    end
+                                    if state.we_vol > 0.002 and state.we_hash == st_num then
+                                        local wdx, wdy, wdz = ox - state.we_x, oy - state.we_y, oz - state.we_z
+                                        if (wdx * wdx + wdy * wdy + wdz * wdz) < 16.0 then
+                                            spatial_native_lpf = state.we_lpf_hz
+                                            spatial_native_hpf = state.we_hpf_hz
+                                            spatial_eq0_hz = state.we_eq0_hz
+                                            spatial_eq0_db = state.we_eq0_db
+                                            spatial_eq0_q = state.we_eq0_q
+                                            spatial_eq1_hz = state.we_eq1_hz
+                                            spatial_eq1_db = state.we_eq1_db
+                                            spatial_eq1_q = state.we_eq1_q
+                                            if state.we_env > 0.02 and obj_same_int then
+                                                spatial_reverb = clamp(math.max(spatial_reverb, 0.08 + state.we_env * 0.14), 0.0, 0.22)
+                                            end
+                                            local obj_occ_frac = clamp((state.we_occ_pct or 0) / 100.0, 0.0, 1.0)
+                                            local obj_occ_scale = if state.we_lpf_hz >= 300 and state.we_lpf_hz < 16000 then 0.30 else 0.65
+                                            spatial_muffle = clamp(math.max(spatial_muffle, obj_occ_frac * obj_occ_scale), 0.0, 0.94)
+                                        end
                                     end
                                     if state.active_station ~= mapped_obj.station_id or state.paused then
                                         world_radio_owned = true
@@ -4309,9 +4500,10 @@ local function poll_game_state(dt: number)
                 end
             end
 
-            -- 3b. Static / World Outdoor Speaker (`audStaticRadioEmitter` / prop emitter observed by native_meta).
-            -- Plays as a physical small speaker (`acoustic_mode = 2`, zero DJ vinhetas) and never repeats
-            -- the station assigned to a nearby nightclub so outside and inside always stay distinct.
+            -- 3b. Static / World Venue & Outdoor Speaker (`audStaticRadioEmitter` / prop emitter observed by native_meta).
+            -- Matches GTA VI's native environment class: VenueAmbient (3) for indoor bars/lounges/shops,
+            -- OutdoorPA (4) for outdoor static speakers, SmallSpeaker (2) for dynamic prop boomboxes.
+            -- Never repeats the station assigned to a nearby nightclub so outside and inside stay distinct.
             if not spatial_active and has_ped_pos then
                 if state.we_vol > 0.002 and state.we_hash ~= 0 then
                     local mapped_we = wheel_by_hash[state.we_hash]
@@ -4322,7 +4514,7 @@ local function poll_game_state(dt: number)
                             if (cdx * cdx + cdy * cdy + cdz * cdz) < (65.0 * 65.0) and target_we_id == c.station_id then
                                 local cands: { string } = {}
                                 for _, st in ipairs(state.stations) do
-                                    if st.mode == "radio" and not st.club and st.track_count > 0 and st.id ~= c.station_id then
+                                    if st.mode == "radio" and not st.club and (st.track_count > 0 or st.is_live) and st.id ~= c.station_id then
                                         table.insert(cands, st.id)
                                     end
                                 end
@@ -4360,16 +4552,51 @@ local function poll_game_state(dt: number)
                             state.we_z
                         )
                         local we_int = if ok_wi and type(we_int_raw) == "number" then we_int_raw else 0
-                        if we_int ~= cur_interior then
+                        local we_same_int = (we_int == cur_interior) or (we_int ~= 0 and we_int == view_int)
+                        local is_indoor_venue = (state.we_vt_kind == 1) and (state.we_indoor or we_int ~= 0)
+                        local is_outdoor_pa = (state.we_vt_kind == 1 or state.we_vt_kind == 2) and not is_indoor_venue
+                        local we_occ_frac = clamp((state.we_occ_pct or 0) / 100.0, 0.0, 1.0)
+                        local has_rage_lpf = (state.we_lpf_hz >= 300 and state.we_lpf_hz < 16000)
+                        local occ_muffle_scale = if has_rage_lpf then 0.35 else 0.78
+                        if not we_same_int then
                             g_val *= 0.48
-                            m_val = clamp(m_val + 0.34, 0.0, 0.94)
                         end
                         if d < 28.0 and g_val > 0.01 then
                             spatial_active = true
-                            spatial_acoustic_mode = 2
-                            spatial_gain = clamp(g_val * clamp(0.28 + state.we_vol * 0.62, 0.12, 0.85), 0.0, 0.82)
-                            spatial_pan = p_val
-                            spatial_muffle = m_val
+                            spatial_native_lpf = state.we_lpf_hz
+                            spatial_native_hpf = state.we_hpf_hz
+                            spatial_eq0_hz = state.we_eq0_hz
+                            spatial_eq0_db = state.we_eq0_db
+                            spatial_eq0_q = state.we_eq0_q
+                            spatial_eq1_hz = state.we_eq1_hz
+                            spatial_eq1_db = state.we_eq1_db
+                            spatial_eq1_q = state.we_eq1_q
+                            if is_indoor_venue then
+                                spatial_acoustic_mode = 3
+                                spatial_gain = clamp(g_val * clamp(0.32 + state.we_vol * 0.64, 0.14, 0.92), 0.0, 0.90)
+                                spatial_pan = if we_same_int then p_val * 0.52 else p_val * 0.78
+                                local base_m = if we_same_int then m_val * 0.38 else clamp(m_val * 0.55 + 0.36, 0.36, 0.92)
+                                spatial_muffle = clamp(math.max(base_m, we_occ_frac * occ_muffle_scale), 0.0, 0.94)
+                                spatial_reverb = clamp(if state.we_env > 0.02 then 0.16 + state.we_env * 0.18 else 0.24, 0.14, 0.34)
+                                if not we_same_int then
+                                    spatial_reverb *= 0.45
+                                end
+                            elseif is_outdoor_pa then
+                                spatial_acoustic_mode = 4
+                                spatial_gain = clamp(g_val * clamp(0.30 + state.we_vol * 0.64, 0.14, 0.88), 0.0, 0.86)
+                                spatial_pan = p_val * 0.80
+                                local base_m = if we_same_int then m_val * 0.68 else clamp(m_val + 0.34, 0.0, 0.94)
+                                spatial_muffle = clamp(math.max(base_m, we_occ_frac * occ_muffle_scale), 0.0, 0.94)
+                                spatial_reverb = clamp(state.we_env * 0.08, 0.0, 0.08)
+                            else
+                                spatial_acoustic_mode = 2
+                                spatial_gain = clamp(g_val * clamp(0.28 + state.we_vol * 0.62, 0.12, 0.85), 0.0, 0.82)
+                                spatial_pan = p_val
+                                local base_m = if we_same_int then m_val else clamp(m_val + 0.34, 0.0, 0.94)
+                                local prop_occ_scale = if has_rage_lpf then 0.30 else 0.82
+                                spatial_muffle = clamp(math.max(base_m, we_occ_frac * prop_occ_scale), 0.0, 0.94)
+                                spatial_reverb = if state.we_indoor or (we_int ~= 0 and we_same_int) then 0.13 else 0.0
+                            end
                             state.we_owned = true
                             f3_manual_owned = false
                             if state.active_station ~= target_we_id or state.paused then
@@ -4415,9 +4642,14 @@ local function poll_game_state(dt: number)
                         spatial_gain = g_val * 0.82
                         spatial_pan = p_val
                         spatial_muffle = m_val
-                        if portable_emitter.interior_id ~= cur_interior then
+                        local port_same_int = (portable_emitter.interior_id == cur_interior)
+                            or (portable_emitter.interior_id ~= 0 and portable_emitter.interior_id == view_int)
+                        if not port_same_int then
                             spatial_gain *= 0.52
                             spatial_muffle = clamp(spatial_muffle + 0.30, 0.0, 0.94)
+                            spatial_reverb = if portable_emitter.interior_id ~= 0 then 0.03 else 0.0
+                        else
+                            spatial_reverb = if portable_emitter.interior_id ~= 0 then 0.14 else 0.0
                         end
                     end
                 elseif last_radio_veh ~= nil then
@@ -4466,12 +4698,14 @@ local function poll_game_state(dt: number)
                                         mute_entity_radio(last_radio_veh)
                                     end
                                     spatial_active = true
-                                    -- Som do carro ouvido de fora: lataria e vidro seguram os agudos, sobra
-                                    -- o grave abafado. Bem mais baixo que dentro, mesmo colado no carro.
-                                    -- (O "atras da camera" nao pode pesar mais que o carro fechado.)
-                                    spatial_gain = g_val * CAR_EXTERIOR_GAIN
+                                    -- Som do carro ouvido de fora: varia conforme portas, porta-malas,
+                                    -- capota de conversivel e vidros quebrados.
+                                    local veh_open = state.veh_openness(last_radio_veh)
+                                    local eff_gain = CAR_EXTERIOR_GAIN + veh_open * 0.38
+                                    local eff_muffle_floor = clamp(CAR_EXTERIOR_MUFFLE * (1.0 - veh_open * 0.78), 0.12, CAR_EXTERIOR_MUFFLE)
+                                    spatial_gain = g_val * eff_gain
                                     spatial_pan = p_val * 0.8
-                                    spatial_muffle = clamp(CAR_EXTERIOR_MUFFLE + m_val * 0.35, CAR_EXTERIOR_MUFFLE, 0.92)
+                                    spatial_muffle = clamp(eff_muffle_floor + m_val * 0.35, eff_muffle_floor, 0.92)
                                     local veh_interior = get_entity_interior(last_radio_veh)
                                     if veh_interior ~= cur_interior then
                                         spatial_gain *= 0.50
@@ -4550,6 +4784,11 @@ local function poll_game_state(dt: number)
     local out_muffle = 0.0
     local out_acoustic_mode = 0
     local out_reverb = 0.0
+    local out_native_lpf = 0
+    local out_native_hpf = 0
+    local out_fm_static = 0.0
+    local out_eq0_hz, out_eq0_db, out_eq0_q = 0, 0.0, 1.0
+    local out_eq1_hz, out_eq1_db, out_eq1_q = 0, 0.0, 1.0
 
     -- Cutscene / inicio de missao original: pausa suave para nao tocar musica do mod por cima da cena
     local ok_cs, cs_on = pcall(vise.native.call, "ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
@@ -4575,10 +4814,45 @@ local function poll_game_state(dt: number)
     elseif grid_open then
         want_auto_pause = false
         base_gain = 1.0
+        out_acoustic_mode = 5
     elseif in_vehicle then
         if veh_audio_active or (not car_only and f3_manual_owned) then
             want_auto_pause = false
             base_gain = 1.0
+            out_acoustic_mode = 0
+            local veh_open = if veh ~= nil then state.veh_openness(veh) else 0.0
+            out_reverb = if veh_open < 0.35 then 0.045 * (1.0 - veh_open * 2.0) else 0.0
+            -- Realistic FM signal in tunnels, underground garages, severe storms & dial retuning.
+            -- Podcasts (Bluetooth/offline episodes) remain 100% immune.
+            local target_fm = 0.0
+            if state.active_mode ~= "podcast" and has_ped_pos then
+                if cur_interior == 0 then
+                    local ok_out, outside = pcall(vise.native.call, "INTERIOR::IS_COLLISION_MARKED_OUTSIDE", "v3->b", px, py, pz + 0.5)
+                    if ok_out and outside == false then
+                        state.tunnel_hold = (state.tunnel_hold or 0.0) + dt
+                        if state.tunnel_hold >= 0.35 then
+                            target_fm = 0.52
+                            base_gain *= 0.88
+                        end
+                    else
+                        state.tunnel_hold = 0.0
+                    end
+                else
+                    state.tunnel_hold = 0.0
+                end
+                if target_fm < 0.16 then
+                    local ok_rl, rl = pcall(vise.native.call, "MISC::GET_RAIN_LEVEL", "->f32")
+                    if ok_rl and type(rl) == "number" and rl > 0.65 then
+                        target_fm = math.max(target_fm, 0.16 * clamp((rl - 0.65) / 0.35, 0.0, 1.0))
+                    end
+                end
+                local ok_rt, retuning = pcall(vise.native.call, "AUDIO::IS_RADIO_RETUNING", "->b")
+                if ok_rt and retuning == true then
+                    target_fm = math.max(target_fm, 0.38)
+                end
+            end
+            state.fm_static_smooth = (state.fm_static_smooth or 0.0) + (target_fm - (state.fm_static_smooth or 0.0)) * clamp(dt * 2.2, 0.0, 1.0)
+            out_fm_static = if state.fm_static_smooth > 0.008 then state.fm_static_smooth else 0.0
         else
             want_auto_pause = true
             base_gain = 0.0
@@ -4590,9 +4864,15 @@ local function poll_game_state(dt: number)
         out_muffle = spatial_muffle
         out_acoustic_mode = spatial_acoustic_mode
         out_reverb = spatial_reverb
+        out_native_lpf = spatial_native_lpf
+        out_native_hpf = spatial_native_hpf
+        out_eq0_hz, out_eq0_db, out_eq0_q = spatial_eq0_hz, spatial_eq0_db, spatial_eq0_q
+        out_eq1_hz, out_eq1_db, out_eq1_q = spatial_eq1_hz, spatial_eq1_db, spatial_eq1_q
+        state.fm_static_smooth = 0.0
     elseif not car_only then
         want_auto_pause = false
         base_gain = 1.0
+        out_acoustic_mode = 5
     else
         want_auto_pause = true
         base_gain = 0.0
@@ -4617,6 +4897,13 @@ local function poll_game_state(dt: number)
         or math.abs(out_muffle - last_sent_muffle) > 0.025
         or out_acoustic_mode ~= last_sent_acoustic_mode
         or math.abs(out_reverb - last_sent_reverb) > 0.02
+        or math.abs(out_native_lpf - (state.last_sent_native_lpf or 0)) > 25
+        or math.abs(out_native_hpf - (state.last_sent_native_hpf or 0)) > 20
+        or math.abs(out_fm_static - (state.last_sent_fm_static or 0.0)) > 0.025
+        or math.abs(out_eq0_hz - (state.last_sent_eq0_hz or 0)) > 30
+        or math.abs(out_eq0_db - (state.last_sent_eq0_db or 0.0)) > 0.4
+        or math.abs(out_eq1_hz - (state.last_sent_eq1_hz or 0)) > 30
+        or math.abs(out_eq1_db - (state.last_sent_eq1_db or 0.0)) > 0.4
         or want_auto_pause ~= last_auto_pause
         or game_paused ~= last_sent_game_paused
         or car_only ~= last_sent_car_only
@@ -4626,6 +4913,13 @@ local function poll_game_state(dt: number)
         last_sent_muffle = out_muffle
         last_sent_acoustic_mode = out_acoustic_mode
         last_sent_reverb = out_reverb
+        state.last_sent_native_lpf = out_native_lpf
+        state.last_sent_native_hpf = out_native_hpf
+        state.last_sent_fm_static = out_fm_static
+        state.last_sent_eq0_hz = out_eq0_hz
+        state.last_sent_eq0_db = out_eq0_db
+        state.last_sent_eq1_hz = out_eq1_hz
+        state.last_sent_eq1_db = out_eq1_db
         last_auto_pause = want_auto_pause
         last_sent_game_paused = game_paused
         last_sent_car_only = car_only
@@ -4637,6 +4931,15 @@ local function poll_game_state(dt: number)
                 muffle = out_muffle,
                 acoustic_mode = out_acoustic_mode,
                 reverb = out_reverb,
+                native_lpf = out_native_lpf,
+                native_hpf = out_native_hpf,
+                fm_static = out_fm_static,
+                eq0_hz = out_eq0_hz,
+                eq0_db = out_eq0_db,
+                eq0_q = out_eq0_q,
+                eq1_hz = out_eq1_hz,
+                eq1_db = out_eq1_db,
+                eq1_q = out_eq1_q,
                 auto_pause = want_auto_pause,
                 game_paused = game_paused,
                 car_only = car_only,
@@ -4986,6 +5289,10 @@ local function handle_input()
                 for tidx, pk in pairs(loaded_wheel_pics) do
                     if not in_use[pk] then
                         pcall(g.picture_release, pk)
+                        if type(Guard.pending_pic_releases) ~= "table" then
+                            Guard.pending_pic_releases = {}
+                        end
+                        table.insert(Guard.pending_pic_releases, pk)
                         loaded_wheel_pics[tidx] = nil
                     end
                 end
@@ -5000,7 +5307,9 @@ local function handle_input()
         end
         if MAX_WHEEL_STATIONS > 0 and (switching_live or MAX_WHEEL_STATIONS > antes) then
             wheel_setup_done = false
-            wheel_retry_timer = 0.25
+            wheel_retry_timer = if switching_live then 0.60 else 0.25
+            Guard.pic_retry_left = 4
+            Guard.pic_retry_timer = 1.0
         end
         emit_ui_state()
         emit_cmd({
@@ -5371,4 +5680,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("ViceWaves v0.6.0 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.6.1 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

@@ -35,12 +35,132 @@ use std::time::{Duration, Instant};
 /// Lock-free real-time 3D spatial audio parameters (`pan` in `-1..+1`, `muffle` in `0..1`, `gain` in `0..1.25`,
 /// `acoustic_mode`: `0 = CarCabin`, `1 = ClubPA`, `2 = SmallSpeaker`, `reverb` in `0..0.45`)
 /// shared between the engine command handler and the active `rodio` playback stream.
+/// Nightclub 2x2 DJ Setlist Mixer: alternates 2 famous international club hits <-> 2 Brazilian funks.
+fn is_dance_nightclub_station_id(id: &str) -> bool {
+    matches!(
+        id,
+        "09_Balada_VIP" | "04_Afterhours" | "03_SubZero_140" | "06_Baile_da_Rua" | "01_CDR_2000"
+    )
+}
+
+fn is_club_funk_track(station_id: &str, title: &str, artist: &str, filename: &str) -> bool {
+    if station_id != "06_Baile_da_Rua" && station_id != "09_Balada_VIP" {
+        return false;
+    }
+    let hay = fold_query_text(&format!("{artist} {title} {filename}"));
+    if hay.starts_with("mc ") || hay.contains(" mc ") {
+        return true;
+    }
+    const FUNK_KEYWORDS: &[&str] = &[
+        "funk",
+        "mtg",
+        "montagem",
+        "bregafunk",
+        "brega funk",
+        "dj topo",
+        "rennan da penha",
+        "dennis dj",
+        "pedro sampaio",
+        "niack",
+        "furacao 2000",
+        "gp da zl",
+        "claudinho",
+        "buchecha",
+        "shevchenko",
+        "elloco",
+        "sao paulo",
+        "bololo",
+        "ta ok",
+        "rave dua lipa",
+        "light it up funk",
+        "boyzinho",
+        "leo santana",
+        "omulu",
+        "dada boladao",
+        "tati zaqui",
+        "jhow mc",
+        "luan gomes",
+        "perera dj",
+        "no batidao",
+        "parado no bailao",
+        "gaiola",
+        "sentadao",
+        "pesadao",
+        "talarica",
+    ];
+    FUNK_KEYWORDS.iter().any(|kw| hay.contains(kw))
+}
+
+fn is_club_intl_hit_track(
+    station_id: &str,
+    title: &str,
+    artist: &str,
+    filename: &str,
+    duration_secs: f64,
+) -> bool {
+    if duration_secs > 0.0 && duration_secs < 45.0 {
+        return false;
+    }
+    if is_club_funk_track(station_id, title, artist, filename) {
+        return false;
+    }
+    if station_id == "09_Balada_VIP" || station_id == "04_Afterhours" {
+        return true;
+    }
+    if station_id == "06_Baile_da_Rua" {
+        let hay = fold_query_text(&format!("{artist} {title} {filename}"));
+        const INTL_BANGERS: &[&str] = &[
+            "in da club",
+            "fe!n",
+            "sicko mode",
+            "niggas in paris",
+            "industry baby",
+            "carnival",
+            "hotline bling",
+            "rockstar",
+            "we dem boyz",
+            "black magic",
+        ];
+        return INTL_BANGERS.iter().any(|kw| hay.contains(kw));
+    }
+    false
+}
+
+fn shuffle_pairs_avoiding(
+    bag: &mut Vec<(usize, usize)>,
+    rng_state: &mut u64,
+    avoid_first: Option<(usize, usize)>,
+) {
+    let n = bag.len();
+    if n > 1 {
+        for i in (1..n).rev() {
+            let j = (xorshift64(rng_state) as usize) % (i + 1);
+            bag.swap(i, j);
+        }
+        // `pop()` takes from the end of `bag`, so avoid putting `avoid_first` at `n - 1`.
+        if let Some(av) = avoid_first {
+            if bag[n - 1] == av {
+                bag.swap(0, n - 1);
+            }
+        }
+    }
+}
+
 struct SpatialControl {
     pan_bits: AtomicU32,
     muffle_bits: AtomicU32,
     gain_bits: AtomicU32,
     acoustic_mode: AtomicU32,
     reverb_bits: AtomicU32,
+    native_lpf_hz: AtomicU32,
+    native_hpf_hz: AtomicU32,
+    fm_static_bits: AtomicU32,
+    eq0_hz: AtomicU32,
+    eq0_db_bits: AtomicU32,
+    eq0_q_bits: AtomicU32,
+    eq1_hz: AtomicU32,
+    eq1_db_bits: AtomicU32,
+    eq1_q_bits: AtomicU32,
     vocal_pocket_bits: AtomicU32,
     voice_env_bits: AtomicU32,
     pos_bits: AtomicU64,
@@ -61,6 +181,15 @@ impl SpatialControl {
             gain_bits: AtomicU32::new(1.0f32.to_bits()),
             acoustic_mode: AtomicU32::new(0),
             reverb_bits: AtomicU32::new(0.0f32.to_bits()),
+            native_lpf_hz: AtomicU32::new(0),
+            native_hpf_hz: AtomicU32::new(0),
+            fm_static_bits: AtomicU32::new(0.0f32.to_bits()),
+            eq0_hz: AtomicU32::new(0),
+            eq0_db_bits: AtomicU32::new(0.0f32.to_bits()),
+            eq0_q_bits: AtomicU32::new(1.0f32.to_bits()),
+            eq1_hz: AtomicU32::new(0),
+            eq1_db_bits: AtomicU32::new(0.0f32.to_bits()),
+            eq1_q_bits: AtomicU32::new(1.0f32.to_bits()),
             vocal_pocket_bits: AtomicU32::new(0.0f32.to_bits()),
             voice_env_bits: AtomicU32::new(0.0f32.to_bits()),
             pos_bits: AtomicU64::new(0.0f64.to_bits()),
@@ -82,9 +211,54 @@ impl SpatialControl {
         self.gain_bits
             .store(gain.clamp(0.0, 1.65).to_bits(), Ordering::Relaxed);
         self.acoustic_mode
-            .store((acoustic_mode as u32).min(2), Ordering::Relaxed);
+            .store((acoustic_mode as u32).min(5), Ordering::Relaxed);
         self.reverb_bits
             .store(reverb.clamp(0.0, 0.45).to_bits(), Ordering::Relaxed);
+    }
+
+    fn set_native_filters(&self, lpf_hz: u32, hpf_hz: u32) {
+        self.native_lpf_hz.store(lpf_hz, Ordering::Relaxed);
+        self.native_hpf_hz.store(hpf_hz, Ordering::Relaxed);
+    }
+
+    fn load_native_filters(&self) -> (u32, u32) {
+        (
+            self.native_lpf_hz.load(Ordering::Relaxed),
+            self.native_hpf_hz.load(Ordering::Relaxed),
+        )
+    }
+
+    fn set_fm_static(&self, level: f32) {
+        self.fm_static_bits
+            .store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load_fm_static(&self) -> f32 {
+        f32::from_bits(self.fm_static_bits.load(Ordering::Relaxed))
+    }
+
+    fn set_native_eq(&self, eq: (u16, f32, f32, u16, f32, f32)) {
+        self.eq0_hz.store(eq.0 as u32, Ordering::Relaxed);
+        self.eq0_db_bits
+            .store(eq.1.clamp(-18.0, 12.0).to_bits(), Ordering::Relaxed);
+        self.eq0_q_bits
+            .store(eq.2.clamp(0.25, 10.0).to_bits(), Ordering::Relaxed);
+        self.eq1_hz.store(eq.3 as u32, Ordering::Relaxed);
+        self.eq1_db_bits
+            .store(eq.4.clamp(-18.0, 12.0).to_bits(), Ordering::Relaxed);
+        self.eq1_q_bits
+            .store(eq.5.clamp(0.25, 10.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load_native_eq(&self) -> (u16, f32, f32, u16, f32, f32) {
+        (
+            self.eq0_hz.load(Ordering::Relaxed) as u16,
+            f32::from_bits(self.eq0_db_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.eq0_q_bits.load(Ordering::Relaxed)),
+            self.eq1_hz.load(Ordering::Relaxed) as u16,
+            f32::from_bits(self.eq1_db_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.eq1_q_bits.load(Ordering::Relaxed)),
+        )
     }
 
     fn load(&self) -> (f32, f32, f32) {
@@ -100,7 +274,7 @@ impl SpatialControl {
             f32::from_bits(self.pan_bits.load(Ordering::Relaxed)),
             f32::from_bits(self.muffle_bits.load(Ordering::Relaxed)),
             f32::from_bits(self.gain_bits.load(Ordering::Relaxed)),
-            self.acoustic_mode.load(Ordering::Relaxed).min(2) as u8,
+            self.acoustic_mode.load(Ordering::Relaxed).min(5) as u8,
             f32::from_bits(self.reverb_bits.load(Ordering::Relaxed)),
         )
     }
@@ -977,10 +1151,10 @@ fn station_isolates_dj_cast(stations_dir: &Path, st: &Station) -> bool {
 }
 
 /// Returns `true` when DJ vinhetas are allowed for the current playback mode.
-/// Only personal listening (`CarCabin` / `Headphones`, `acoustic_mode == 0`) allows DJ voices.
-/// Nightclubs (`in_club`, `ClubPA = 1`) and street/party speakers (`SmallSpeaker = 2`) play non-stop music.
+/// Personal listening (`CarCabin = 0`, `Headphones = 5`) allows DJ voices.
+/// Nightclubs (`in_club`, `ClubPA = 1`) and world/venue speakers (`2..=4`) play non-stop music.
 fn allow_vinhetas_for_mode(in_club: bool, acoustic_mode: u8) -> bool {
-    !in_club && acoustic_mode == 0
+    !in_club && matches!(acoustic_mode, 0 | 5)
 }
 
 /// Maps visible grid stations (after category filter + scroll row) into the 12 tile canvas slots
@@ -1540,6 +1714,60 @@ impl ClubReverb {
     }
 }
 
+const ROOM_COMB_TUNING: [f32; 4] = [521.0, 587.0, 653.0, 719.0];
+const ROOM_ALLPASS_TUNING: [f32; 2] = [241.0, 193.0];
+const ROOM_STEREO_SPREAD: f32 = 17.0;
+const ROOM_COMB_FEEDBACK: f32 = 0.62;
+const ROOM_COMB_DAMP: f32 = 0.48;
+
+/// Short architectural stereo room reverb (RT60 ~0.35 s) for bars, lounges, shops,
+/// indoor table speakers, and tight closed car cabins — kept completely separate from `ClubReverb`.
+struct RoomReverb {
+    combs_l: [ClubComb; 4],
+    combs_r: [ClubComb; 4],
+    ap_l: [ClubAllpass; 2],
+    ap_r: [ClubAllpass; 2],
+    hp_state: f32,
+    hp_alpha: f32,
+}
+
+impl RoomReverb {
+    fn new(sample_rate: u32) -> Box<Self> {
+        let scale = (sample_rate.max(22_050) as f32 / 44_100.0).clamp(0.5, 1.15);
+        let len = |n: f32| (n * scale) as usize;
+        Box::new(Self {
+            combs_l: ROOM_COMB_TUNING.map(|n| ClubComb::new(len(n))),
+            combs_r: ROOM_COMB_TUNING.map(|n| ClubComb::new(len(n + ROOM_STEREO_SPREAD))),
+            ap_l: ROOM_ALLPASS_TUNING.map(|n| ClubAllpass::new(len(n))),
+            ap_r: ROOM_ALLPASS_TUNING.map(|n| ClubAllpass::new(len(n + ROOM_STEREO_SPREAD))),
+            hp_state: 0.0,
+            hp_alpha: one_pole_alpha(240.0, sample_rate),
+        })
+    }
+
+    #[inline]
+    fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let mono = 0.5 * (l + r);
+        self.hp_state += self.hp_alpha * (mono - self.hp_state);
+        let input = (mono - self.hp_state) * 0.115;
+        let mut wl = 0.0f32;
+        let mut wr = 0.0f32;
+        for c in &mut self.combs_l {
+            wl += c.tick(input, ROOM_COMB_FEEDBACK, ROOM_COMB_DAMP);
+        }
+        for c in &mut self.combs_r {
+            wr += c.tick(input, ROOM_COMB_FEEDBACK, ROOM_COMB_DAMP);
+        }
+        for a in &mut self.ap_l {
+            wl = a.tick(wl);
+        }
+        for a in &mut self.ap_r {
+            wr = a.tick(wr);
+        }
+        (wl, wr)
+    }
+}
+
 /// Scans up to `max_scan_secs` of an audio source in 20 ms windows to find the first
 /// sustained audible audio (`rms >= 0.012` for 40 ms). Returns `0.0` for normal tracks
 /// starting before 1.4 s, or `(audible_secs - 0.20)` so long dead/fade-in intros are skipped.
@@ -1729,6 +1957,16 @@ struct SpatialSource<S> {
     tail_env: f32,
     tail_fade_frames: u32,
     club_reverb: Option<Box<ClubReverb>>,
+    room_reverb: Option<Box<RoomReverb>>,
+    eq0_l: Biquad,
+    eq0_r: Biquad,
+    eq1_l: Biquad,
+    eq1_r: Biquad,
+    last_eq_cfg: (u16, i32, i32, u16, i32, i32),
+    smooth_fm_static: f32,
+    fm_rng: u32,
+    fm_hp: f32,
+    fm_lp: f32,
     pending_right: Option<f32>,
     last_glitch_seq: u32,
     glitch_frames_left: u32,
@@ -1813,6 +2051,16 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             tail_env: 0.15,
             tail_fade_frames: 0,
             club_reverb: None,
+            room_reverb: None,
+            eq0_l: Biquad::identity(),
+            eq0_r: Biquad::identity(),
+            eq1_l: Biquad::identity(),
+            eq1_r: Biquad::identity(),
+            last_eq_cfg: (0, 0, 100, 0, 0, 100),
+            smooth_fm_static: 0.0,
+            fm_rng: 0xA51F_91D3,
+            fm_hp: 0.0,
+            fm_lp: 0.0,
             pending_right: None,
             last_glitch_seq: init_glitch_seq,
             glitch_frames_left: 0,
@@ -1900,6 +2148,40 @@ impl Biquad {
             b2: 1.0,
             a1: (2.0 * (k * k - 1.0) / a0) as f32,
             a2: ((1.0 - k / q + k * k) / a0) as f32,
+            ..Default::default()
+        }
+    }
+
+    fn identity() -> Self {
+        Self {
+            b0: 1.0,
+            ..Default::default()
+        }
+    }
+
+    /// RBJ Audio EQ Cookbook peaking parametric EQ band (mirrors RAGE voice `+0x35C..+0x37B`).
+    fn peaking(sample_rate: u32, freq_hz: f32, q: f32, gain_db: f32) -> Self {
+        let fs = sample_rate.max(8_000) as f64;
+        if !freq_hz.is_finite()
+            || !q.is_finite()
+            || !gain_db.is_finite()
+            || gain_db.abs() < 0.25
+            || freq_hz < 30.0
+            || freq_hz > (fs as f32) * 0.45
+        {
+            return Self::identity();
+        }
+        let a = 10.0f64.powf((gain_db.clamp(-18.0, 12.0) as f64) / 40.0);
+        let w0 = std::f64::consts::TAU * (freq_hz as f64) / fs;
+        let alpha = w0.sin() / (2.0 * (q.clamp(0.25, 10.0) as f64));
+        let cos_w0 = w0.cos();
+        let a0 = 1.0 + alpha / a;
+        Self {
+            b0: ((1.0 + alpha * a) / a0) as f32,
+            b1: ((-2.0 * cos_w0) / a0) as f32,
+            b2: ((1.0 - alpha * a) / a0) as f32,
+            a1: ((-2.0 * cos_w0) / a0) as f32,
+            a2: ((1.0 - alpha / a) / a0) as f32,
             ..Default::default()
         }
     }
@@ -2074,7 +2356,11 @@ fn downmix_to_stereo(frame: &[f32]) -> (f32, f32) {
 /// to near-silence while the other spikes.
 #[inline]
 fn balanced_spatial_pan_gains(pan: f32, target_mode: u8) -> (f32, f32) {
-    let depth = if target_mode == 1 { 0.26 } else { 0.38 };
+    let depth = match target_mode {
+        1 => 0.26,
+        3 => 0.30,
+        _ => 0.38,
+    };
     let eff = pan.clamp(-1.0, 1.0) * depth;
     let angle = (eff + 1.0) * core::f32::consts::FRAC_PI_4;
     let norm = 1.0 / (1.0 + 0.16 * eff.abs());
@@ -2259,20 +2545,56 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         self.smooth_reverb += 0.00035 * (target_reverb - self.smooth_reverb);
 
         let sr_f = self.sample_rate.max(8_000) as f32;
+        let (native_lpf_hz, native_hpf_hz) = self.ctrl.load_native_filters();
 
         // 1. Acoustic Frequency Contour by playback environment:
-        //    * Mode 0 (CarCabin): 35 Hz HPF + ~14 kHz FM receiver contour
-        //    * Mode 1 (ClubPA):   28 Hz HPF + wide crisp highs + 115 Hz sub-bass extraction
-        //    * Mode 2 (Speaker):  115 Hz HPF for realistic small speaker dispersion
-        // HF contour cutoffs are now real Hz at the file's own sample rate (the former fixed
-        // alphas 0.78/0.88/0.82 meant ~10.6 kHz in the car at 44.1 kHz — audibly dull).
-        let (hp_num, hf_cut_hz) = match target_mode {
-            1 => (176.0, 18_500.0),
-            2 => (1634.0, 5_800.0),
-            _ => (220.0, 16_500.0),
+        //    * Mode 0 (CarCabin):     40 Hz HPF + ~16.2 kHz automotive contour
+        //    * Mode 1 (ClubPA):       28 Hz HPF + wide crisp highs + 102 Hz sub-bass (UNCHANGED)
+        //    * Mode 2 (SmallSpeaker): 2-pole HPF + 5.8 kHz dispersion (UNCHANGED)
+        //    * Mode 3 (VenueAmbient): 105 Hz HPF + 9.2 kHz ceiling/wall PA (or live RAGE cutoffs)
+        //    * Mode 4 (OutdoorPA):    135 Hz HPF + 11.8 kHz open-air PA (or live RAGE cutoffs)
+        //    * Mode 5 (Headphones):   24 Hz HPF + 19.5 kHz transparent personal stereo
+        let hpf_alpha = |hz: f32| (1.0 - (-core::f32::consts::TAU * hz / sr_f).exp()).clamp(0.001, 0.25);
+        let (hp_coeff, hf_cut_hz) = match target_mode {
+            1 => ((176.0 / sr_f).clamp(0.002, 0.06), 18_500.0),
+            2 => {
+                let lp_hz = if native_lpf_hz >= 300 {
+                    (native_lpf_hz as f32).min(5_800.0)
+                } else {
+                    5_800.0
+                };
+                ((1634.0 / sr_f).clamp(0.002, 0.06), lp_hz)
+            }
+            3 => {
+                let hp_hz = if native_hpf_hz >= 40 {
+                    (native_hpf_hz as f32).clamp(40.0, 900.0)
+                } else {
+                    105.0
+                };
+                let lp_hz = if native_lpf_hz >= 300 {
+                    (native_lpf_hz as f32).min(11_500.0)
+                } else {
+                    9_200.0
+                };
+                (hpf_alpha(hp_hz), lp_hz)
+            }
+            4 => {
+                let hp_hz = if native_hpf_hz >= 40 {
+                    (native_hpf_hz as f32).clamp(40.0, 900.0)
+                } else {
+                    135.0
+                };
+                let lp_hz = if native_lpf_hz >= 300 {
+                    (native_lpf_hz as f32).min(13_500.0)
+                } else {
+                    11_800.0
+                };
+                (hpf_alpha(hp_hz), lp_hz)
+            }
+            5 => (hpf_alpha(24.0), 19_500.0),
+            _ => (hpf_alpha(40.0), 16_200.0),
         };
         let hf_alpha = one_pole_alpha(hf_cut_hz, self.sample_rate);
-        let hp_coeff = (hp_num / sr_f).clamp(0.002, 0.06);
         self.hp_l += hp_coeff * (raw_l - self.hp_l);
         self.hp_r += hp_coeff * (raw_r - self.hp_r);
         let mut clean_l = raw_l - self.hp_l;
@@ -2301,14 +2623,29 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         self.fm_l += hf_alpha * (clean_l - self.fm_l);
         self.fm_r += hf_alpha * (clean_r - self.fm_r);
 
-        let (body_l, body_r) = if target_mode == 2 {
-            // Subtle midrange radio-body split (~900 Hz) for a genuine table-speaker timbre.
-            let mid_alpha = one_pole_alpha(900.0, self.sample_rate);
-            self.spk_mid_l += mid_alpha * (self.fm_l - self.spk_mid_l);
-            self.spk_mid_r += mid_alpha * (self.fm_r - self.spk_mid_r);
-            (self.fm_l - self.spk_mid_l, self.fm_r - self.spk_mid_r)
-        } else {
-            (0.0, 0.0)
+        let (body_l, body_r) = match target_mode {
+            2 => {
+                // Subtle midrange radio-body split (~900 Hz) for a genuine table-speaker timbre.
+                let mid_alpha = one_pole_alpha(900.0, self.sample_rate);
+                self.spk_mid_l += mid_alpha * (self.fm_l - self.spk_mid_l);
+                self.spk_mid_r += mid_alpha * (self.fm_r - self.spk_mid_r);
+                (self.fm_l - self.spk_mid_l, self.fm_r - self.spk_mid_r)
+            }
+            3 => {
+                // Warm architectural ceiling/wall PA presence (~1.2 kHz).
+                let mid_alpha = one_pole_alpha(1_200.0, self.sample_rate);
+                self.spk_mid_l += mid_alpha * (self.fm_l - self.spk_mid_l);
+                self.spk_mid_r += mid_alpha * (self.fm_r - self.spk_mid_r);
+                (self.fm_l - self.spk_mid_l, self.fm_r - self.spk_mid_r)
+            }
+            4 => {
+                // Light open-air PA projection (~1.4 kHz).
+                let mid_alpha = one_pole_alpha(1_400.0, self.sample_rate);
+                self.spk_mid_l += mid_alpha * (self.fm_l - self.spk_mid_l);
+                self.spk_mid_r += mid_alpha * (self.fm_r - self.spk_mid_r);
+                (self.fm_l - self.spk_mid_l, self.fm_r - self.spk_mid_r)
+            }
+            _ => (0.0, 0.0),
         };
 
         let (club_air_hi_l, club_air_hi_r) = if target_mode == 1 {
@@ -2376,6 +2713,39 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         let norm_sub_r = self.sub_r * self.norm_gain * fade_gain;
         let norm_sub_mono = 0.5 * (norm_sub_l + norm_sub_r);
 
+        // Live RAGE 2-band parametric EQ (`0x051729D0`: `+0x35C..+0x37B`), applied AFTER AGC
+        // so loudness normalization never fights RAGE's tonal cuts/boosts. Bypassed in ClubPA Mode 1.
+        if target_mode != 1 {
+            if (self.frames_played & 63) == 0 || self.frames_played <= 1 {
+                let (h0, d0, q0, h1, d1, q1) = self.ctrl.load_native_eq();
+                let key = (
+                    h0,
+                    (d0 * 10.0).round() as i32,
+                    (q0 * 20.0).round() as i32,
+                    h1,
+                    (d1 * 10.0).round() as i32,
+                    (q1 * 20.0).round() as i32,
+                );
+                if key != self.last_eq_cfg {
+                    self.last_eq_cfg = key;
+                    let b0 = Biquad::peaking(self.sample_rate, h0 as f32, q0, d0);
+                    let b1 = Biquad::peaking(self.sample_rate, h1 as f32, q1, d1);
+                    self.eq0_l = b0;
+                    self.eq0_r = b0;
+                    self.eq1_l = b1;
+                    self.eq1_r = b1;
+                }
+            }
+            if self.last_eq_cfg.0 > 0 && self.last_eq_cfg.1.abs() >= 3 {
+                norm_l = soft_limit(self.eq0_l.tick(norm_l));
+                norm_r = soft_limit(self.eq0_r.tick(norm_r));
+            }
+            if self.last_eq_cfg.3 > 0 && self.last_eq_cfg.4.abs() >= 3 {
+                norm_l = soft_limit(self.eq1_l.tick(norm_l));
+                norm_r = soft_limit(self.eq1_r.tick(norm_r));
+            }
+        }
+
         // Nightclub PA v2: mono-coherent sub-bass array + crisp line-array air + HPF hall reverb
         if target_mode == 1 {
             let floor_sub = (1.0 - self.smooth_muffle * 0.72).clamp(0.28, 1.0);
@@ -2411,6 +2781,60 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             let mono = 0.5 * (norm_l + norm_r);
             norm_l = norm_l * 0.25 + mono * 0.75;
             norm_r = norm_r * 0.25 + mono * 0.75;
+            let rev_mix = (self.smooth_reverb * (1.0 - self.smooth_muffle * 0.65)).clamp(0.0, 0.22);
+            if rev_mix > 0.004 {
+                let reverb = self
+                    .room_reverb
+                    .get_or_insert_with(|| RoomReverb::new(self.sample_rate));
+                let (wet_l, wet_r) = reverb.process(norm_l, norm_r);
+                norm_l = soft_limit(norm_l * (1.0 - rev_mix * 0.14) + wet_l * rev_mix);
+                norm_r = soft_limit(norm_r * (1.0 - rev_mix * 0.14) + wet_r * rev_mix);
+            }
+        } else if target_mode == 3 {
+            // VenueAmbient (bars, lounges, diners, shops): warm wall/ceiling PA + short room reverb.
+            let mid_scale = self.norm_gain * fade_gain * 0.10;
+            norm_l = soft_limit(norm_l + body_l * mid_scale);
+            norm_r = soft_limit(norm_r + body_r * mid_scale);
+            let mono = 0.5 * (norm_l + norm_r);
+            norm_l = norm_l * 0.54 + mono * 0.46;
+            norm_r = norm_r * 0.54 + mono * 0.46;
+            let rev_mix = (self.smooth_reverb * (1.0 - self.smooth_muffle * 0.68)).clamp(0.0, 0.36);
+            if rev_mix > 0.004 {
+                let reverb = self
+                    .room_reverb
+                    .get_or_insert_with(|| RoomReverb::new(self.sample_rate));
+                let (wet_l, wet_r) = reverb.process(norm_l, norm_r);
+                norm_l = soft_limit(norm_l * (1.0 - rev_mix * 0.18) + wet_l * rev_mix);
+                norm_r = soft_limit(norm_r * (1.0 - rev_mix * 0.18) + wet_r * rev_mix);
+            }
+        } else if target_mode == 4 {
+            // OutdoorPA (patios, beach bars, outdoor event speakers): fuller open-air projection.
+            let mid_scale = self.norm_gain * fade_gain * 0.08;
+            norm_l = soft_limit(norm_l + body_l * mid_scale);
+            norm_r = soft_limit(norm_r + body_r * mid_scale);
+            let mono = 0.5 * (norm_l + norm_r);
+            norm_l = norm_l * 0.42 + mono * 0.58;
+            norm_r = norm_r * 0.42 + mono * 0.58;
+            let rev_mix = self.smooth_reverb.clamp(0.0, 0.12);
+            if rev_mix > 0.004 {
+                let reverb = self
+                    .room_reverb
+                    .get_or_insert_with(|| RoomReverb::new(self.sample_rate));
+                let (wet_l, wet_r) = reverb.process(norm_l, norm_r);
+                norm_l = soft_limit(norm_l * (1.0 - rev_mix * 0.10) + wet_l * rev_mix);
+                norm_r = soft_limit(norm_r * (1.0 - rev_mix * 0.10) + wet_r * rev_mix);
+            }
+        } else if target_mode == 0 && self.smooth_muffle < 0.10 {
+            // Subtle closed car cabin reflection when doors/roof are closed.
+            let rev_mix = self.smooth_reverb.clamp(0.0, 0.08);
+            if rev_mix > 0.004 {
+                let reverb = self
+                    .room_reverb
+                    .get_or_insert_with(|| RoomReverb::new(self.sample_rate));
+                let (wet_l, wet_r) = reverb.process(norm_l, norm_r);
+                norm_l = soft_limit(norm_l * (1.0 - rev_mix * 0.08) + wet_l * rev_mix);
+                norm_r = soft_limit(norm_r * (1.0 - rev_mix * 0.08) + wet_r * rev_mix);
+            }
         }
 
         // Real-time Broadcast FM v2 voice-activity envelope + Vocal-Pocket EQ + radialista pause swell.
@@ -2497,6 +2921,40 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             norm_l = soft_limit(norm_l * stutter_g + st);
             norm_r = soft_limit(norm_r * stutter_g + st * 0.92);
             self.glitch_frames_left -= 1;
+        }
+
+        // Organic weak-signal FM static for tunnels, underground garages, severe storms & dial retuning.
+        // Bypassed in ClubPA Mode 1 (nightclub sound systems are never affected by FM reception).
+        let target_fm = if target_mode == 1 {
+            0.0
+        } else {
+            self.ctrl.load_fm_static()
+        };
+        let fm_a = if target_fm > self.smooth_fm_static {
+            (1.0 / (0.12 * sr_f)).clamp(0.0001, 0.02)
+        } else {
+            (1.0 / (0.32 * sr_f)).clamp(0.00005, 0.01)
+        };
+        self.smooth_fm_static += fm_a * (target_fm - self.smooth_fm_static);
+        if target_mode != 1 && self.smooth_fm_static > 0.005 {
+            let mut s = self.fm_rng;
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            self.fm_rng = s;
+            let white = ((s & 0xFFFF) as f32 / 32_768.0) - 1.0;
+            let hp_a = one_pole_alpha(900.0, self.sample_rate);
+            let lp_a = one_pole_alpha(5_200.0, self.sample_rate);
+            self.fm_hp += hp_a * (white - self.fm_hp);
+            let bp = white - self.fm_hp;
+            self.fm_lp += lp_a * (bp - self.fm_lp);
+            let depth = self.smooth_fm_static.clamp(0.0, 1.0);
+            let hiss = self.fm_lp * (0.045 * depth);
+            let sig_keep = 1.0 - 0.16 * depth;
+            let mono_blend = 0.55 * depth;
+            let m = 0.5 * (norm_l + norm_r);
+            norm_l = soft_limit((norm_l * (1.0 - mono_blend) + m * mono_blend) * sig_keep + hiss);
+            norm_r = soft_limit((norm_r * (1.0 - mono_blend) + m * mono_blend) * sig_keep + hiss * 0.94);
         }
 
         // Clean stereo path inside vehicle cabin / headphones (or dead-ahead on dancefloor)
@@ -2724,6 +3182,24 @@ pub enum PlayerCmd {
         acoustic_mode: u8,
         #[serde(default)]
         reverb: f32,
+        #[serde(default)]
+        native_lpf: u32,
+        #[serde(default)]
+        native_hpf: u32,
+        #[serde(default)]
+        fm_static: f32,
+        #[serde(default)]
+        eq0_hz: u16,
+        #[serde(default)]
+        eq0_db: f32,
+        #[serde(default)]
+        eq0_q: f32,
+        #[serde(default)]
+        eq1_hz: u16,
+        #[serde(default)]
+        eq1_db: f32,
+        #[serde(default)]
+        eq1_q: f32,
     },
     SetContext {
         #[serde(default = "default_unknown_hour")]
@@ -2873,6 +3349,17 @@ pub struct PlaybackSnapshot {
     pub we_vol: f32,
     pub we_indoor: bool,
     pub we_seq: u64,
+    pub we_vt_kind: u8,
+    pub we_lpf_hz: u32,
+    pub we_hpf_hz: u32,
+    pub we_env_wet: f32,
+    pub we_occ_pct: u8,
+    pub we_eq0_hz: u16,
+    pub we_eq0_db: f32,
+    pub we_eq0_q: f32,
+    pub we_eq1_hz: u16,
+    pub we_eq1_db: f32,
+    pub we_eq1_q: f32,
     pub track_index: usize,
     pub track_count: usize,
     pub elapsed: f64,
@@ -2970,6 +3457,10 @@ struct EngineState {
     outgoing_sink: Option<Sink>,
     outgoing_spatial: Arc<SpatialControl>,
     pending_club_mix_in: bool,
+    club_set_slot: u8,
+    club_intl_bag: Vec<(usize, usize)>,
+    club_funk_bag: Vec<(usize, usize)>,
+    club_last_picked: Option<(usize, usize)>,
     vinheta_sink: Option<Sink>,
     vinheta_duration: f64,
     vinheta_title: String,
@@ -2980,6 +3471,10 @@ struct EngineState {
     last_muffle: f32,
     last_acoustic_mode: u8,
     last_reverb: f32,
+    last_native_lpf: u32,
+    last_native_hpf: u32,
+    last_fm_static: f32,
+    last_eq: (u16, f32, f32, u16, f32, f32),
     last_heartbeat: u64,
     last_heartbeat_at: Instant,
     // Dirty-tracking keys so UI canvases only re-rasterize when something actually changed
@@ -3172,6 +3667,10 @@ impl EngineState {
             outgoing_sink: None,
             outgoing_spatial: Arc::new(SpatialControl::new()),
             pending_club_mix_in: false,
+            club_set_slot: 0,
+            club_intl_bag: Vec::new(),
+            club_funk_bag: Vec::new(),
+            club_last_picked: None,
             vinheta_sink: None,
             vinheta_duration: 0.0,
             vinheta_title: String::new(),
@@ -3182,6 +3681,10 @@ impl EngineState {
             last_muffle: 0.0,
             last_acoustic_mode: 0,
             last_reverb: 0.0,
+            last_native_lpf: 0,
+            last_native_hpf: 0,
+            last_fm_static: 0.0,
+            last_eq: (0, 0.0, 1.0, 0, 0.0, 1.0),
             last_heartbeat: 0,
             last_heartbeat_at: Instant::now(),
             last_header_key: String::new(),
@@ -3921,6 +4424,12 @@ impl EngineState {
 
     fn sync_spatial_controls(&self) {
         let main_gain = self.duck * self.music_dj_duck * self.crash_dip_gain();
+        let is_podcast = self
+            .active_station_idx
+            .and_then(|i| self.stations.get(i))
+            .map(|s| s.mode == StationMode::Podcast)
+            .unwrap_or(false);
+        let eff_fm = if is_podcast { 0.0 } else { self.last_fm_static };
         self.spatial.set_full(
             self.last_pan,
             self.last_muffle,
@@ -3928,6 +4437,10 @@ impl EngineState {
             self.last_acoustic_mode,
             self.last_reverb,
         );
+        self.spatial
+            .set_native_filters(self.last_native_lpf, self.last_native_hpf);
+        self.spatial.set_fm_static(eff_fm);
+        self.spatial.set_native_eq(self.last_eq);
         self.outgoing_spatial.set_full(
             self.last_pan,
             self.last_muffle,
@@ -3935,6 +4448,10 @@ impl EngineState {
             self.last_acoustic_mode,
             self.last_reverb,
         );
+        self.outgoing_spatial
+            .set_native_filters(self.last_native_lpf, self.last_native_hpf);
+        self.outgoing_spatial.set_fm_static(eff_fm);
+        self.outgoing_spatial.set_native_eq(self.last_eq);
         self.vinheta_spatial.set_full(
             self.last_pan,
             self.last_muffle,
@@ -3944,6 +4461,10 @@ impl EngineState {
             self.last_acoustic_mode,
             self.last_reverb,
         );
+        self.vinheta_spatial
+            .set_native_filters(self.last_native_lpf, self.last_native_hpf);
+        self.vinheta_spatial.set_fm_static(eff_fm);
+        self.vinheta_spatial.set_native_eq(self.last_eq);
         let vp = if self.vinheta_sink.is_some()
             && self.pending_voice_play_at.is_none()
             && !self.is_in_club_playback()
@@ -4053,6 +4574,70 @@ impl EngineState {
         active_is_club_station
             || self.game_ctx.speaker_active
             || !allow_vinhetas_for_mode(self.game_ctx.in_club, self.last_acoustic_mode)
+    }
+
+    fn is_dance_nightclub_mode(&self) -> bool {
+        if !(self.game_ctx.in_club || self.last_acoustic_mode == 1) {
+            return false;
+        }
+        self.active_station_idx
+            .and_then(|i| self.stations.get(i))
+            .map(|s| is_dance_nightclub_station_id(&s.id))
+            .unwrap_or(false)
+    }
+
+    fn refill_club_bags_if_needed(&mut self, want_funk: bool) {
+        if want_funk && self.club_funk_bag.is_empty() {
+            let mut items = Vec::new();
+            for (sidx, st) in self.stations.iter().enumerate() {
+                for (tidx, tr) in st.tracks.iter().enumerate() {
+                    if tr.duration_secs > 0.0 && tr.duration_secs < 45.0 {
+                        continue;
+                    }
+                    let fname = tr.path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if is_club_funk_track(&st.id, &tr.title, &tr.artist, fname) {
+                        items.push((sidx, tidx));
+                    }
+                }
+            }
+            shuffle_pairs_avoiding(&mut items, &mut self.rng_state, self.club_last_picked);
+            self.club_funk_bag = items;
+        } else if !want_funk && self.club_intl_bag.is_empty() {
+            let mut items = Vec::new();
+            for (sidx, st) in self.stations.iter().enumerate() {
+                for (tidx, tr) in st.tracks.iter().enumerate() {
+                    let fname = tr.path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if is_club_intl_hit_track(&st.id, &tr.title, &tr.artist, fname, tr.duration_secs) {
+                        items.push((sidx, tidx));
+                    }
+                }
+            }
+            shuffle_pairs_avoiding(&mut items, &mut self.rng_state, self.club_last_picked);
+            self.club_intl_bag = items;
+        }
+    }
+
+    fn pick_next_club_2x2_track(&mut self) -> Option<(usize, usize)> {
+        let want_funk = (self.club_set_slot % 4) >= 2;
+        self.refill_club_bags_if_needed(want_funk);
+        let mut pick = if want_funk {
+            self.club_funk_bag.pop()
+        } else {
+            self.club_intl_bag.pop()
+        };
+        if pick.is_none() {
+            self.refill_club_bags_if_needed(!want_funk);
+            pick = if want_funk {
+                self.club_intl_bag.pop()
+            } else {
+                self.club_funk_bag.pop()
+            };
+        }
+        if let Some(p) = pick {
+            self.club_set_slot = (self.club_set_slot + 1) % 4;
+            self.club_last_picked = Some(p);
+        }
+        pick
     }
 
     fn cancel_active_vinheta_for_club(&mut self) {
@@ -4746,6 +5331,9 @@ impl EngineState {
         let (pan, muffle, gain, mode, reverb) = self.spatial.load_full();
         let fresh_spatial = Arc::new(SpatialControl::new());
         fresh_spatial.set_full(pan, muffle, gain, mode, reverb);
+        fresh_spatial.set_native_filters(self.last_native_lpf, self.last_native_hpf);
+        fresh_spatial.set_fm_static(self.last_fm_static);
+        fresh_spatial.set_native_eq(self.last_eq);
         self.outgoing_spatial = std::mem::replace(&mut self.spatial, fresh_spatial);
         self.outgoing_sink = self.sink.take();
         self.pending_club_mix_in = true;
@@ -5367,6 +5955,24 @@ impl EngineState {
             return;
         }
 
+        if delta > 0 && self.is_dance_nightclub_mode() {
+            if let Some((pick_sidx, pick_tidx)) = self.pick_next_club_2x2_track() {
+                if let Some(track) = self
+                    .stations
+                    .get(pick_sidx)
+                    .and_then(|s| s.tracks.get(pick_tidx))
+                    .cloned()
+                {
+                    // Keep `active_station_idx` unchanged so `luau/vicewaves.luau` never fights club station sync!
+                    if self.play_track_info(&track, 0.0, false, false, true) {
+                        self.track_index = pick_tidx;
+                        self.mark_state_dirty();
+                        return;
+                    }
+                }
+            }
+        }
+
         if allow_vinheta
             && !self.is_in_club_playback()
             && delta.abs() == 1
@@ -5622,6 +6228,10 @@ impl EngineState {
         muffle: f32,
         acoustic_mode: u8,
         reverb: f32,
+        native_lpf: u32,
+        native_hpf: u32,
+        fm_static: f32,
+        eq: (u16, f32, f32, u16, f32, f32),
     ) {
         if let Some(co) = car_only {
             self.car_only = co;
@@ -5647,6 +6257,10 @@ impl EngineState {
         self.last_muffle = muffle;
         self.last_acoustic_mode = acoustic_mode;
         self.last_reverb = reverb;
+        self.last_native_lpf = native_lpf;
+        self.last_native_hpf = native_hpf;
+        self.last_fm_static = fm_static.clamp(0.0, 1.0);
+        self.last_eq = eq;
         self.sync_spatial_controls();
         if self.is_in_club_playback() {
             self.cancel_active_vinheta_for_club();
@@ -5746,7 +6360,7 @@ impl EngineState {
                 + JUMP_COMMENT_DELAY_SPAN_SECS * ((self.next_rand() % 10_000) as f64 / 10_000.0);
             self.air_jump.schedule(landed, roll, delay);
         }
-        if ctx.speaker_active || self.last_acoustic_mode == 2 {
+        if ctx.speaker_active || matches!(self.last_acoustic_mode, 2..=4) {
             if self.speaker_since_secs.is_none() {
                 self.speaker_since_secs = Some(now);
             }
@@ -5784,6 +6398,9 @@ impl EngineState {
         self.smart_cfg = load_smart_radio_config(&self.stations_dir);
         self.smart_pool = scan_smart_radio_pool(&self.stations_dir);
         self.stations = scan_stations(&self.stations_dir);
+        self.club_intl_bag.clear();
+        self.club_funk_bag.clear();
+        self.club_last_picked = None;
         append_world_radios(&self.stations_dir, &mut self.stations);
         self.station_covers = Self::decode_station_covers(&mut self.stations);
         Self::export_wheel_tiles(&self.scripts_dir, &self.stations, &self.station_covers);
@@ -6127,6 +6744,17 @@ impl EngineState {
             we_vol: we.eff_vol,
             we_indoor: we.is_indoor,
             we_seq: we.seq,
+            we_vt_kind: we.vt_kind,
+            we_lpf_hz: we.lpf_hz,
+            we_hpf_hz: we.hpf_hz,
+            we_env_wet: we.env_wet,
+            we_occ_pct: we.occ_pct,
+            we_eq0_hz: we.eq0_hz,
+            we_eq0_db: we.eq0_db,
+            we_eq0_q: we.eq0_q,
+            we_eq1_hz: we.eq1_hz,
+            we_eq1_db: we.eq1_db,
+            we_eq1_q: we.eq1_q,
             track_index: self.track_index,
             track_count: active.map(|s| s.tracks.len()).unwrap_or(0),
             elapsed: self.current_elapsed(),
@@ -6249,6 +6877,15 @@ impl EngineState {
                 muffle,
                 acoustic_mode,
                 reverb,
+                native_lpf,
+                native_hpf,
+                fm_static,
+                eq0_hz,
+                eq0_db,
+                eq0_q,
+                eq1_hz,
+                eq1_db,
+                eq1_q,
             } => self.set_duck(
                 factor,
                 auto_pause,
@@ -6258,6 +6895,17 @@ impl EngineState {
                 muffle,
                 acoustic_mode,
                 reverb,
+                native_lpf,
+                native_hpf,
+                fm_static,
+                (
+                    eq0_hz,
+                    eq0_db,
+                    if eq0_q > 0.1 { eq0_q } else { 1.0 },
+                    eq1_hz,
+                    eq1_db,
+                    if eq1_q > 0.1 { eq1_q } else { 1.0 },
+                ),
             ),
             PlayerCmd::SetContext {
                 hour,
@@ -8291,6 +8939,15 @@ mod tests {
                 muffle: 0.0,
                 acoustic_mode: 0,
                 reverb: 0.0,
+                native_lpf: 0,
+                native_hpf: 0,
+                fm_static: 0.0,
+                eq0_hz: 0,
+                eq0_db: 0.0,
+                eq0_q: 1.0,
+                eq1_hz: 0,
+                eq1_db: 0.0,
+                eq1_q: 1.0,
             },
             PlayerCmd::SetDuck {
                 factor: 1.0,
@@ -8301,6 +8958,15 @@ mod tests {
                 muffle: 0.0,
                 acoustic_mode: 0,
                 reverb: 0.0,
+                native_lpf: 0,
+                native_hpf: 0,
+                fm_static: 0.0,
+                eq0_hz: 0,
+                eq0_db: 0.0,
+                eq0_q: 1.0,
+                eq1_hz: 0,
+                eq1_db: 0.0,
+                eq1_q: 1.0,
             },
         ];
 
@@ -8613,6 +9279,71 @@ mod tests {
         // Right in the 8s DJ mix outro window (8.5s >= rem > 0.8s) -> true
         assert!(should_start_club_crossfade(true, false, true, false, 140.0, 132.0, 132.0, false));
         assert!(should_start_club_crossfade(true, false, true, false, 140.0, 138.0, 138.0, false));
+    }
+
+    #[test]
+    fn club_2x2_classifiers_separate_intl_hits_and_funks() {
+        // Famous international club hits -> Intl pool (not Funk)
+        assert!(is_club_intl_hit_track("04_Afterhours", "Wake Me Up", "Avicii", "Avicii - Wake Me Up.ogg", 240.0));
+        assert!(!is_club_funk_track("04_Afterhours", "Wake Me Up", "Avicii", "Avicii - Wake Me Up.ogg"));
+        assert!(is_club_intl_hit_track("09_Balada_VIP", "The Hills (RL Grime Remix)", "The Weeknd", "The Weeknd - The Hills.ogg", 271.0));
+        assert!(is_club_intl_hit_track("04_Afterhours", "I Need Your Love", "Calvin Harris", "Calvin Harris - I Need Your Love.ogg", 396.0));
+        assert!(is_club_intl_hit_track("09_Balada_VIP", "Dancin (Krono Remix)", "Aaron Smith", "Aaron Smith - Dancin.ogg", 200.0));
+        assert!(is_club_intl_hit_track("06_Baile_da_Rua", "FE!N", "Travis Scott", "Travis Scott - FE!N.ogg", 191.0));
+        // Short placeholder WAVs (< 45s) excluded from Intl pool
+        assert!(!is_club_intl_hit_track("09_Balada_VIP", "Vice Nightclub", "", "01_Vice_Nightclub_128BPM.wav", 10.0));
+
+        // Brazilian funks -> Funk pool (not Intl)
+        assert!(is_club_funk_track("06_Baile_da_Rua", "Fazer Falta", "MC Livinho", "MC Livinho - Fazer Falta.ogg"));
+        assert!(is_club_funk_track("06_Baile_da_Rua", "Agora é Tudo Meu", "Dennis DJ", "Dennis DJ - Agora é Tudo Meu.ogg"));
+        assert!(is_club_funk_track("06_Baile_da_Rua", "Sentadão", "Pedro Sampaio", "Pedro Sampaio - Sentadão.ogg"));
+        assert!(is_club_funk_track("09_Balada_VIP", "Rave Dua Lipa", "DJ Topo", "DJ Topo - Rave Dua Lipa (Don't Start Now).ogg"));
+        assert!(!is_club_intl_hit_track("09_Balada_VIP", "Rave Dua Lipa", "DJ Topo", "DJ Topo - Rave Dua Lipa (Don't Start Now).ogg", 180.0));
+        assert!(is_club_funk_track("06_Baile_da_Rua", "São Paulo", "The Weeknd & Anitta", "The Weeknd & Anitta - São Paulo.ogg"));
+        assert!(is_club_funk_track("06_Baile_da_Rua", "Montagem Xonada", "Montagem", "Montagem - Montagem Xonada.ogg"));
+
+        // Slow rap stays out of both pools
+        assert!(!is_club_funk_track("06_Baile_da_Rua", "Vida Loka Parte 2", "Racionais MCs", "Racionais MCs - Vida Loka Parte 2.ogg"));
+        assert!(!is_club_intl_hit_track("06_Baile_da_Rua", "Vida Loka Parte 2", "Racionais MCs", "Racionais MCs - Vida Loka Parte 2.ogg", 351.0));
+        assert!(!is_club_funk_track("06_Baile_da_Rua", "Calma na Alma", "ConeCrew Diretoria", "ConeCrew Diretoria - Calma na Alma.ogg"));
+        assert!(!is_club_intl_hit_track("06_Baile_da_Rua", "Calma na Alma", "ConeCrew Diretoria", "ConeCrew Diretoria - Calma na Alma.ogg", 317.0));
+
+        // Dance nightclub station filter excludes sertanejo / forro / friend stations
+        assert!(is_dance_nightclub_station_id("09_Balada_VIP"));
+        assert!(is_dance_nightclub_station_id("04_Afterhours"));
+        assert!(is_dance_nightclub_station_id("06_Baile_da_Rua"));
+        assert!(!is_dance_nightclub_station_id("10_Forro_e_Sertanejo"));
+        assert!(!is_dance_nightclub_station_id("12_MPBrazil"));
+        assert!(!is_dance_nightclub_station_id("16_Samba_e_Pagode"));
+    }
+
+    #[test]
+    fn club_2x2_slot_pattern_alternates_two_intl_and_two_funks() {
+        let mut engine_slot = 0u8;
+        let mut rng = 0xCAFE_BABE_1234_5678u64;
+        let intl_src = vec![(0usize, 0usize), (0, 1), (0, 2), (0, 3)];
+        let funk_src = vec![(1usize, 0usize), (1, 1), (1, 2), (1, 3)];
+        let mut intl_bag: Vec<(usize, usize)> = Vec::new();
+        let mut funk_bag: Vec<(usize, usize)> = Vec::new();
+        let mut last_pick: Option<(usize, usize)> = None;
+        let mut seq = Vec::new();
+
+        for _ in 0..8 {
+            let want_funk = (engine_slot % 4) >= 2;
+            if want_funk && funk_bag.is_empty() {
+                funk_bag = funk_src.clone();
+                shuffle_pairs_avoiding(&mut funk_bag, &mut rng, last_pick);
+            } else if !want_funk && intl_bag.is_empty() {
+                intl_bag = intl_src.clone();
+                shuffle_pairs_avoiding(&mut intl_bag, &mut rng, last_pick);
+            }
+            let p = if want_funk { funk_bag.pop().unwrap() } else { intl_bag.pop().unwrap() };
+            assert_ne!(last_pick, Some(p), "2x2 mixer must never repeat the same track immediately");
+            seq.push(if p.0 == 1 { "funk" } else { "intl" });
+            last_pick = Some(p);
+            engine_slot = (engine_slot + 1) % 4;
+        }
+        assert_eq!(seq, vec!["intl", "intl", "funk", "funk", "intl", "intl", "funk", "funk"]);
     }
 
     #[test]
@@ -8964,5 +9695,203 @@ mod tests {
         assert!(!station_isolates_dj_cast(&tmp, &mk_st("01_CDR_2000", StationMode::Radio, 5)));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn room_reverb_produces_short_finite_decay() {
+        let mut rev = RoomReverb::new(48_000);
+        let (l0, r0) = rev.process(1.0, 1.0);
+        assert!(l0.is_finite() && r0.is_finite());
+
+        let mut early = 0.0f32;
+        let mut late = 0.0f32;
+        for i in 0..24_000 {
+            let (wl, wr) = rev.process(0.0, 0.0);
+            assert!(wl.is_finite() && wr.is_finite());
+            let e = wl * wl + wr * wr;
+            if (200..6_000).contains(&i) {
+                early += e;
+            } else if i >= 18_000 {
+                late += e;
+            }
+        }
+        assert!(early > 1e-4, "expected audible short room tail, got {early}");
+        assert!(late < early * 0.15, "expected RoomReverb to decay faster than ClubReverb (early={early}, late={late})");
+    }
+
+    #[test]
+    fn venue_ambient_mode_keeps_warm_body_and_room_reverb_distinct_from_small_speaker() {
+        let sr = 48_000u32;
+        let mut pcm = Vec::with_capacity(sr as usize * 2);
+        for i in 0..sr {
+            let t = i as f32 / sr as f32;
+            let s = 0.35 * (std::f32::consts::TAU * 130.0 * t).sin()
+                + 0.20 * (std::f32::consts::TAU * 1_200.0 * t).sin();
+            pcm.push(s);
+            pcm.push(s * 0.75);
+        }
+
+        let run = |mode: u8, reverb: f32| -> (f32, f32) {
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, 0.0, 1.0, mode, reverb);
+            let out: Vec<f32> = SpatialSource::new(
+                VecStereoSource::new(pcm.clone(), sr),
+                ctrl,
+                0.0,
+                1.0,
+                false,
+            )
+            .with_static_gain(Some(1.0))
+            .collect();
+            let mut l_e = 0.0f32;
+            let mut diff_e = 0.0f32;
+            for chunk in out.chunks_exact(2).skip(sr as usize / 2) {
+                l_e += chunk[0] * chunk[0];
+                let d = chunk[0] - chunk[1];
+                diff_e += d * d;
+            }
+            (l_e, diff_e)
+        };
+
+        let (small_e, small_diff) = run(2, 0.0);
+        let (venue_e, venue_diff) = run(3, 0.24);
+        assert!(
+            venue_e > small_e * 1.15,
+            "expected VenueAmbient to retain warmer body than SmallSpeaker (venue={venue_e}, small={small_e})"
+        );
+        assert!(
+            venue_diff > small_diff * 1.20,
+            "expected VenueAmbient to preserve wider room stereo than SmallSpeaker (venue={venue_diff}, small={small_diff})"
+        );
+        assert!(!allow_vinhetas_for_mode(false, 2));
+        assert!(!allow_vinhetas_for_mode(false, 3));
+        assert!(!allow_vinhetas_for_mode(false, 4));
+    }
+
+    #[test]
+    fn outdoor_pa_and_headphones_modes_match_target_contours() {
+        let sr = 48_000u32;
+        let mut pcm = Vec::with_capacity(sr as usize * 2);
+        for i in 0..sr {
+            let t = i as f32 / sr as f32;
+            let s = 0.45 * (std::f32::consts::TAU * 50.0 * t).sin();
+            pcm.push(s);
+            pcm.push(s);
+        }
+        let rms = |mode: u8| -> f32 {
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, 0.0, 1.0, mode, 0.0);
+            let out: Vec<f32> = SpatialSource::new(
+                VecStereoSource::new(pcm.clone(), sr),
+                ctrl,
+                0.0,
+                1.0,
+                false,
+            )
+            .with_static_gain(Some(1.0))
+            .collect();
+            let sum: f32 = out.iter().skip(sr as usize).map(|v| v * v).sum();
+            (sum / (sr as f32)).sqrt()
+        };
+
+        let hp = rms(5);
+        let out_pa = rms(4);
+        let small = rms(2);
+        assert!(
+            hp > out_pa * 1.6,
+            "Headphones should keep deep 50 Hz bass far fuller than OutdoorPA (hp={hp}, pa={out_pa})"
+        );
+        assert!(
+            out_pa > small * 1.2,
+            "OutdoorPA should carry fuller low end than SmallSpeaker (pa={out_pa}, small={small})"
+        );
+        assert!(allow_vinhetas_for_mode(false, 0));
+        assert!(allow_vinhetas_for_mode(false, 5));
+    }
+
+    #[test]
+    fn native_rage_filter_cutoffs_shape_venue_output() {
+        let sr = 48_000u32;
+        let mut pcm = Vec::with_capacity(sr as usize * 2);
+        for i in 0..sr {
+            let t = i as f32 / sr as f32;
+            let s = 0.40 * (std::f32::consts::TAU * 4_500.0 * t).sin();
+            pcm.push(s);
+            pcm.push(s);
+        }
+        let rms_with_lpf = |lpf_hz: u32| -> f32 {
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, 0.0, 1.0, 3, 0.0);
+            ctrl.set_native_filters(lpf_hz, 100);
+            let out: Vec<f32> = SpatialSource::new(
+                VecStereoSource::new(pcm.clone(), sr),
+                ctrl,
+                0.0,
+                1.0,
+                false,
+            )
+            .with_static_gain(Some(1.0))
+            .collect();
+            let sum: f32 = out.iter().skip(sr as usize).map(|v| v * v).sum();
+            (sum / (sr as f32)).sqrt()
+        };
+
+        let bright = rms_with_lpf(11_000);
+        let muffled = rms_with_lpf(900);
+        assert!(
+            muffled < bright * 0.40,
+            "Live RAGE LPF cutoff should clearly attenuate highs (bright={bright}, muffled={muffled})"
+        );
+    }
+
+    #[test]
+    fn peaking_biquad_boosts_and_cuts_target_band() {
+        let sr = 48_000u32;
+        let run = |gain_db: f32| -> f32 {
+            let mut b = Biquad::peaking(sr, 1_000.0, 1.5, gain_db);
+            let mut sum = 0.0f32;
+            for i in 0..sr {
+                let x = 0.25 * (std::f32::consts::TAU * 1_000.0 * (i as f32 / sr as f32)).sin();
+                let y = b.tick(x);
+                if i >= sr / 2 {
+                    sum += y * y;
+                }
+            }
+            (sum / (sr as f32 / 2.0)).sqrt()
+        };
+        let flat = run(0.0);
+        let boost = run(6.0);
+        let cut = run(-6.0);
+        assert!(boost > flat * 1.85, "expected +6 dB boost (flat={flat}, boost={boost})");
+        assert!(cut < flat * 0.56, "expected -6 dB cut (flat={flat}, cut={cut})");
+    }
+
+    #[test]
+    fn fm_static_injects_bandpass_noise_and_respects_club_bypass() {
+        let sr = 48_000u32;
+        let silence = vec![0.0f32; (sr as usize) * 2];
+        let noise_rms = |mode: u8, fm_level: f32| -> f32 {
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, 0.0, 1.0, mode, 0.0);
+            ctrl.set_fm_static(fm_level);
+            let out: Vec<f32> = SpatialSource::new(
+                VecStereoSource::new(silence.clone(), sr),
+                ctrl,
+                0.0,
+                1.0,
+                false,
+            )
+            .with_static_gain(Some(1.0))
+            .collect();
+            let sum: f32 = out.iter().skip(sr as usize).map(|v| v * v).sum();
+            (sum / (sr as f32)).sqrt()
+        };
+
+        let car_dry = noise_rms(0, 0.0);
+        let car_tunnel = noise_rms(0, 0.55);
+        let club_tunnel = noise_rms(1, 0.55);
+        assert!(car_dry < 1e-6, "expected silence with fm_static=0, got {car_dry}");
+        assert!(car_tunnel > 0.002, "expected audible FM static in tunnel, got {car_tunnel}");
+        assert!(club_tunnel < 1e-6, "ClubPA mode must bypass FM tunnel static, got {club_tunnel}");
     }
 }

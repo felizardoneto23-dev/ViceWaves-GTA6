@@ -208,7 +208,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
 
     let we_line = if snap.we_vol > 0.002 && snap.we_station_hash != 0 {
         format!(
-            "{}|{}|{:.2}|{:.2}|{:.2}|{:.3}|{}|{}",
+            "{}|{}|{:.2}|{:.2}|{:.2}|{:.3}|{}|{}|{}|{}|{}|{:.3}|{}|{}|{:.1}|{:.2}|{}|{:.1}|{:.2}",
             snap.we_id,
             snap.we_station_hash,
             snap.we_x,
@@ -217,6 +217,17 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
             snap.we_vol,
             if snap.we_indoor { 1 } else { 0 },
             snap.we_seq,
+            snap.we_vt_kind,
+            snap.we_lpf_hz,
+            snap.we_hpf_hz,
+            snap.we_env_wet,
+            snap.we_occ_pct,
+            snap.we_eq0_hz,
+            snap.we_eq0_db,
+            snap.we_eq0_q,
+            snap.we_eq1_hz,
+            snap.we_eq1_db,
+            snap.we_eq1_q,
         )
     } else {
         String::new()
@@ -471,14 +482,25 @@ mod tests {
             obs_hi: 0,
             obs_station_hash: 0,
             obs_seq: 0,
-            we_id: 0,
-            we_station_hash: 0,
-            we_x: 0.0,
-            we_y: 0.0,
-            we_z: 0.0,
-            we_vol: 0.0,
-            we_indoor: false,
-            we_seq: 0,
+            we_id: 42,
+            we_station_hash: 0x1234,
+            we_x: 10.0,
+            we_y: 20.0,
+            we_z: 3.0,
+            we_vol: 0.75,
+            we_indoor: true,
+            we_seq: 7,
+            we_vt_kind: 1,
+            we_lpf_hz: 8200,
+            we_hpf_hz: 140,
+            we_env_wet: 0.45,
+            we_occ_pct: 32,
+            we_eq0_hz: 1200,
+            we_eq0_db: -3.5,
+            we_eq0_q: 1.40,
+            we_eq1_hz: 4500,
+            we_eq1_db: -2.0,
+            we_eq1_q: 1.10,
             track_index: 0,
             track_count: 1,
             elapsed: 5.5,
@@ -513,6 +535,7 @@ mod tests {
         assert!(wire.contains("HG="));
         assert!(wire.contains("FG="));
         assert!(wire.contains("NG="));
+        assert!(wire.contains("WE=42|4660|10.00|20.00|3.00|0.750|1|7|1|8200|140|0.450|32|1200|-3.5|1.40|4500|-2.0|1.10\n"));
         assert!(wire.contains("ST|02_Treino_Academia|Treino Academia|Academia • BPM Alto & Hype|radio|#ff7a1a|1|"));
         publish_state(&snap);
     }
