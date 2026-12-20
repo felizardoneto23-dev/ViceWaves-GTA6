@@ -241,9 +241,9 @@ local club_yielded_to_mission = false
 -- Tudo do clima fica numa tabela so: o script ja esta no limite de 200 locais do Luau.
 local Wx: any = {
     boost = vise.storage.get("rain_boost") ~= false,
-    ROLL_EVERY_SECS = 240.0, -- a cada 4 min de jogo com tempo bom, sorteia
-    TRANSITION_SECS = 45.0,
-    roll_timer = 90.0, -- primeiro sorteio 1min30 depois de carregar
+    ROLL_EVERY_SECS = 600.0, -- a cada 10 min de jogo com tempo bom, sorteia
+    TRANSITION_SECS = 60.0, -- mistura maxima e suave do proprio motor RAGE (60s)
+    roll_timer = 180.0, -- primeiro sorteio 3 min depois de carregar
     stages = {},
     stage_idx = 0,
     stage_left = 0.0,
@@ -2150,19 +2150,14 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
     end
     local voice_recent = voice_quiet_secs < (if moving_away then 1.5 else 3.5)
 
-    -- O aviso de "cena" so vale quando a camera de gameplay realmente saiu (evita flag presa).
+    -- O aviso de "cena" vale assim que a camera de gameplay realmente saiu (mesmo no inicio mudo
+    -- ou em carro em movimento durante a cutscene).
     local ok_cs, cs_on = pcall(vise.native.call, "ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
     local ok_gc, gc_on = pcall(vise.native.call, "CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
     local cam_not_gameplay = ok_gc and gc_on == false
-    local cs_real = ok_cs and cs_on == true and cam_not_gameplay and voice_recent
+    local cs_real = ok_cs and cs_on == true and cam_not_gameplay
     if cs_real then
         cutscene_flag_secs += dt
-        if veh ~= nil then
-            local ok_vs, vs = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
-            if ok_vs and type(vs) == "number" and vs > 1.5 then
-                cs_real = false
-            end
-        end
         if cutscene_flag_secs > 90.0 then
             cs_real = false
         end
@@ -2191,9 +2186,11 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
         local ok_pc, ped_in_conv = pcall(vise.native.call, "AUDIO::_IS_PED_IN_ANY_CONVERSATION", "h,b->b", ped, false)
         if ok_pc and ped_in_conv == true then
             local ok_cv, conv_on = pcall(vise.native.call, "AUDIO::_IS_ANY_SCRIPTED_CONVERSATION_PLAYING", "b->b", false)
-            if ok_cv and conv_on == true and voice_recent then
+            if ok_cv and conv_on == true then
+                -- Ligacao/conversa direta com o jogador: abaixa na hora em que atende
+                -- (nao espera voce responder primeiro, pois quem liga fala antes!).
                 target = math.min(target, 0.15)
-                hold_req = math.max(hold_req, 1.0)
+                hold_req = math.max(hold_req, 0.35)
                 if speech_source == "" then
                     speech_source = "conversa de missao (jogador)"
                 end
@@ -3063,40 +3060,44 @@ end
 -- Episodios: lista de { kind, secs }.
 function Wx.episode(name: string): { any }
     local r = Wx.rnd
-    if name == "temporal" then -- classico de Miami: nuvens -> chuva -> trovoada -> chuva -> garoa
+    if name == "temporal" then -- classico de Miami: nuvens -> chuva -> trovoada -> chuva -> garoa -> nuvens secas
         return {
-            { kind = "overcast", secs = r(90, 150) },
-            { kind = "rain", secs = r(120, 240) },
-            { kind = "thunder", secs = r(150, 300) },
-            { kind = "rain", secs = r(90, 180) },
-            { kind = "drizzle", secs = r(60, 120) },
+            { kind = "overcast", secs = r(180, 260) },
+            { kind = "rain", secs = r(240, 360) },
+            { kind = "thunder", secs = r(240, 420) },
+            { kind = "rain", secs = r(180, 260) },
+            { kind = "drizzle", secs = r(150, 220) },
+            { kind = "clouds", secs = r(150, 220) },
         }
     elseif name == "chuva" then
         return {
-            { kind = "clouds", secs = r(60, 120) },
-            { kind = "rain", secs = r(240, 480) },
-            { kind = "drizzle", secs = r(60, 150) },
+            { kind = "clouds", secs = r(150, 220) },
+            { kind = "rain", secs = r(300, 540) },
+            { kind = "drizzle", secs = r(150, 240) },
+            { kind = "clouds", secs = r(150, 220) },
         }
     elseif name == "garoa" then
         return {
-            { kind = "overcast", secs = r(60, 120) },
-            { kind = "drizzle", secs = r(240, 420) },
+            { kind = "overcast", secs = r(150, 220) },
+            { kind = "drizzle", secs = r(300, 480) },
+            { kind = "clouds", secs = r(150, 220) },
         }
     elseif name == "neblina" then
         return {
-            { kind = "foggy", secs = r(360, 720) },
-            { kind = "clouds", secs = r(60, 120) },
+            { kind = "foggy", secs = r(360, 600) },
+            { kind = "clouds", secs = r(180, 240) },
         }
     end
-    -- furacao: raro, chega e vai embora aos poucos
+    -- furacao: raro, chega e vai embora bem aos poucos
     return {
-        { kind = "overcast", secs = r(120, 180) },
-        { kind = "rain", secs = r(120, 180) },
-        { kind = "thunder", secs = r(120, 180) },
-        { kind = "hurricane", secs = r(240, 420) },
-        { kind = "thunder", secs = r(120, 180) },
-        { kind = "rain", secs = r(120, 180) },
-        { kind = "drizzle", secs = r(60, 120) },
+        { kind = "overcast", secs = r(180, 240) },
+        { kind = "rain", secs = r(180, 240) },
+        { kind = "thunder", secs = r(180, 240) },
+        { kind = "hurricane", secs = r(300, 480) },
+        { kind = "thunder", secs = r(180, 240) },
+        { kind = "rain", secs = r(180, 240) },
+        { kind = "drizzle", secs = r(150, 220) },
+        { kind = "clouds", secs = r(180, 240) },
     }
 end
 
@@ -3137,11 +3138,16 @@ function Wx.finish(reason: string)
     end
     Wx.stage_idx = 0
     Wx.stages = {}
-    Wx.set_type("clouds", false)
     Wx.set_ocean(nil)
-    local ok = pcall(vise.native.call, "MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
-    if not ok then
-        vise.log("ViceWaves clima: CLEAR_WEATHER_TYPE_PERSIST falhou (clima segue pelo SET_WEATHER_TYPE nao persistente)")
+    if reason == "passou" or reason == "descarregou" then
+        -- Ao terminar naturalmente ja passamos pela fase final de `clouds` secas: liberar aqui nao da estalo.
+        local ok = pcall(vise.native.call, "MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
+        if not ok then
+            vise.log("ViceWaves clima: CLEAR_WEATHER_TYPE_PERSIST falhou (clima segue pelo SET_WEATHER_TYPE nao persistente)")
+        end
+    else
+        -- Interrupcao (missao/desligou): faz transicao suave de 60s para `clouds` sem cancelar no mesmo frame!
+        Wx.set_type("clouds", false)
     end
     if reason == "passou" and state.connected then
         emit_cmd({
@@ -3914,10 +3920,15 @@ local function poll_game_state(dt: number)
         local ok_vs, vs = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
         car_stopped = not (ok_vs and type(vs) == "number" and vs >= 1.5)
     end
-    local cutscene_pause = ((ok_cs and cs_on == true) and (cam_not_gameplay or dialogue_active) and car_stopped)
+    local player_dead = false
+    if ped ~= nil and vise.native.handle_valid(ped) then
+        local ok_dd, dd = pcall(vise.native.call, "PED::IS_PED_DEAD_OR_DYING", "h,b->b", ped, true)
+        player_dead = ok_dd and dd == true
+    end
+    local cutscene_pause = ((ok_cs and cs_on == true) and (cam_not_gameplay or (dialogue_active and car_stopped)))
         or ((ok_fg and fg_on == true) and (state.mission_active == true or cam_not_gameplay))
 
-    if (game_paused or cutscene_pause) and not grid_open then
+    if (game_paused or cutscene_pause or player_dead) and not grid_open then
         want_auto_pause = true
         base_gain = 0.0
     elseif grid_open then
