@@ -1509,8 +1509,12 @@ struct SpatialSource<S> {
     alpha_r: f32,
     hp_l: f32,
     hp_r: f32,
+    hp2_l: f32,
+    hp2_r: f32,
     fm_l: f32,
     fm_r: f32,
+    spk_mid_l: f32,
+    spk_mid_r: f32,
     sub_l: f32,
     sub_r: f32,
     sub1_l: f32,
@@ -1565,8 +1569,12 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             alpha_r: 1.0,
             hp_l: 0.0,
             hp_r: 0.0,
+            hp2_l: 0.0,
+            hp2_r: 0.0,
             fm_l: 0.0,
             fm_r: 0.0,
+            spk_mid_l: 0.0,
+            spk_mid_r: 0.0,
             sub_l: 0.0,
             sub_r: 0.0,
             sub1_l: 0.0,
@@ -1979,18 +1987,35 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         // alphas 0.78/0.88/0.82 meant ~10.6 kHz in the car at 44.1 kHz — audibly dull).
         let (hp_num, hf_cut_hz) = match target_mode {
             1 => (176.0, 18_500.0),
-            2 => (722.0, 9_000.0),
+            2 => (1634.0, 5_800.0),
             _ => (220.0, 16_500.0),
         };
         let hf_alpha = one_pole_alpha(hf_cut_hz, self.sample_rate);
         let hp_coeff = (hp_num / sr_f).clamp(0.002, 0.06);
         self.hp_l += hp_coeff * (raw_l - self.hp_l);
         self.hp_r += hp_coeff * (raw_r - self.hp_r);
-        let clean_l = raw_l - self.hp_l;
-        let clean_r = raw_r - self.hp_r;
+        let mut clean_l = raw_l - self.hp_l;
+        let mut clean_r = raw_r - self.hp_r;
+        if target_mode == 2 {
+            // 2nd HPF pole (12 dB/oct @ ~260 Hz) so small speakers lack subwoofer boom.
+            self.hp2_l += hp_coeff * (clean_l - self.hp2_l);
+            self.hp2_r += hp_coeff * (clean_r - self.hp2_r);
+            clean_l -= self.hp2_l;
+            clean_r -= self.hp2_r;
+        }
 
         self.fm_l += hf_alpha * (clean_l - self.fm_l);
         self.fm_r += hf_alpha * (clean_r - self.fm_r);
+
+        let (body_l, body_r) = if target_mode == 2 {
+            // Subtle midrange radio-body split (~900 Hz) for a genuine table-speaker timbre.
+            let mid_alpha = one_pole_alpha(900.0, self.sample_rate);
+            self.spk_mid_l += mid_alpha * (self.fm_l - self.spk_mid_l);
+            self.spk_mid_r += mid_alpha * (self.fm_r - self.spk_mid_r);
+            (self.fm_l - self.spk_mid_l, self.fm_r - self.spk_mid_r)
+        } else {
+            (0.0, 0.0)
+        };
 
         if target_mode == 1 {
             // Two cascaded one-poles (12 dB/oct) at 110 Hz: same chest thump at 50 Hz as the
@@ -2049,6 +2074,14 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                 norm_l = soft_limit(norm_l * (1.0 - rev_mix * 0.22) + wet_l * rev_mix);
                 norm_r = soft_limit(norm_r * (1.0 - rev_mix * 0.22) + wet_r * rev_mix);
             }
+        } else if target_mode == 2 {
+            // Physical table-radio / portable speaker shaping: warm midrange presence + near-mono point source.
+            let mid_scale = self.norm_gain * fade_gain * 0.22;
+            norm_l = soft_limit(norm_l + body_l * mid_scale);
+            norm_r = soft_limit(norm_r + body_r * mid_scale);
+            let mono = 0.5 * (norm_l + norm_r);
+            norm_l = norm_l * 0.25 + mono * 0.75;
+            norm_r = norm_r * 0.25 + mono * 0.75;
         }
 
         // Clean stereo path inside vehicle cabin / headphones (or dead-ahead on dancefloor)
@@ -7828,5 +7861,50 @@ mod tests {
         // Right in the DJ mix window (4.6s >= rem > 0.6s) -> true
         assert!(should_start_club_crossfade(true, false, true, false, 180.0, 176.0));
         assert!(should_start_club_crossfade(true, false, true, false, 180.0, 179.0));
+    }
+
+    #[test]
+    fn small_speaker_mode_rolls_off_sub_bass_and_narrows_stereo() {
+        let sr = 48_000usize;
+        let frames = sr / 2;
+        let sine_stereo = |freq: f32, left_only: bool| -> Vec<f32> {
+            let mut out = Vec::with_capacity(frames * 2);
+            for i in 0..frames {
+                let s = 0.35 * (std::f32::consts::TAU * freq * (i as f32 / sr as f32)).sin();
+                out.push(s);
+                out.push(if left_only { 0.0 } else { s });
+            }
+            out
+        };
+        let render_rms = |data: Vec<f32>| -> (f32, f32) {
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, 0.0, 1.0, 2, 0.0);
+            let out: Vec<f32> =
+                SpatialSource::new(VecStereoSource::new(data, sr as u32), ctrl, 0.0, 10.0, false)
+                    .collect();
+            let skip = (frames / 2) * 2;
+            let mut sl = 0.0f64;
+            let mut sr_sum = 0.0f64;
+            let mut n = 0usize;
+            for ch in out[skip..].chunks_exact(2) {
+                sl += (ch[0] as f64) * (ch[0] as f64);
+                sr_sum += (ch[1] as f64) * (ch[1] as f64);
+                n += 1;
+            }
+            ((sl / n as f64).sqrt() as f32, (sr_sum / n as f64).sqrt() as f32)
+        };
+
+        let (sub_l, _) = render_rms(sine_stereo(50.0, false));
+        let (mid_l, _) = render_rms(sine_stereo(1_500.0, false));
+        assert!(
+            sub_l < mid_l * 0.25,
+            "expected strong 50Hz sub-bass roll-off vs 1.5kHz on small speaker (sub={sub_l:.4}, mid={mid_l:.4})"
+        );
+
+        let (pan_l, pan_r) = render_rms(sine_stereo(1_000.0, true));
+        assert!(
+            pan_r > pan_l * 0.45 && pan_l > pan_r,
+            "expected hard-left source folded toward mono point source (L={pan_l:.4}, R={pan_r:.4})"
+        );
     }
 }

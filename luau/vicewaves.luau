@@ -2070,11 +2070,12 @@ local function nearby_ped_speech(dt: number, ped: string?): (number?, boolean)
     if not ok_pp or type(px) ~= "number" then
         return nil, false
     end
+    local ped_int = get_entity_interior(ped)
     local best: number? = nil
     local best_event = false
     for i = 0, count - 1 do
         local h = buffer.readstring(refs, i * 16, 16)
-        if h ~= ped and vise.native.handle_valid(h) then
+        if h ~= ped and vise.native.handle_valid(h) and get_entity_interior(h) == ped_int then
             local ok_s, sp = pcall(vise.native.call, "AUDIO::IS_ANY_SPEECH_PLAYING", "h->b", h)
             if ok_s and sp == true then
                 local ok_c, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", h, true)
@@ -2149,10 +2150,11 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
     end
     local voice_recent = voice_quiet_secs < (if moving_away then 1.5 else 3.5)
 
-    -- O aviso de "cena" do jogo as vezes fica preso ligado com o jogador dirigindo: so vale com o
-    -- carro parado, e se ficar ligado direto por mais de 90 s passa a ser ignorado ate desligar.
+    -- O aviso de "cena" so vale quando a camera de gameplay realmente saiu (evita flag presa).
     local ok_cs, cs_on = pcall(vise.native.call, "ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
-    local cs_real = ok_cs and cs_on == true and voice_recent
+    local ok_gc, gc_on = pcall(vise.native.call, "CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
+    local cam_not_gameplay = ok_gc and gc_on == false
+    local cs_real = ok_cs and cs_on == true and cam_not_gameplay and voice_recent
     if cs_real then
         cutscene_flag_secs += dt
         if veh ~= nil then
@@ -2171,18 +2173,6 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
         target = math.min(target, 0.10)
         hold_req = math.max(hold_req, 1.0)
         speech_source = "cena"
-    end
-
-    -- Conversa roteirizada (missao/historia) em qualquer lugar, mesmo sem o jogador nela:
-    -- fala de missao nunca disputa com o locutor.
-    local ok_any, any_conv = pcall(vise.native.call, "AUDIO::_IS_ANY_SCRIPTED_CONVERSATION_PLAYING", "b->b", false)
-    if ok_any and any_conv == true and voice_recent then
-        -- ligacao e conversa de missao: musica vira so um fundo (~ -16 dB)
-        target = math.min(target, 0.15)
-        hold_req = math.max(hold_req, 1.0)
-        if speech_source == "" then
-            speech_source = "conversa de missao"
-        end
     end
 
     if occ_speaking then
@@ -2237,19 +2227,8 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
                 else "foco do jogador"
         end
     end
-    -- Na balada e dirigindo, nunca abaixa por grito/conversa aleatoria de NPC.
-    -- A pe fora da balada, so abaixa perto de um evento roteirizado real (<= 6,5 m).
-    local in_club_now = active_club_station ~= nil
-    if not in_club_now and street_d ~= nil and street_event and not player_focusing and veh == nil and street_d <= 6.5 then
-        local st = street_speech_duck(street_d, false)
-        if st < 0.99 then
-            target = math.min(target, st)
-            hold_req = math.max(hold_req, 1.2)
-            if speech_source == "" then
-                speech_source = string.format("evento na rua a %.0f m", street_d)
-            end
-        end
-    end
+    -- Ducking limpo: nenhum NPC aleatorio, ronco ou evento de rua derruba o som sozinho.
+    -- So abaixa em foco/interacao explicita do jogador, conversa direta/ligacao, passageiro ou cutscene real.
 
 
     if target < 0.99 then
@@ -3733,9 +3712,14 @@ local function poll_game_state(dt: number)
                                     spatial_pan = p_val
                                     spatial_muffle = m_val
                                     local obj_interior = get_entity_interior(world_radio_entity)
+                                    local obj_room = get_entity_room_key(world_radio_entity)
+                                    local ped_room = if ped ~= nil then get_entity_room_key(ped) else 0
                                     if obj_interior ~= cur_interior then
-                                        spatial_gain *= 0.52
-                                        spatial_muffle = clamp(spatial_muffle + 0.30, 0.0, 0.94)
+                                        spatial_gain *= 0.48
+                                        spatial_muffle = clamp(spatial_muffle + 0.34, 0.0, 0.94)
+                                    elseif obj_room ~= 0 and ped_room ~= 0 and obj_room ~= ped_room then
+                                        spatial_gain *= 0.72
+                                        spatial_muffle = clamp(spatial_muffle + 0.22, 0.0, 0.94)
                                     end
                                     if state.active_station ~= mapped_obj.station_id or state.paused then
                                         world_radio_owned = true
