@@ -28,6 +28,32 @@ const VT_RVA_STATIC_A: usize = 0x061D_9940;
 const VT_RVA_STATIC_B: usize = 0x061D_9B80;
 const VT_RVA_STATIC_C: usize = 0x061D_96F0;
 const VT_RVA_DYNAMIC_PROP: usize = 0x061D_9DC0;
+/// Nightclub `DYNAMIC_PROP` speaker station hashes (`NINE1NINE`, `Jack of Hearts`).
+const CLUB_OUTDOOR_SPEAKER_HASHES: [u32; 2] = [0x131E_8287, 0x231E_E310];
+/// Boost applied to GTA VI's native outdoor club speakers before RAGE's 3D rolloff/DSP.
+const CLUB_OUTDOOR_SPEAKER_BOOST_DB: f32 = 9.0;
+/// Safe ceiling below `SetVoiceVolumeDb` (`0x04E63040`) hard max of `+24.0 dB` (`0x615AEC0`).
+const CLUB_OUTDOOR_SPEAKER_MAX_DB: f32 = 12.0;
+/// Leave silent (`-100 dB`) voices untouched.
+const CLUB_OUTDOOR_SPEAKER_MIN_ACTIVE_DB: f32 = -90.0;
+
+fn club_outdoor_speaker_boost_db(vt_rva: usize, station_hash: u32) -> f32 {
+    if vt_rva == VT_RVA_DYNAMIC_PROP && CLUB_OUTDOOR_SPEAKER_HASHES.contains(&station_hash) {
+        CLUB_OUTDOOR_SPEAKER_BOOST_DB
+    } else {
+        0.0
+    }
+}
+
+fn apply_emitter_voice_db(vol_db: f32, muted: bool, boost_db: f32) -> f32 {
+    if muted {
+        -144.0
+    } else if boost_db > 0.0 && vol_db.is_finite() && vol_db > CLUB_OUTDOOR_SPEAKER_MIN_ACTIVE_DB {
+        (vol_db + boost_db).min(CLUB_OUTDOOR_SPEAKER_MAX_DB)
+    } else {
+        vol_db
+    }
+}
 const WORLD_EMITTER_REPLACE_MARGIN: f32 = 0.02;
 const WORLD_EMITTER_REPLACE_DELAY: Duration = Duration::from_millis(180);
 const WORLD_EMITTER_EXPIRE: Duration = Duration::from_millis(380);
@@ -93,16 +119,18 @@ const EXPECTED_EMITTER_VOL_PROLOGUE: [u8; 15] = [
     0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40,
 ];
 
-/// All 6 `SetVoiceVolumeDb` (`0x04E63040`) sites reached inside `0x052682C0` (`audRadioEmitter::Update`)
+/// All 7 `SetVoiceVolumeDb` (`0x04E63040`) sites reached inside `0x052682C0` (`audRadioEmitter::Update`)
 /// across primary (`0x0042B9D0` + `vtable[0xA8]`) and secondary (`0x0042B830` + `vtable[0xB0]`) streams.
 /// Muted PER-EMITTER only when that emitter's tuned station matches one of ViceWaves' wheel slots!
-const EMITTER_VOICE_SITES: [(usize, [u8; 5], bool); 6] = [
-    (0x0042_BB09, [0xE8, 0x32, 0x75, 0xA3, 0x04], false),
-    (0x0517_2E93, [0xE8, 0xA8, 0x01, 0xCF, 0xFF], false),
-    (0x0526_A1BC, [0xE8, 0x7F, 0x8E, 0xBF, 0xFF], false),
-    (0x0245_CC6B, [0xE8, 0xD0, 0x63, 0xA0, 0x02], false),
-    (0x0042_B95E, [0xE8, 0xDD, 0x76, 0xA3, 0x04], false),
-    (0x01F7_3A82, [0xE9, 0xB9, 0xF5, 0xEE, 0x02], true),
+/// Tuple: `(rva, expected_bytes, is_jmp, is_final_boost_site)`.
+const EMITTER_VOICE_SITES: [(usize, [u8; 5], bool, bool); 7] = [
+    (0x0042_BB09, [0xE8, 0x32, 0x75, 0xA3, 0x04], false, false),
+    (0x0517_2E93, [0xE8, 0xA8, 0x01, 0xCF, 0xFF], false, false),
+    (0x0526_A1BC, [0xE8, 0x7F, 0x8E, 0xBF, 0xFF], false, false),
+    (0x0245_CC6B, [0xE8, 0xD0, 0x63, 0xA0, 0x02], false, false),
+    (0x0042_B95E, [0xE8, 0xDD, 0x76, 0xA3, 0x04], false, false),
+    (0x01F7_3A82, [0xE9, 0xB9, 0xF5, 0xEE, 0x02], true, true),
+    (0x01F7_4F57, [0xE8, 0xE4, 0xE0, 0xEE, 0x02], false, true),
 ];
 
 const DANCE_GET_STATION_SITES: [(usize, [u8; 5], bool); 1] = [
@@ -349,6 +377,21 @@ static DYNAMIC_SONG_HASH: AtomicU32 = AtomicU32::new(0);
 static DYNAMIC_ARTIST_HASH: AtomicU32 = AtomicU32::new(0);
 static MUTE_STOCK_RADIO: AtomicBool = AtomicBool::new(false);
 static MUTE_WORLD_EMITTERS: AtomicBool = AtomicBool::new(false);
+static LAST_BOOST_HASH: AtomicU32 = AtomicU32::new(0);
+static LAST_BOOST_RAW_DB_BITS: AtomicU32 = AtomicU32::new(0x7FC0_0000);
+static LAST_BOOST_OUT_DB_BITS: AtomicU32 = AtomicU32::new(0x7FC0_0000);
+
+/// Latest outdoor club speaker boost observation `(station_hash, raw_db, out_db)`.
+pub fn last_speaker_boost() -> Option<(u32, f32, f32)> {
+    let hash = LAST_BOOST_HASH.load(Ordering::Acquire);
+    let raw_db = f32::from_bits(LAST_BOOST_RAW_DB_BITS.load(Ordering::Relaxed));
+    let out_db = f32::from_bits(LAST_BOOST_OUT_DB_BITS.load(Ordering::Relaxed));
+    if hash != 0 && raw_db.is_finite() && out_db.is_finite() {
+        Some((hash, raw_db, out_db))
+    } else {
+        None
+    }
+}
 
 /// Calibration telemetry: the frontend radio level (dB) the GAME itself wanted on its last
 /// `GetFrontendRadioVolumeDb` call (radio slider + Rockstar's own mix ducking), captured even
@@ -403,9 +446,10 @@ static GENRE_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
 static VOL_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
 static EMITTER_UPDATE_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
 static EMITTER_VOL_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
-static EMITTER_VOICE_SITE_ADDRS: [AtomicU64; 6] = [
+static EMITTER_VOICE_SITE_ADDRS: [AtomicU64; 7] = [
     AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
     AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0),
 ];
 static DANCE_FIND_ST_SITE_ADDR: AtomicU64 = AtomicU64::new(0);
 static DANCE_GET_ST_SITE_ADDRS: [AtomicU64; 1] = [AtomicU64::new(0)];
@@ -799,6 +843,8 @@ mod win64 {
 
     thread_local! {
         static IN_MUTED_EMITTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static EMITTER_BOOST_DB: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+        static EMITTER_BOOST_HASH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         static SAW_OUR_STATION_IN_TRACK_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
@@ -816,15 +862,30 @@ mod win64 {
             orig(emitter);
             return;
         }
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        let vt_rva_pre = if base != 0 {
+            (*(emitter as *const usize)).wrapping_sub(base)
+        } else {
+            0
+        };
         let st = *((emitter as usize + 0x1C0) as *const *const u8);
         let st_hash = station_ptr_hash(st);
         let is_ours = is_our_station_hash(st_hash);
         let mute_all = MUTE_WORLD_EMITTERS.load(Ordering::Acquire);
-        let prev = IN_MUTED_EMITTER.with(|f| f.replace(is_ours || mute_all));
+        let muted = is_ours || mute_all;
+        let boost_db = if muted {
+            0.0
+        } else {
+            club_outdoor_speaker_boost_db(vt_rva_pre, st_hash)
+        };
+        let prev = IN_MUTED_EMITTER.with(|f| f.replace(muted));
+        let prev_boost = EMITTER_BOOST_DB.with(|f| f.replace(boost_db));
+        let prev_hash = EMITTER_BOOST_HASH.with(|f| f.replace(st_hash));
         orig(emitter);
         IN_MUTED_EMITTER.with(|f| f.set(prev));
+        EMITTER_BOOST_DB.with(|f| f.set(prev_boost));
+        EMITTER_BOOST_HASH.with(|f| f.set(prev_hash));
 
-        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
         if base == 0 {
             return;
         }
@@ -881,11 +942,25 @@ mod win64 {
     }
 
     unsafe extern "C" fn hook_per_emitter_voice_vol(voice: *mut u8, vol_db: f32) {
-        let final_db = if IN_MUTED_EMITTER.with(|f| f.get()) {
-            -144.0f32
-        } else {
-            vol_db
-        };
+        let muted = IN_MUTED_EMITTER.with(|f| f.get());
+        let final_db = apply_emitter_voice_db(vol_db, muted, 0.0);
+        let orig = SET_VOICE_VOL_FN.load(Ordering::Acquire);
+        if orig != 0 {
+            let f: SetVoiceVolDbFn = std::mem::transmute(orig as usize);
+            f(voice, final_db);
+        }
+    }
+
+    unsafe extern "C" fn hook_per_emitter_final_voice_vol(voice: *mut u8, vol_db: f32) {
+        let muted = IN_MUTED_EMITTER.with(|f| f.get());
+        let boost_db = EMITTER_BOOST_DB.with(|f| f.get());
+        let final_db = apply_emitter_voice_db(vol_db, muted, boost_db);
+        if !muted && boost_db > 0.0 && (final_db - vol_db).abs() > 0.05 {
+            let hash = EMITTER_BOOST_HASH.with(|f| f.get());
+            LAST_BOOST_RAW_DB_BITS.store(vol_db.to_bits(), Ordering::Relaxed);
+            LAST_BOOST_OUT_DB_BITS.store(final_db.to_bits(), Ordering::Relaxed);
+            LAST_BOOST_HASH.store(hash, Ordering::Release);
+        }
         let orig = SET_VOICE_VOL_FN.load(Ordering::Acquire);
         if orig != 0 {
             let f: SetVoiceVolDbFn = std::mem::transmute(orig as usize);
@@ -1768,6 +1843,7 @@ mod win64 {
             let stub_query_closest_st = tramp_song.add(1856);
             let tramp_ped_dance_reason = tramp_song.add(1920);
             let tramp_cond_beat_track = tramp_song.add(1984);
+            let stub_emitter_voice_final = tramp_song.add(2048);
 
             IMAGE_BASE.store(base_address, Ordering::Release);
             CACHED_MUSIC_GENRE_INFO.store(0, Ordering::Release);
@@ -1884,12 +1960,21 @@ mod win64 {
                     stub_emitter_voice,
                     hook_per_emitter_voice_vol as *const () as usize,
                 );
-                for (idx, (rva, expected, is_jmp)) in EMITTER_VOICE_SITES.iter().enumerate() {
+                write_abs_jmp(
+                    stub_emitter_voice_final,
+                    hook_per_emitter_final_voice_vol as *const () as usize,
+                );
+                for (idx, (rva, expected, is_jmp, is_final_boost)) in
+                    EMITTER_VOICE_SITES.iter().enumerate()
+                {
                     let site_addr = base + *rva;
                     let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
-                    if cur == expected
-                        && patch_rel32_branch(site_addr, stub_emitter_voice as usize, *is_jmp)
-                    {
+                    let stub_addr = if *is_final_boost {
+                        stub_emitter_voice_final as usize
+                    } else {
+                        stub_emitter_voice as usize
+                    };
+                    if cur == expected && patch_rel32_branch(site_addr, stub_addr, *is_jmp) {
                         EMITTER_VOICE_SITE_ADDRS[idx].store(site_addr as u64, Ordering::Release);
                         emitter_voice_patched += 1;
                     }
@@ -2149,7 +2234,7 @@ mod win64 {
                 EMITTER_UPDATE_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
                 &EXPECTED_EMITTER_UPDATE_PROLOGUE,
             );
-            for (idx, (_, orig_bytes, _)) in EMITTER_VOICE_SITES.iter().enumerate() {
+            for (idx, (_, orig_bytes, _, _)) in EMITTER_VOICE_SITES.iter().enumerate() {
                 restore_5_bytes(
                     EMITTER_VOICE_SITE_ADDRS[idx].swap(0, Ordering::AcqRel) as usize,
                     orig_bytes,
@@ -2339,5 +2424,35 @@ mod tests {
         assert_eq!(tr.get_ours(t0 + Duration::from_millis(210)).emitter_id, 3);
         tr.record(mk_em(3, 0x9999_0001, 0.30, false), t0 + Duration::from_millis(220));
         assert_eq!(tr.get_ours(t0 + Duration::from_millis(220)).emitter_id, 0);
+    }
+
+    #[test]
+    fn club_outdoor_speaker_boost_targets_only_club_dynamic_props() {
+        assert_eq!(
+            club_outdoor_speaker_boost_db(VT_RVA_DYNAMIC_PROP, 0x131E_8287),
+            9.0
+        );
+        assert_eq!(
+            club_outdoor_speaker_boost_db(VT_RVA_DYNAMIC_PROP, 0x231E_E310),
+            9.0
+        );
+        assert_eq!(
+            club_outdoor_speaker_boost_db(VT_RVA_DYNAMIC_PROP, 0x6A42_3E90),
+            0.0
+        );
+        assert_eq!(
+            club_outdoor_speaker_boost_db(VT_RVA_STATIC_A, 0x131E_8287),
+            0.0
+        );
+    }
+
+    #[test]
+    fn apply_emitter_voice_db_boosts_clamps_and_respects_mute_and_silence() {
+        assert_eq!(apply_emitter_voice_db(-12.0, true, 9.0), -144.0);
+        assert_eq!(apply_emitter_voice_db(-100.0, false, 9.0), -100.0);
+        assert_eq!(apply_emitter_voice_db(-12.0, false, 9.0), -3.0);
+        assert_eq!(apply_emitter_voice_db(0.0, false, 9.0), 9.0);
+        assert_eq!(apply_emitter_voice_db(6.0, false, 9.0), 12.0);
+        assert_eq!(apply_emitter_voice_db(-12.0, false, 0.0), -12.0);
     }
 }

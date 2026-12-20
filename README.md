@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.5.2)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.5.3)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.5.2-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.5.3-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
@@ -20,7 +20,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.5.2-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.5.3-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
@@ -122,6 +122,16 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.5.3 (Correção)
+
+- **Céu sem piscar nas transições de clima:** removido o spam de `MISC::SET_CURR_WEATHER_STATE(..., true)` (20x/s durante transições e a cada 3s depois). Agora o clima usa **uma única chamada** à transição nativa em C++ (`MISC::SET_WEATHER_TYPE`), deixando o motor do GTA VI interpolar céu, nuvens volumétricas e exposição suavemente frame a frame.
+- **Caixinha externa da balada mais alta e com maior alcance:** hook no 7º call site verificado de `SetVoiceVolumeDb` (`0x01F74F57`, `vtable[0xA8]` de `VT_RVA_DYNAMIC_PROP`), aplicando **`+9.0 dB`** (teto seguro em `+12.0 dB`) nas caixas externas das boates (`NINE1NINE` / `Jack of Hearts`), preservando 100% do som, EQ, efeito de caixa e oclusão 3D originais do jogo (com mute estrito `-144 dB` ao entrar na pista).
+- **NPCs da balada 100% originais por padrão:** o script de dançarinos/emotes (`vicewaves_club_dancers.luau`) agora vem desativado por padrão (`enabled = false`, zero chamadas em NPCs), mantendo o comportamento original do jogo até nova reformulação (`F7` opcional para teste).
+
+> O **Pack Completo v0.4.9** de músicas **não mudou** nesta atualização — não precisa baixar de novo!
 
 ---
 

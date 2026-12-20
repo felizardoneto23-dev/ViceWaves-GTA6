@@ -33,7 +33,7 @@ use vise_abi::{
 };
 
 const PLUGIN_NAME: &[u8] = b"ViceWaves Audio";
-const PLUGIN_VERSION: &[u8] = b"0.5.2";
+const PLUGIN_VERSION: &[u8] = b"0.5.3";
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
@@ -188,9 +188,15 @@ fn world_emitter_diag_line() -> Option<String> {
         }
     }
     *last = Some((key, now));
+    let boost_suffix = match native_meta::last_speaker_boost() {
+        Some((h, raw_db, out_db)) if h == em.station_hash => {
+            format!(" boost=({raw_db:+.1}->{out_db:+.1}dB)")
+        }
+        _ => String::new(),
+    };
     Some(format!(
-        "ViceWaves emitter_mundo: vt=0x{:X} hash=0x{:08X} pos=({:.1},{:.1},{:.1}) vol={:.2} indoor={} ours={}",
-        em.vt_rva, em.station_hash, em.x, em.y, em.z, em.eff_vol, em.is_indoor, em.is_ours
+        "ViceWaves emitter_mundo: vt=0x{:X} hash=0x{:08X} pos=({:.1},{:.1},{:.1}) vol={:.2} indoor={} ours={}{}",
+        em.vt_rva, em.station_hash, em.x, em.y, em.z, em.eff_vol, em.is_indoor, em.is_ours, boost_suffix
     ))
 }
 
@@ -495,7 +501,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
     host_ref.log_msg(
         VISE_LOG_INFO,
         &format!(
-            "ViceWaves Audio v0.5.2 inicializado (ABI {}.{}, events={}) | pastas: {}",
+            "ViceWaves Audio v0.5.3 inicializado (ABI {}.{}, events={}) | pastas: {}",
             host_ref.abi_major,
             host_ref.abi_minor,
             has_events,

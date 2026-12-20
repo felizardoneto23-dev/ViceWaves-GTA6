@@ -3089,15 +3089,15 @@ end
 -- com transicoes suaves normalizadas (smoothstep), evolucao vizinho-a-vizinho por horario,
 -- deteccao de sono/Wasted e seletor F6 spam-proof com confirmacao em 1,4s.
 Wx.PRESETS = {
-    clear = { a = "extrasunny", b = "extrasunny", blend = 0.0, beaufort = 1, wind = 2.0, puddle = 0.0, light = nil },
-    sun_clouds = { a = "extrasunny", b = "clouds", blend = 0.52, beaufort = 2, wind = 4.0, puddle = 0.0, light = nil },
-    sunshower = { a = "extrasunny", b = "rain", blend = 0.36, beaufort = 3, wind = 6.5, puddle = 0.32, light = nil },
-    clouds_fog = { a = "clouds", b = "foggy", blend = 0.58, beaufort = 1, wind = 2.5, puddle = 0.08, light = nil },
-    overcast_drizzle = { a = "overcast", b = "drizzle", blend = 0.48, beaufort = 3, wind = 7.0, puddle = 0.38, light = nil },
-    rain_wind = { a = "rain", b = "wind", blend = 0.35, beaufort = 5, wind = 12.0, puddle = 0.68, light = nil },
-    storm = { a = "rain", b = "thunder", blend = 0.58, beaufort = 8, wind = 18.0, puddle = 0.88, light = { 8, 22 } },
-    hail_storm = { a = "thunder", b = "hail", blend = 0.45, beaufort = 9, wind = 22.0, puddle = 0.94, light = { 5, 14 } },
-    hurricane = { a = "thunder", b = "hurricane", blend = 0.78, beaufort = 12, wind = 28.0, puddle = 1.0, light = { 3, 8 } },
+    clear = { target = "extrasunny", a = "extrasunny", b = "extrasunny", blend = 0.0, beaufort = 1, wind = 2.0, puddle = 0.0, light = nil },
+    sun_clouds = { target = "clouds", a = "extrasunny", b = "clouds", blend = 0.52, beaufort = 2, wind = 4.0, puddle = 0.0, light = nil },
+    sunshower = { target = "clearing", a = "extrasunny", b = "rain", blend = 0.36, beaufort = 3, wind = 6.5, puddle = 0.32, light = nil },
+    clouds_fog = { target = "foggy", a = "clouds", b = "foggy", blend = 0.58, beaufort = 1, wind = 2.5, puddle = 0.08, light = nil },
+    overcast_drizzle = { target = "drizzle", a = "overcast", b = "drizzle", blend = 0.48, beaufort = 3, wind = 7.0, puddle = 0.38, light = nil },
+    rain_wind = { target = "rain", a = "rain", b = "wind", blend = 0.35, beaufort = 5, wind = 12.0, puddle = 0.68, light = nil },
+    storm = { target = "thunder", a = "rain", b = "thunder", blend = 0.58, beaufort = 8, wind = 18.0, puddle = 0.88, light = { 8, 22 } },
+    hail_storm = { target = "hail", a = "thunder", b = "hail", blend = 0.45, beaufort = 9, wind = 22.0, puddle = 0.94, light = { 5, 14 } },
+    hurricane = { target = "hurricane", a = "thunder", b = "hurricane", blend = 0.78, beaufort = 12, wind = 28.0, puddle = 1.0, light = { 3, 8 } },
 }
 
 Wx.PRESET_ORDER = {
@@ -3336,15 +3336,21 @@ function Wx.set_ocean(scale: number?)
     end
 end
 
-function Wx.apply_state(a: string, b: string, blend: number): boolean
+-- Usa a interpolacao nativa em C++ do proprio GTA VI (`0x03E920D0` -> `0x02370EB0`):
+-- 1 unica chamada por mudanca de clima, sem spam de `SET_CURR_WEATHER_STATE(..., true)`
+-- que causava piscadas no ceu e nas nuvens volumetricas.
+function Wx.apply_native_transition(weather_name: string, duration: number): boolean
     return pcall(
         vise.native.call,
-        "MISC::SET_CURR_WEATHER_STATE",
-        "u32,u32,f32,b->",
-        vise.joaat(a),
-        vise.joaat(b),
-        clamp(blend, 0.0, 1.0),
-        true
+        "MISC::SET_WEATHER_TYPE",
+        "u32,b,b,b,f32,b,b->",
+        vise.joaat(weather_name),
+        false,
+        false,
+        true,
+        math.max(1.0, duration),
+        false,
+        false
     )
 end
 
@@ -3378,18 +3384,14 @@ function Wx.lightning_gap(preset_id: string): number?
     return Wx.rnd(preset.light[1], preset.light[2])
 end
 
--- Transicao matematica continua e normalizada entre quaisquer pares (a, b, blend),
--- acoplando ceu, oceano (1 grau por vez), vento e pocas sem estalos visuais.
+-- Transicao nativa unica em C++ do GTA VI (`MISC::SET_WEATHER_TYPE`),
+-- acoplando oceano (1 grau por vez), vento e pocas sem re-chamar o clima e sem piscadas no ceu.
 function Wx.morph_to(preset_id: string, duration: number, release_on_done: boolean)
     local dst = Wx.PRESETS[preset_id]
     if dst == nil then
         return
     end
     if not Wx.active then
-        local live = Wx.read_live_weather_name()
-        Wx.cur_a = live
-        Wx.cur_b = live
-        Wx.cur_blend = 0.0
         local ok_r, r = pcall(vise.native.call, "MISC::GET_RAIN_LEVEL", "->f32")
         Wx.cur_puddle = if ok_r and type(r) == "number" then clamp(r, 0.0, 1.0) else 0.0
         Wx.cur_beaufort = 1.0
@@ -3399,50 +3401,11 @@ function Wx.morph_to(preset_id: string, duration: number, release_on_done: boole
     end
 
     local dur = math.max(1.0, duration)
-    local q: { any } = {}
-    local ca, cb, cbv = Wx.cur_a, Wx.cur_b, clamp(Wx.cur_blend, 0.0, 1.0)
-
-    if ca == dst.a and cb == dst.b then
-        if math.abs(dst.blend - cbv) > 0.005 then
-            table.insert(q, { a = dst.a, b = dst.b, from_blend = cbv, to_blend = dst.blend, w = 1.0, dur = dur, elapsed = 0.0 })
-        end
-    elseif ca == dst.b and cb == dst.a then
-        cbv = 1.0 - cbv
-        Wx.cur_a, Wx.cur_b, Wx.cur_blend = dst.a, dst.b, cbv
-        if math.abs(dst.blend - cbv) > 0.005 then
-            table.insert(q, { a = dst.a, b = dst.b, from_blend = cbv, to_blend = dst.blend, w = 1.0, dur = dur, elapsed = 0.0 })
-        end
-    elseif (ca == dst.a and cbv <= 0.02) or (cb == dst.a and cbv >= 0.98) then
-        if dst.a ~= dst.b and dst.blend > 0.01 then
-            table.insert(q, { a = dst.a, b = dst.b, from_blend = 0.0, to_blend = dst.blend, w = 1.0, dur = dur, elapsed = 0.0 })
-        end
-    else
-        local anchor = if cbv >= 0.5 then cb else ca
-        local target1 = if anchor == cb then 1.0 else 0.0
-        if ca ~= cb and math.abs(target1 - cbv) > 0.02 then
-            table.insert(q, { a = ca, b = cb, from_blend = cbv, to_blend = target1, w = 0.25, dur = 1.0, elapsed = 0.0 })
-        end
-        if anchor ~= dst.a then
-            table.insert(q, { a = anchor, b = dst.a, from_blend = 0.0, to_blend = 1.0, w = 0.45, dur = 1.0, elapsed = 0.0 })
-        end
-        if dst.a ~= dst.b and dst.blend > 0.01 then
-            table.insert(q, { a = dst.a, b = dst.b, from_blend = 0.0, to_blend = dst.blend, w = 0.30, dur = 1.0, elapsed = 0.0 })
-        end
-    end
-
-    -- Normaliza os pesos para que a duracao total seja sempre exatamente `dur`
-    local total_w = 0.0
-    for _, seg in ipairs(q) do
-        total_w += seg.w
-    end
-    if total_w > 0.0 then
-        for _, seg in ipairs(q) do
-            seg.dur = math.max(0.5, dur * (seg.w / total_w))
-        end
-    end
-
-    Wx.morph_queue = q
+    Wx.morph_queue = {}
     Wx.cur_preset = preset_id
+    Wx.cur_a = dst.target
+    Wx.cur_b = dst.target
+    Wx.cur_blend = 0.0
     Wx.release_after_morph = release_on_done
     Wx.from_beaufort = Wx.cur_beaufort
     Wx.dst_beaufort = dst.beaufort
@@ -3453,21 +3416,17 @@ function Wx.morph_to(preset_id: string, duration: number, release_on_done: boole
     Wx.morph_total_elapsed = 0.0
     Wx.apply_cd = 0.0
 
-    if #q == 0 then
-        Wx.cur_a, Wx.cur_b, Wx.cur_blend = dst.a, dst.b, dst.blend
-        Wx.apply_state(Wx.cur_a, Wx.cur_b, Wx.cur_blend)
-        Wx.apply_cd = 3.0
-    end
+    Wx.apply_native_transition(dst.target, dur)
 
     local first = Wx.lightning_gap(preset_id)
     Wx.lightning_timer = if first ~= nil then dur * 0.45 + first else 0.0
 end
 
 function Wx.step_morph(dt: number)
-    local morphing = #Wx.morph_queue > 0
+    local env_dirty = Wx.morph_total_elapsed < Wx.morph_total_dur
 
     -- Evolucao fisica continua de oceano, vento e pocas (as pocas secam 3x mais devagar!)
-    if Wx.morph_total_elapsed < Wx.morph_total_dur then
+    if env_dirty then
         Wx.morph_total_elapsed = math.min(Wx.morph_total_dur, Wx.morph_total_elapsed + dt)
         local mu = Wx.smoothstep(Wx.morph_total_elapsed / math.max(0.1, Wx.morph_total_dur))
         Wx.cur_beaufort = Wx.from_beaufort + (Wx.dst_beaufort - Wx.from_beaufort) * mu
@@ -3492,33 +3451,7 @@ function Wx.step_morph(dt: number)
         Wx.set_ocean(bi)
     end
 
-    if morphing then
-        local seg = Wx.morph_queue[1]
-        seg.elapsed += dt
-        local t = math.min(1.0, seg.elapsed / math.max(0.1, seg.dur))
-        local u = Wx.smoothstep(t)
-        Wx.cur_a = seg.a
-        Wx.cur_b = seg.b
-        Wx.cur_blend = seg.from_blend + (seg.to_blend - seg.from_blend) * u
-
-        Wx.apply_cd -= dt
-        if t >= 1.0 then
-            Wx.cur_blend = seg.to_blend
-            table.remove(Wx.morph_queue, 1)
-            Wx.apply_state(Wx.cur_a, Wx.cur_b, Wx.cur_blend)
-            pcall(vise.native.call, "MISC::SET_WIND_SPEED", "f32->", Wx.cur_wind)
-            pcall(vise.native.call, "MISC::_SET_PUDDLE_LEVEL_OVERRIDE", "f32->", Wx.cur_puddle)
-            Wx.apply_cd = 0.05
-        elseif Wx.apply_cd <= 0.0 then
-            Wx.apply_state(Wx.cur_a, Wx.cur_b, Wx.cur_blend)
-            pcall(vise.native.call, "MISC::SET_WIND_SPEED", "f32->", Wx.cur_wind)
-            pcall(vise.native.call, "MISC::_SET_PUDDLE_LEVEL_OVERRIDE", "f32->", Wx.cur_puddle)
-            Wx.apply_cd = 0.05
-        end
-        return
-    end
-
-    if Wx.release_after_morph then
+    if Wx.release_after_morph and not env_dirty then
         Wx.release_native()
         Wx.active = false
         Wx.release_after_morph = false
@@ -3526,15 +3459,19 @@ function Wx.step_morph(dt: number)
         return
     end
 
+    if not env_dirty and not pud_dirty then
+        return
+    end
+
     Wx.apply_cd -= dt
     if Wx.apply_cd <= 0.0 then
-        Wx.apply_state(Wx.cur_a, Wx.cur_b, Wx.cur_blend)
+        if env_dirty then
+            pcall(vise.native.call, "MISC::SET_WIND_SPEED", "f32->", Wx.cur_wind)
+        end
         if pud_dirty then
             pcall(vise.native.call, "MISC::_SET_PUDDLE_LEVEL_OVERRIDE", "f32->", Wx.cur_puddle)
-            Wx.apply_cd = 0.5
-        else
-            Wx.apply_cd = 3.0
         end
+        Wx.apply_cd = if env_dirty then 0.25 else 0.5
     end
 end
 
@@ -5339,4 +5276,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("ViceWaves v0.5.2 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.5.3 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
