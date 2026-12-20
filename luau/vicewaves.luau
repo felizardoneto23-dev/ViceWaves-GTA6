@@ -116,6 +116,15 @@ type PlaybackState = {
     obs_hex: string,
     obs_station_hash: number,
     obs_seq: number,
+    we_id: string,
+    we_hash: number,
+    we_x: number,
+    we_y: number,
+    we_z: number,
+    we_vol: number,
+    we_indoor: boolean,
+    we_seq: number,
+    we_owned: boolean,
     track_index: number,
     track_count: number,
     elapsed: number,
@@ -210,6 +219,15 @@ local state: PlaybackState = {
     obs_hex = "",
     obs_station_hash = 0,
     obs_seq = 0,
+    we_id = "",
+    we_hash = 0,
+    we_x = 0.0,
+    we_y = 0.0,
+    we_z = 0.0,
+    we_vol = 0.0,
+    we_indoor = false,
+    we_seq = 0,
+    we_owned = false,
     track_index = 0,
     track_count = 0,
     elapsed = 0,
@@ -1066,6 +1084,28 @@ local function apply_wire_state(raw: string)
             state.obs_station_hash = tonumber(oe_parts[2]) or 0
             state.obs_seq = tonumber(oe_parts[3]) or 0
         end
+    end
+    local we_raw = kv["WE"]
+    if type(we_raw) == "string" and we_raw ~= "" then
+        local we_parts = split_pipe(we_raw)
+        if #we_parts >= 8 then
+            state.we_id = we_parts[1]
+            state.we_hash = tonumber(we_parts[2]) or 0
+            state.we_x = tonumber(we_parts[3]) or 0.0
+            state.we_y = tonumber(we_parts[4]) or 0.0
+            state.we_z = tonumber(we_parts[5]) or 0.0
+            state.we_vol = tonumber(we_parts[6]) or 0.0
+            state.we_indoor = we_parts[7] == "1"
+            state.we_seq = tonumber(we_parts[8]) or 0
+        else
+            state.we_id = ""
+            state.we_hash = 0
+            state.we_vol = 0.0
+        end
+    else
+        state.we_id = ""
+        state.we_hash = 0
+        state.we_vol = 0.0
     end
     state.track_index = tonumber(kv["I"]) or 0
     state.track_count = tonumber(kv["L"]) or 0
@@ -2686,6 +2726,7 @@ local function set_mod_enabled(enabled: boolean, notify: boolean)
         if world_radio_owned then
             world_radio_owned = false
         end
+        state.we_owned = false
         if car_radio_muted then
             local cur_v = VehicleHelpers.current_vehicle()
             if cur_v ~= nil then
@@ -3865,11 +3906,12 @@ local function poll_game_state(dt: number)
         local veh_eng_on = VehicleHelpers.is_engine_running(veh)
         local ok_ent, ent_on = pcall(vise.native.call, "AUDIO::_GET_ENTITY_RADIO_IS_ON", "h,b->b", veh, false)
         local veh_radio_powered = (ok_ent and ent_on == true) or (not ok_ent and veh_eng_on)
-        local had_on_foot_owner = world_radio_owned or personal_headphones_owned or (active_club_station ~= nil)
+        local had_on_foot_owner = world_radio_owned or state.we_owned or personal_headphones_owned or (active_club_station ~= nil)
 
         -- Reset on-foot trackers while driving
         personal_headphones_owned = false
         world_radio_owned = false
+        state.we_owned = false
 
         -- Leaving a club by vehicle restores normal station control
         if active_club_station ~= nil or active_club_key ~= nil then
@@ -3992,7 +4034,6 @@ local function poll_game_state(dt: number)
 
         -- 1. Check Nightclub / Bar 3D Zones (highest on-foot priority!)
         local matched_club: SavedClubZone? = nil
-        local club_outside = false
         local matched_live_int = 0
         local cur_room_key = if ped ~= nil then get_entity_room_key(ped) else 0
         if has_ped_pos and #saved_clubs > 0 then
@@ -4001,7 +4042,6 @@ local function poll_game_state(dt: number)
                 local dx, dy, dz = px - c.x, py - c.y, pz - c.z
                 local d = math.sqrt(dx * dx + dy * dy + dz * dz)
                 local c_range = c.range or CLUB_STAGE_RANGE
-                local c_door = c.door_range or 22.0
                 local live_int = c.interior_id
                 if d <= (c_range + 12.0) and (live_int == 0 or (cur_interior > 0 and live_int ~= cur_interior)) then
                     local ok_ci, ci = pcall(vise.native.call, "INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", c.x, c.y, c.z)
@@ -4012,11 +4052,9 @@ local function poll_game_state(dt: number)
                 local is_open_air = string.lower(c.entry_trigger or (if live_int > 0 then "interior" else "door")) == "door"
                 local same_int = (live_int > 0 and cur_interior == live_int and d <= c_range)
                 local outdoor = (is_open_air and live_int == 0 and d <= c_range)
-                local near_door = (live_int > 0 and cur_interior == 0 and d <= c_door)
-                if (same_int or outdoor or near_door) and d < best_d then
+                if (same_int or outdoor) and d < best_d then
                     best_d = d
                     matched_club = c
-                    club_outside = near_door
                     matched_live_int = live_int
                 end
             end
@@ -4035,6 +4073,7 @@ local function poll_game_state(dt: number)
         end
 
         if matched_club ~= nil and has_ped_pos then
+            state.we_owned = false
             want_frontend_mute = true
             want_world_mute = true
             spatial_active = true
@@ -4055,7 +4094,7 @@ local function poll_game_state(dt: number)
                 matched_club.entry_trigger
                     or (if matched_live_int > 0 then "interior" else "door")
             )
-            local inside_trigger = (trig == "door") or (not club_outside)
+            local inside_trigger = (trig == "door") or (matched_live_int == 0) or (cur_interior == matched_live_int)
 
             if not club_entry_fired then
                 if inside_trigger then
@@ -4131,14 +4170,7 @@ local function poll_game_state(dt: number)
             spatial_muffle = m_val * 0.30
             local dist_t = clamp((_d - 6.0) / 24.0, 0.0, 1.0)
             spatial_reverb = clamp(base_rev * (0.72 + dist_t * 0.88), 0.16, 0.42)
-            if club_outside then
-                local c_door = matched_club.door_range or 24.0
-                local door_edge = clamp((c_door - _d) / math.max(1.0, c_door * 0.25), 0.0, 1.0)
-                spatial_gain = clamp((0.68 + g_val * 0.42) * door_edge, 0.0, 1.04)
-                spatial_pan = p_val * 0.72
-                spatial_muffle = clamp(0.06 + (1.0 - door_edge) * 0.48, 0.06, 0.56)
-                spatial_reverb = 0.10
-            elseif (matched_club.room_key or 0) ~= 0 and cur_room_key ~= 0 and cur_room_key ~= matched_club.room_key then
+            if (matched_club.room_key or 0) ~= 0 and cur_room_key ~= 0 and cur_room_key ~= matched_club.room_key then
                 spatial_gain = clamp(math.max(0.46, g_val * 0.88), 0.44, 0.82)
                 spatial_pan = p_val * 0.65
                 spatial_muffle = clamp(m_val * 0.45 + 0.36, 0.36, 0.68)
@@ -4266,6 +4298,86 @@ local function poll_game_state(dt: number)
                             emit_cmd({ action = "stop" })
                         end
                     end
+                end
+            end
+
+            -- 3b. Static / World Outdoor Speaker (`audStaticRadioEmitter` / prop emitter observed by native_meta).
+            -- Plays as a physical small speaker (`acoustic_mode = 2`, zero DJ vinhetas) and never repeats
+            -- the station assigned to a nearby nightclub so outside and inside always stay distinct.
+            if not spatial_active and has_ped_pos then
+                if state.we_vol > 0.002 and state.we_hash ~= 0 then
+                    local mapped_we = wheel_by_hash[state.we_hash]
+                    if mapped_we ~= nil then
+                        local target_we_id = mapped_we.station_id
+                        for _, c in ipairs(saved_clubs) do
+                            local cdx, cdy, cdz = state.we_x - c.x, state.we_y - c.y, state.we_z - c.z
+                            if (cdx * cdx + cdy * cdy + cdz * cdz) < (65.0 * 65.0) and target_we_id == c.station_id then
+                                local cands: { string } = {}
+                                for _, st in ipairs(state.stations) do
+                                    if st.mode == "radio" and not st.club and st.track_count > 0 and st.id ~= c.station_id then
+                                        table.insert(cands, st.id)
+                                    end
+                                end
+                                if #cands > 0 then
+                                    local seed = 0
+                                    for i = 1, #state.we_id do
+                                        seed = (seed * 31 + string.byte(state.we_id, i)) % 1000003
+                                    end
+                                    target_we_id = cands[(seed % #cands) + 1]
+                                end
+                                break
+                            end
+                        end
+
+                        local d, g_val, p_val, m_val = compute_spatial_3d(
+                            state.we_x,
+                            state.we_y,
+                            state.we_z,
+                            px,
+                            py,
+                            pz,
+                            1.8,
+                            28.0,
+                            0.78,
+                            "static_spk",
+                            nil,
+                            dt
+                        )
+                        local ok_wi, we_int_raw = pcall(
+                            vise.native.call,
+                            "INTERIOR::GET_INTERIOR_AT_COORDS",
+                            "v3->i32",
+                            state.we_x,
+                            state.we_y,
+                            state.we_z
+                        )
+                        local we_int = if ok_wi and type(we_int_raw) == "number" then we_int_raw else 0
+                        if we_int ~= cur_interior then
+                            g_val *= 0.48
+                            m_val = clamp(m_val + 0.34, 0.0, 0.94)
+                        end
+                        if d < 28.0 and g_val > 0.01 then
+                            spatial_active = true
+                            spatial_acoustic_mode = 2
+                            spatial_gain = clamp(g_val * clamp(0.28 + state.we_vol * 0.62, 0.12, 0.85), 0.0, 0.82)
+                            spatial_pan = p_val
+                            spatial_muffle = m_val
+                            state.we_owned = true
+                            f3_manual_owned = false
+                            if state.active_station ~= target_we_id or state.paused then
+                                request_select_station(target_we_id)
+                            end
+                        elseif state.we_owned then
+                            state.we_owned = false
+                            emit_cmd({ action = "stop" })
+                        end
+                    elseif state.we_owned then
+                        state.we_owned = false
+                        emit_cmd({ action = "stop" })
+                    end
+                elseif state.we_owned then
+                    state.we_owned = false
+                    emit_cmd({ action = "stop" })
                 end
             end
 
@@ -4715,6 +4827,7 @@ local function handle_input()
                 end
                 wheel_owned = false
                 world_radio_owned = false
+                state.we_owned = false
                 f3_manual_owned = true
                 portable_emitter = nil
                 last_select_req_station = nil
@@ -4767,6 +4880,7 @@ local function handle_input()
     elseif key_pressed("DELETE") or pad_pressed("X") then
         wheel_owned = false
         world_radio_owned = false
+        state.we_owned = false
         f3_manual_owned = false
         last_radio_veh = nil
         portable_emitter = nil
@@ -5225,4 +5339,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("ViceWaves v0.4.9 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.5.2 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

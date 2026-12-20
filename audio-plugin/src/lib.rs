@@ -33,7 +33,7 @@ use vise_abi::{
 };
 
 const PLUGIN_NAME: &[u8] = b"ViceWaves Audio";
-const PLUGIN_VERSION: &[u8] = b"0.5.1";
+const PLUGIN_VERSION: &[u8] = b"0.5.2";
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
@@ -172,6 +172,27 @@ fn calib_should_log(last: Option<(f32, Instant)>, db: f32, now: Instant) -> bool
 }
 
 static VOL_DIAG_LAST: Mutex<Option<Instant>> = Mutex::new(None);
+static WE_DIAG_LAST: Mutex<Option<((u64, u32, bool), Instant)>> = Mutex::new(None);
+
+fn world_emitter_diag_line() -> Option<String> {
+    let em = native_meta::latest_any_world_emitter()?;
+    let key = (em.emitter_id, em.station_hash, em.is_ours);
+    let now = Instant::now();
+    let mut last = WE_DIAG_LAST.lock().unwrap_or_else(|p| {
+        WE_DIAG_LAST.clear_poison();
+        p.into_inner()
+    });
+    if let Some((prev_key, at)) = *last {
+        if prev_key == key || now.duration_since(at) < Duration::from_secs(2) {
+            return None;
+        }
+    }
+    *last = Some((key, now));
+    Some(format!(
+        "ViceWaves emitter_mundo: vt=0x{:X} hash=0x{:08X} pos=({:.1},{:.1},{:.1}) vol={:.2} indoor={} ours={}",
+        em.vt_rva, em.station_hash, em.x, em.y, em.z, em.eff_vol, em.is_indoor, em.is_ours
+    ))
+}
 
 /// A cada 2 min, uma linha dizendo se o medidor do volume do radio do jogo esta recebendo dados.
 fn vol_hook_diag_line() -> Option<String> {
@@ -324,6 +345,9 @@ extern "C" fn on_tick(_user: *mut c_void, _dt_seconds: f64) {
         if let Some(line) = vol_hook_diag_line() {
             unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
         }
+        if let Some(line) = world_emitter_diag_line() {
+            unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
+        }
 
         if has_events {
             if let Some(json) = latest_json {
@@ -471,7 +495,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
     host_ref.log_msg(
         VISE_LOG_INFO,
         &format!(
-            "ViceWaves Audio v0.4.9 inicializado (ABI {}.{}, events={}) | pastas: {}",
+            "ViceWaves Audio v0.5.2 inicializado (ABI {}.{}, events={}) | pastas: {}",
             host_ref.abi_major,
             host_ref.abi_minor,
             has_events,

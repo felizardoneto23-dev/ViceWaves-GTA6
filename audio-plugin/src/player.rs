@@ -40,6 +40,8 @@ struct SpatialControl {
     gain_bits: AtomicU32,
     acoustic_mode: AtomicU32,
     reverb_bits: AtomicU32,
+    vocal_pocket_bits: AtomicU32,
+    voice_env_bits: AtomicU32,
     pos_bits: AtomicU64,
     heartbeat: AtomicU64,
     crash_glitch_seq: AtomicU32,
@@ -53,6 +55,8 @@ impl SpatialControl {
             gain_bits: AtomicU32::new(1.0f32.to_bits()),
             acoustic_mode: AtomicU32::new(0),
             reverb_bits: AtomicU32::new(0.0f32.to_bits()),
+            vocal_pocket_bits: AtomicU32::new(0.0f32.to_bits()),
+            voice_env_bits: AtomicU32::new(0.0f32.to_bits()),
             pos_bits: AtomicU64::new(0.0f64.to_bits()),
             heartbeat: AtomicU64::new(0),
             crash_glitch_seq: AtomicU32::new(0),
@@ -113,6 +117,24 @@ impl SpatialControl {
 
     fn load_crash_glitch_seq(&self) -> u32 {
         self.crash_glitch_seq.load(Ordering::Relaxed)
+    }
+
+    fn set_vocal_pocket(&self, depth: f32) {
+        self.vocal_pocket_bits
+            .store(depth.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load_vocal_pocket(&self) -> f32 {
+        f32::from_bits(self.vocal_pocket_bits.load(Ordering::Relaxed))
+    }
+
+    fn set_voice_env(&self, env: f32) {
+        self.voice_env_bits
+            .store(env.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load_voice_env(&self) -> f32 {
+        f32::from_bits(self.voice_env_bits.load(Ordering::Relaxed))
     }
 }
 
@@ -820,22 +842,13 @@ enum ForcedNextTrack {
 }
 
 fn is_context_allowed_in_env(ctx: VinhetaContext, g: &GameContext, acoustic_mode: u8) -> bool {
-    if !allow_vinhetas_for_mode(g.in_club, acoustic_mode) {
+    // Nightclubs, parties, and portable/world speakers (`acoustic_mode == 1 | 2` or `speaker_active`)
+    // play continuous non-stop music with zero DJ vinheta voices.
+    if !allow_vinhetas_for_mode(g.in_club, acoustic_mode) || g.speaker_active {
         return false;
     }
     if matches!(ctx, VinhetaContext::PodcastIntro | VinhetaContext::PodcastOutro) {
         return false;
-    }
-    if acoustic_mode == 2 || g.speaker_active {
-        return matches!(
-            ctx,
-            VinhetaContext::General
-                | VinhetaContext::Speaker
-                | VinhetaContext::Rain
-                | VinhetaContext::Night
-                | VinhetaContext::Morning
-                | VinhetaContext::Afternoon
-        );
     }
     if g.headphones_active && !g.in_vehicle {
         return matches!(
@@ -892,10 +905,30 @@ fn compute_podcast_intro_lead(vinheta_dur: f64) -> f64 {
     }
 }
 
+/// Returns `true` when a station's DJ cast is isolated and must never receive
+/// generic `_smart` fallback clips (e.g. friend's stations, podcasts, classical, focus,
+/// `.exclusive` marker, or curated casts with 8+ own vinhetas).
+fn station_isolates_dj_cast(stations_dir: &Path, st: &Station) -> bool {
+    if st.mode == StationMode::Podcast {
+        return true;
+    }
+    if stations_dir.join(&st.id).join("vinhetas").join(".exclusive").exists() {
+        return true;
+    }
+    if st.vinhetas.len() >= 8 {
+        return true;
+    }
+    matches!(
+        st.id.as_str(),
+        "12_MPBrazil" | "16_Samba_e_Pagode" | "18_Sinfonia_do_Abismo" | "07_Modo_Foco"
+    )
+}
+
 /// Returns `true` when DJ vinhetas are allowed for the current playback mode.
-/// Nightclubs/bars (`in_club` or `acoustic_mode == 1` / `ClubPA`) play continuous non-stop music.
+/// Only personal listening (`CarCabin` / `Headphones`, `acoustic_mode == 0`) allows DJ voices.
+/// Nightclubs (`in_club`, `ClubPA = 1`) and street/party speakers (`SmallSpeaker = 2`) play non-stop music.
 fn allow_vinhetas_for_mode(in_club: bool, acoustic_mode: u8) -> bool {
-    !in_club && acoustic_mode != 1
+    !in_club && acoustic_mode == 0
 }
 
 /// Maps visible grid stations (after category filter + scroll row) into the 12 tile canvas slots
@@ -1572,6 +1605,14 @@ struct SpatialSource<S> {
     glitch_rng: u32,
     glitch_lp: f32,
     glitch_hp: f32,
+    sidechain_ctrl: Option<Arc<SpatialControl>>,
+    out_voice_env: f32,
+    smooth_vocal_pocket: f32,
+    smooth_pause_swell: f32,
+    vp_lo_l: f32,
+    vp_lo_r: f32,
+    vp_hi_l: f32,
+    vp_hi_r: f32,
 }
 
 impl<S: Source<Item = f32>> SpatialSource<S> {
@@ -1639,6 +1680,14 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             glitch_rng: 0x5EED_C4A5,
             glitch_lp: 0.0,
             glitch_hp: 0.0,
+            sidechain_ctrl: None,
+            out_voice_env: 0.0,
+            smooth_vocal_pocket: 0.0,
+            smooth_pause_swell: 1.0,
+            vp_lo_l: 0.0,
+            vp_lo_r: 0.0,
+            vp_hi_l: 0.0,
+            vp_hi_r: 0.0,
         }
     }
 }
@@ -1906,6 +1955,13 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
         self
     }
 
+    /// Links a music deck to the DJ vinheta channel for real-time Broadcast FM v2
+    /// Vocal-Pocket EQ (`900–3600 Hz`) and organic breath-swell during radialista pauses.
+    fn with_sidechain(mut self, ctrl: Arc<SpatialControl>) -> Self {
+        self.sidechain_ctrl = Some(ctrl);
+        self
+    }
+
     #[inline]
     fn next_inner_sample(&mut self) -> Option<f32> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.inner.next()))
@@ -2152,6 +2208,63 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             let mono = 0.5 * (norm_l + norm_r);
             norm_l = norm_l * 0.25 + mono * 0.75;
             norm_r = norm_r * 0.25 + mono * 0.75;
+        }
+
+        // Real-time Broadcast FM v2 voice-activity envelope + Vocal-Pocket EQ + radialista pause swell.
+        if let Some(sc) = &self.sidechain_ctrl {
+            let talk_active = self.ctrl.load_vocal_pocket();
+            let sc_voice = if talk_active > 0.005 { sc.load_voice_env() } else { 0.0 };
+
+            // Pause swell: when the radialista breathes/pauses (sc_voice -> 0), let the real track
+            // gently rise (~+4.7 dB, e.g. 32% -> 55%) and settle smoothly back when speech resumes.
+            let target_swell = if talk_active > 0.005 {
+                1.0 + talk_active * (1.0 - sc_voice) * 0.72
+            } else {
+                1.0
+            };
+            let swell_a = if target_swell > self.smooth_pause_swell {
+                (1.0 / (0.180 * sr_f)).clamp(0.00005, 0.01)
+            } else {
+                (1.0 / (0.085 * sr_f)).clamp(0.0001, 0.02)
+            };
+            self.smooth_pause_swell += swell_a * (target_swell - self.smooth_pause_swell);
+            norm_l *= self.smooth_pause_swell;
+            norm_r *= self.smooth_pause_swell;
+
+            // Vocal-Pocket EQ: carve a gentle speech-formant pocket (900-3600 Hz, ~-5.5 dB)
+            // while keeping the track's bass (< 900 Hz) and air (> 3600 Hz) intact.
+            let target_vp = talk_active * (0.25 + 0.75 * sc_voice);
+            let vp_a = if target_vp > self.smooth_vocal_pocket {
+                (1.0 / (0.090 * sr_f)).clamp(0.0001, 0.02)
+            } else {
+                (1.0 / (0.220 * sr_f)).clamp(0.00005, 0.01)
+            };
+            self.smooth_vocal_pocket += vp_a * (target_vp - self.smooth_vocal_pocket);
+            if self.smooth_vocal_pocket > 0.004 {
+                let a_lo = one_pole_alpha(900.0, self.sample_rate);
+                let a_hi = one_pole_alpha(3_600.0, self.sample_rate);
+                self.vp_lo_l += a_lo * (norm_l - self.vp_lo_l);
+                self.vp_lo_r += a_lo * (norm_r - self.vp_lo_r);
+                self.vp_hi_l += a_hi * (norm_l - self.vp_hi_l);
+                self.vp_hi_r += a_hi * (norm_r - self.vp_hi_r);
+                let mid_l = self.vp_hi_l - self.vp_lo_l;
+                let mid_r = self.vp_hi_r - self.vp_lo_r;
+                let dip = 0.48 * self.smooth_vocal_pocket;
+                norm_l -= mid_l * dip;
+                norm_r -= mid_r * dip;
+            }
+        } else {
+            let v_rms = (0.5 * (clean_l * clean_l + clean_r * clean_r)).sqrt();
+            let speaking = smoothstep01(((v_rms - 0.012) / 0.045).clamp(0.0, 1.0));
+            let env_a = if speaking > self.out_voice_env {
+                (1.0 / (0.025 * sr_f)).clamp(0.0002, 0.04)
+            } else {
+                (1.0 / (0.280 * sr_f)).clamp(0.00003, 0.01)
+            };
+            self.out_voice_env += env_a * (speaking - self.out_voice_env);
+            if self.frames_played & 63 == 0 {
+                self.ctrl.set_voice_env(self.out_voice_env);
+            }
         }
 
         // Audible car-crash radio stutter + bandpass FM static (`engasgo com chiado`).
@@ -2549,6 +2662,14 @@ pub struct PlaybackSnapshot {
     pub obs_hi: u64,
     pub obs_station_hash: u32,
     pub obs_seq: u64,
+    pub we_id: u64,
+    pub we_station_hash: u32,
+    pub we_x: f32,
+    pub we_y: f32,
+    pub we_z: f32,
+    pub we_vol: f32,
+    pub we_indoor: bool,
+    pub we_seq: u64,
     pub track_index: usize,
     pub track_count: usize,
     pub elapsed: f64,
@@ -3580,6 +3701,20 @@ impl EngineState {
             self.last_acoustic_mode,
             self.last_reverb,
         );
+        let vp = if self.vinheta_sink.is_some()
+            && self.pending_voice_play_at.is_none()
+            && !self.is_in_club_playback()
+        {
+            self.dj_voice_fade_gain()
+        } else {
+            0.0
+        };
+        self.spatial.set_vocal_pocket(vp);
+        self.outgoing_spatial.set_vocal_pocket(vp);
+        self.vinheta_spatial.set_vocal_pocket(0.0);
+        if self.vinheta_sink.is_none() {
+            self.vinheta_spatial.set_voice_env(0.0);
+        }
     }
 
     fn clear_vinheta(&mut self) {
@@ -3596,6 +3731,7 @@ impl EngineState {
         self.dj_duck_ramp = None;
         self.pending_voice_play_at = None;
         self.dj_voice_fade_out = None;
+        self.vinheta_spatial.set_voice_env(0.0);
         self.sync_spatial_controls();
     }
 
@@ -3666,7 +3802,14 @@ impl EngineState {
     }
 
     fn is_in_club_playback(&self) -> bool {
-        !allow_vinhetas_for_mode(self.game_ctx.in_club, self.last_acoustic_mode)
+        let active_is_club_station = self
+            .active_station_idx
+            .and_then(|i| self.stations.get(i))
+            .map(|s| s.club || s.id.eq_ignore_ascii_case("09_Balada_VIP"))
+            .unwrap_or(false);
+        active_is_club_station
+            || self.game_ctx.speaker_active
+            || !allow_vinhetas_for_mode(self.game_ctx.in_club, self.last_acoustic_mode)
     }
 
     fn cancel_active_vinheta_for_club(&mut self) {
@@ -3905,28 +4048,36 @@ impl EngineState {
         }
         let now = self.now_secs();
         let listen_now = self.listen_now();
-        let mut matching: Vec<&VinhetaClip> = self
-            .smart_pool
-            .vinhetas
-            .iter()
-            .filter(|c| {
-                c.contexts.contains(&target_ctx)
-                    && !is_vinheta_clip_on_cooldown(c, &self.clip_last_used, listen_now)
-            })
-            .collect();
-        if matching.is_empty() {
-            if let Some(sidx) = self.active_station_idx {
-                if let Some(st) = self.stations.get(sidx) {
-                    matching = st
-                        .vinhetas
-                        .iter()
-                        .filter(|c| {
-                            c.contexts.contains(&target_ctx)
-                                && !is_vinheta_clip_on_cooldown(c, &self.clip_last_used, listen_now)
-                        })
-                        .collect();
-                }
+        // Broadcast FM v2 strict station identity isolation:
+        // 1) Always prefer the active station's OWN vinhetas first.
+        // 2) Only allow `_smart` generic fallback when the station is NOT isolated
+        //    (blocks friend's radios 12_MPBrazil / 16_Samba_e_Pagode, Podcasts, Classical,
+        //    Focus, `.exclusive` markers, and curated casts with >= 8 vinhetas).
+        let mut matching: Vec<&VinhetaClip> = Vec::new();
+        let mut allow_smart_fallback = false;
+        if let Some(sidx) = self.active_station_idx {
+            if let Some(st) = self.stations.get(sidx) {
+                matching = st
+                    .vinhetas
+                    .iter()
+                    .filter(|c| {
+                        c.contexts.contains(&target_ctx)
+                            && !is_vinheta_clip_on_cooldown(c, &self.clip_last_used, listen_now)
+                    })
+                    .collect();
+                allow_smart_fallback = !station_isolates_dj_cast(&self.stations_dir, st);
             }
+        }
+        if matching.is_empty() && allow_smart_fallback {
+            matching = self
+                .smart_pool
+                .vinhetas
+                .iter()
+                .filter(|c| {
+                    c.contexts.contains(&target_ctx)
+                        && !is_vinheta_clip_on_cooldown(c, &self.clip_last_used, listen_now)
+                })
+                .collect();
         }
         if matching.is_empty() {
             return false;
@@ -4533,7 +4684,7 @@ impl EngineState {
         } else {
             None
         };
-        let spatial_decoder = SpatialSource::new(
+        let mut spatial_decoder = SpatialSource::new(
             decoder.convert_samples::<f32>(),
             Arc::clone(&self.spatial),
             actual_offset,
@@ -4541,9 +4692,12 @@ impl EngineState {
             smooth_fade && !is_vinheta,
         )
         .with_static_gain(voice_gain);
+        if !is_vinheta {
+            spatial_decoder = spatial_decoder.with_sidechain(Arc::clone(&self.vinheta_spatial));
+        }
         new_sink.append(spatial_decoder);
         new_sink.set_volume(self.effective_volume());
-        if self.user_paused || self.auto_paused {
+        if self.is_effectively_paused() {
             new_sink.pause();
         } else {
             new_sink.play();
@@ -5540,6 +5694,7 @@ impl EngineState {
             .collect();
 
         let obs = native_meta::latest_observed_receiver();
+        let we = native_meta::latest_world_emitter();
         let (snap_title, snap_artist) =
             if self.is_vinheta && self.waiting_next_track_for_vinheta && !self.vinheta_title.is_empty() {
                 if self.vinheta_is_podcast_intro {
@@ -5571,6 +5726,14 @@ impl EngineState {
             obs_hi: obs.hi,
             obs_station_hash: obs.station_hash,
             obs_seq: obs.seq,
+            we_id: we.emitter_id,
+            we_station_hash: we.station_hash,
+            we_x: we.x,
+            we_y: we.y,
+            we_z: we.z,
+            we_vol: we.eff_vol,
+            we_indoor: we.is_indoor,
+            we_seq: we.seq,
             track_index: self.track_index,
             track_count: active.map(|s| s.tracks.len()).unwrap_or(0),
             elapsed: self.current_elapsed(),
@@ -6169,6 +6332,7 @@ fn audio_thread_main(
     let mut last_tick_emit = Instant::now();
     let mut last_autosave = Instant::now();
     let mut last_obs_seq: u64 = 0;
+    let mut last_we_key: (u64, u32, i32) = (0, 0, 0);
     let mut last_mission_active = native_meta::is_mission_active();
 
     loop {
@@ -6307,6 +6471,16 @@ fn audio_thread_main(
         let cur_obs_seq = native_meta::latest_observed_receiver().seq;
         if cur_obs_seq != last_obs_seq {
             last_obs_seq = cur_obs_seq;
+            dirty = true;
+        }
+        let cur_we = native_meta::latest_world_emitter();
+        let cur_we_key = (
+            cur_we.emitter_id,
+            cur_we.station_hash,
+            (cur_we.eff_vol * 30.0) as i32,
+        );
+        if cur_we_key != last_we_key {
+            last_we_key = cur_we_key;
             dirty = true;
         }
         let cur_mission = native_meta::is_mission_active();
@@ -7193,8 +7367,8 @@ mod tests {
 
     #[test]
     fn club_mode_disables_vinhetas_while_car_and_speaker_allow_them() {
-        assert!(allow_vinhetas_for_mode(false, 0)); // CarCabin
-        assert!(allow_vinhetas_for_mode(false, 2)); // SmallSpeaker
+        assert!(allow_vinhetas_for_mode(false, 0)); // CarCabin / Headphones
+        assert!(!allow_vinhetas_for_mode(false, 2)); // SmallSpeaker / Parties (no DJ voices)
         assert!(!allow_vinhetas_for_mode(true, 0)); // in_club flag active
         assert!(!allow_vinhetas_for_mode(false, 1)); // ClubPA DSP active
         assert!(!allow_vinhetas_for_mode(true, 1)); // both active
@@ -7365,11 +7539,12 @@ mod tests {
             speed_kmh: 150.0,
             ..GameContext::default()
         };
-        assert!(is_context_allowed_in_env(VinhetaContext::Speaker, &speaker_ctx, 2));
-        assert!(is_context_allowed_in_env(VinhetaContext::General, &speaker_ctx, 2));
+        assert!(!is_context_allowed_in_env(VinhetaContext::Speaker, &speaker_ctx, 2));
+        assert!(!is_context_allowed_in_env(VinhetaContext::General, &speaker_ctx, 2));
         assert!(!is_context_allowed_in_env(VinhetaContext::Driving, &speaker_ctx, 2));
         assert!(!is_context_allowed_in_env(VinhetaContext::RareCar, &speaker_ctx, 2));
         assert!(!is_context_allowed_in_env(VinhetaContext::Headphones, &speaker_ctx, 2));
+        assert!(!is_context_allowed_in_env(VinhetaContext::General, &speaker_ctx, 0));
 
         let phone_ctx = GameContext {
             headphones_active: true,
@@ -8202,6 +8377,107 @@ mod tests {
 
         engine.auto_paused = false;
         assert!(!engine.is_effectively_paused());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn vocal_pocket_carves_speech_mids_and_pause_swell_breathes() {
+        let sr = 48_000u32;
+        let run_rms = |freq_hz: f32, vp: f32, voice_env: f32| -> f32 {
+            let frames = sr as usize; // 1.0s settle + measure tail
+            let mut data = Vec::with_capacity(frames * 2);
+            for i in 0..frames {
+                let s = (core::f32::consts::TAU * freq_hz * i as f32 / sr as f32).sin() * 0.4;
+                data.push(s);
+                data.push(s);
+            }
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, 0.0, 1.0, 0, 0.0);
+            ctrl.set_vocal_pocket(vp);
+            let sc = Arc::new(SpatialControl::new());
+            sc.set_voice_env(voice_env);
+            let src = SpatialSource::new(VecStereoSource::new(data, sr), ctrl, 0.0, 5.0, false)
+                .with_static_gain(Some(1.0))
+                .with_sidechain(sc);
+            let out: Vec<f32> = src.collect();
+            let skip = (frames / 2) * 2;
+            let mut sum = 0.0f64;
+            let mut n = 0usize;
+            for ch in out[skip..].chunks_exact(2) {
+                sum += (ch[0] as f64) * (ch[0] as f64);
+                n += 1;
+            }
+            (sum / n as f64).sqrt() as f32
+        };
+
+        let mid_dry = run_rms(1_800.0, 0.0, 0.0);
+        let mid_vp = run_rms(1_800.0, 1.0, 1.0);
+        assert!(
+            mid_vp < mid_dry * 0.72,
+            "expected vocal pocket dip at 1800 Hz (dry={mid_dry:.4}, vp={mid_vp:.4})"
+        );
+
+        let bass_dry = run_rms(80.0, 0.0, 0.0);
+        let bass_vp = run_rms(80.0, 1.0, 1.0);
+        assert!(
+            bass_vp > bass_dry * 0.90,
+            "expected bass intact at 80 Hz during vocal pocket (dry={bass_dry:.4}, vp={bass_vp:.4})"
+        );
+
+        let speaking = run_rms(1_800.0, 1.0, 1.0);
+        let pause = run_rms(1_800.0, 1.0, 0.0);
+        assert!(
+            pause > speaking * 1.45,
+            "expected music swell during radialista pause (speaking={speaking:.4}, pause={pause:.4})"
+        );
+    }
+
+    #[test]
+    fn station_dj_isolation_blocks_smart_pool_on_friend_and_dedicated_stations() {
+        let tmp = std::env::temp_dir().join("vw_test_dj_iso");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("custom_excl").join("vinhetas")).unwrap();
+        std::fs::write(tmp.join("custom_excl").join("vinhetas").join(".exclusive"), b"").unwrap();
+
+        let mk_st = |id: &str, mode: StationMode, n_vin: usize| Station {
+            id: id.into(),
+            name: id.into(),
+            subtitle: String::new(),
+            badge: String::new(),
+            category: String::new(),
+            club: false,
+            wheel: None,
+            mode,
+            accent: "#ffffff".into(),
+            shuffle: true,
+            vinheta_every: 2,
+            cover_path: None,
+            cover_slot: None,
+            tracks: Vec::new(),
+            vinhetas: (0..n_vin)
+                .map(|i| VinhetaClip {
+                    track: TrackInfo {
+                        path: tmp.join(format!("v{i}.ogg")),
+                        title: format!("V{i}"),
+                        artist: String::new(),
+                        duration_secs: 5.0,
+                        is_hit: false,
+                    },
+                    contexts: vec![VinhetaContext::General],
+                    target_track_query: None,
+                })
+                .collect(),
+        };
+
+        assert!(station_isolates_dj_cast(&tmp, &mk_st("12_MPBrazil", StationMode::Radio, 0)));
+        assert!(station_isolates_dj_cast(&tmp, &mk_st("16_Samba_e_Pagode", StationMode::Radio, 0)));
+        assert!(station_isolates_dj_cast(&tmp, &mk_st("18_Sinfonia_do_Abismo", StationMode::Radio, 0)));
+        assert!(station_isolates_dj_cast(&tmp, &mk_st("07_Modo_Foco", StationMode::Radio, 0)));
+        assert!(station_isolates_dj_cast(&tmp, &mk_st("pod_x", StationMode::Podcast, 0)));
+        assert!(station_isolates_dj_cast(&tmp, &mk_st("custom_excl", StationMode::Radio, 0)));
+        assert!(station_isolates_dj_cast(&tmp, &mk_st("curated_cast", StationMode::Radio, 8)));
+        assert!(!station_isolates_dj_cast(&tmp, &mk_st("01_CDR_2000", StationMode::Radio, 5)));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

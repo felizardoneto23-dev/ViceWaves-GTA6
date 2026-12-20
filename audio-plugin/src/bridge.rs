@@ -202,8 +202,24 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
         String::new()
     };
 
+    let we_line = if snap.we_vol > 0.002 && snap.we_station_hash != 0 {
+        format!(
+            "{}|{}|{:.2}|{:.2}|{:.2}|{:.3}|{}|{}",
+            snap.we_id,
+            snap.we_station_hash,
+            snap.we_x,
+            snap.we_y,
+            snap.we_z,
+            snap.we_vol,
+            if snap.we_indoor { 1 } else { 0 },
+            snap.we_seq,
+        )
+    } else {
+        String::new()
+    };
+
     out.push_str(&format!(
-        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nP={}\nU={}\nZ={}\nV={}\nMF={}\nCG={}\nT={}\nA2={}\nOE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\nUS={}\n",
+        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nP={}\nU={}\nZ={}\nV={}\nMF={}\nCG={}\nT={}\nA2={}\nOE={}\nWE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\nUS={}\n",
         sanitize(snap.active_station.as_deref().unwrap_or("")),
         sanitize(snap.active_name.as_deref().unwrap_or("")),
         mode_str,
@@ -222,6 +238,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
         sanitize(&snap.track_title),
         sanitize(&snap.track_artist),
         obs_line,
+        we_line,
         snap.track_index,
         snap.track_count,
         snap.elapsed,
@@ -451,6 +468,14 @@ mod tests {
             obs_hi: 0,
             obs_station_hash: 0,
             obs_seq: 0,
+            we_id: 0,
+            we_station_hash: 0,
+            we_x: 0.0,
+            we_y: 0.0,
+            we_z: 0.0,
+            we_vol: 0.0,
+            we_indoor: false,
+            we_seq: 0,
             track_index: 0,
             track_count: 1,
             elapsed: 5.5,

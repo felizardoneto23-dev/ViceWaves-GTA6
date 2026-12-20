@@ -17,11 +17,22 @@
 //! hooks remain cleanly disabled and all original bytes are restored on plugin shutdown.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
 pub const VW_SONG_LABEL_HASH: u32 = 0x5657_5331; // "VWS1" fallback
 pub const VW_ARTIST_LABEL_HASH: u32 = 0x5657_4131; // "VWA1" fallback
 
 const EXPECTED_COFF_TIMESTAMP: u32 = 0x6AF7_83D4;
+const VT_RVA_STATIC_A: usize = 0x061D_9940;
+const VT_RVA_STATIC_B: usize = 0x061D_9B80;
+const VT_RVA_STATIC_C: usize = 0x061D_96F0;
+const VT_RVA_DYNAMIC_PROP: usize = 0x061D_9DC0;
+const WORLD_EMITTER_REPLACE_MARGIN: f32 = 0.02;
+const WORLD_EMITTER_REPLACE_DELAY: Duration = Duration::from_millis(180);
+const WORLD_EMITTER_EXPIRE: Duration = Duration::from_millis(380);
+const WORLD_EMITTER_OURS_MIN_VOL: f32 = 0.002;
+const WORLD_EMITTER_ANY_MIN_VOL: f32 = 0.005;
 const RVA_G_RADIO_AUDIO_ENTITY: usize = 0x0AB5_CDF8;
 const RVA_GET_ENTITY_RADIO_STATION: usize = 0x04C0_8790;
 const RVA_GET_ENTITY_RADIO_GENRE: usize = 0x04C0_88C0;
@@ -167,6 +178,157 @@ pub struct ObservedReceiver {
     pub hi: u64,
     pub station_hash: u32,
     pub seq: u64,
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct ObservedWorldEmitter {
+    pub emitter_id: u64,
+    pub station_hash: u32,
+    pub vt_rva: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub eff_vol: f32,
+    pub is_indoor: bool,
+    pub is_ours: bool,
+    pub seq: u64,
+}
+
+#[derive(Debug, Default)]
+struct WorldEmitterTracker {
+    best_ours: Option<(ObservedWorldEmitter, Instant)>,
+    best_any: Option<(ObservedWorldEmitter, Instant)>,
+    next_seq: u64,
+}
+
+impl WorldEmitterTracker {
+    fn update_slot(
+        slot: &mut Option<(ObservedWorldEmitter, Instant)>,
+        next_seq: &mut u64,
+        mut em: ObservedWorldEmitter,
+        min_vol: f32,
+        now: Instant,
+    ) {
+        let valid = em.station_hash != 0
+            && em.x.is_finite()
+            && em.y.is_finite()
+            && em.z.is_finite()
+            && (em.x * em.x + em.y * em.y + em.z * em.z) > 1.0
+            && em.eff_vol.is_finite();
+        let active = valid && em.eff_vol > min_vol;
+
+        if let Some((cur, cur_at)) = *slot {
+            if cur.emitter_id == em.emitter_id {
+                if !active {
+                    *slot = None;
+                } else {
+                    let changed = cur.station_hash != em.station_hash
+                        || (cur.eff_vol - em.eff_vol).abs() > 0.005
+                        || (cur.x - em.x).abs() > 0.05
+                        || (cur.y - em.y).abs() > 0.05
+                        || (cur.z - em.z).abs() > 0.05
+                        || cur.is_indoor != em.is_indoor;
+                    em.seq = if changed {
+                        *next_seq = next_seq.wrapping_add(1).max(1);
+                        *next_seq
+                    } else {
+                        cur.seq
+                    };
+                    *slot = Some((em, now));
+                }
+                return;
+            }
+            if !active {
+                return;
+            }
+            let expired = now.saturating_duration_since(cur_at) >= WORLD_EMITTER_REPLACE_DELAY;
+            if em.eff_vol > cur.eff_vol + WORLD_EMITTER_REPLACE_MARGIN || expired {
+                *next_seq = next_seq.wrapping_add(1).max(1);
+                em.seq = *next_seq;
+                *slot = Some((em, now));
+            }
+        } else if active {
+            *next_seq = next_seq.wrapping_add(1).max(1);
+            em.seq = *next_seq;
+            *slot = Some((em, now));
+        }
+    }
+
+    fn record(&mut self, em: ObservedWorldEmitter, now: Instant) {
+        if em.is_ours {
+            Self::update_slot(
+                &mut self.best_ours,
+                &mut self.next_seq,
+                em,
+                WORLD_EMITTER_OURS_MIN_VOL,
+                now,
+            );
+        } else if self
+            .best_ours
+            .as_ref()
+            .map(|(cur, _)| cur.emitter_id == em.emitter_id)
+            .unwrap_or(false)
+        {
+            self.best_ours = None;
+        }
+        Self::update_slot(
+            &mut self.best_any,
+            &mut self.next_seq,
+            em,
+            WORLD_EMITTER_ANY_MIN_VOL,
+            now,
+        );
+    }
+
+    fn get_ours(&self, now: Instant) -> ObservedWorldEmitter {
+        match self.best_ours {
+            Some((em, at)) if now.saturating_duration_since(at) <= WORLD_EMITTER_EXPIRE => em,
+            _ => ObservedWorldEmitter::default(),
+        }
+    }
+
+    fn get_any(&self, now: Instant) -> Option<ObservedWorldEmitter> {
+        match self.best_any {
+            Some((em, at)) if now.saturating_duration_since(at) <= WORLD_EMITTER_EXPIRE => Some(em),
+            _ => None,
+        }
+    }
+}
+
+static WORLD_EMITTER_TRACKER: Mutex<WorldEmitterTracker> = Mutex::new(WorldEmitterTracker {
+    best_ours: None,
+    best_any: None,
+    next_seq: 0,
+});
+
+fn record_world_emitter(em: ObservedWorldEmitter) {
+    let now = Instant::now();
+    match WORLD_EMITTER_TRACKER.try_lock() {
+        Ok(mut t) => t.record(em, now),
+        Err(TryLockError::Poisoned(g)) => {
+            let mut t = g.into_inner();
+            t.record(em, now);
+        }
+        Err(TryLockError::WouldBlock) => {}
+    }
+}
+
+pub fn latest_world_emitter() -> ObservedWorldEmitter {
+    let now = Instant::now();
+    let t = WORLD_EMITTER_TRACKER.lock().unwrap_or_else(|p| {
+        WORLD_EMITTER_TRACKER.clear_poison();
+        p.into_inner()
+    });
+    t.get_ours(now)
+}
+
+pub fn latest_any_world_emitter() -> Option<ObservedWorldEmitter> {
+    let now = Instant::now();
+    let t = WORLD_EMITTER_TRACKER.lock().unwrap_or_else(|p| {
+        WORLD_EMITTER_TRACKER.clear_poison();
+        p.into_inner()
+    });
+    t.get_any(now)
 }
 
 /// ViceWaves wheel slot hashes (up to 16). Defaults: the 4 published slots (WKTT, V-Rock,
@@ -655,11 +817,67 @@ mod win64 {
             return;
         }
         let st = *((emitter as usize + 0x1C0) as *const *const u8);
-        let is_ours = is_our_station_hash(station_ptr_hash(st));
+        let st_hash = station_ptr_hash(st);
+        let is_ours = is_our_station_hash(st_hash);
         let mute_all = MUTE_WORLD_EMITTERS.load(Ordering::Acquire);
         let prev = IN_MUTED_EMITTER.with(|f| f.replace(is_ours || mute_all));
         orig(emitter);
         IN_MUTED_EMITTER.with(|f| f.set(prev));
+
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        if base == 0 {
+            return;
+        }
+        let vt = *(emitter as *const usize);
+        let vt_rva = vt.wrapping_sub(base);
+        let (x, y, z, is_indoor) = match vt_rva {
+            VT_RVA_STATIC_A | VT_RVA_STATIC_B => {
+                let pos = *((emitter as usize + 0x3F0) as *const [f32; 3]);
+                let indoor = *((emitter as usize + 0x408) as *const usize) != 0;
+                (pos[0], pos[1], pos[2], indoor)
+            }
+            VT_RVA_STATIC_C => {
+                let pos = *((emitter as usize + 0x3F0) as *const [f32; 3]);
+                (pos[0], pos[1], pos[2], false)
+            }
+            VT_RVA_DYNAMIC_PROP => {
+                let ptr = *((emitter as usize + 0x3F0) as *const usize);
+                if ptr == 0 {
+                    return;
+                }
+                let pos = *(ptr as *const [f32; 3]);
+                let indoor = *((ptr + 0x48) as *const usize) != 0;
+                (pos[0], pos[1], pos[2], indoor)
+            }
+            _ => return,
+        };
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() || (x * x + y * y + z * z) <= 1.0 {
+            return;
+        }
+        let p = *((emitter as usize + 0x3CC) as *const f32);
+        let s = *((emitter as usize + 0x3D0) as *const f32);
+        let mut eff_vol = 0.0f32;
+        if p.is_finite() && p > 0.0 {
+            eff_vol += p;
+        }
+        if s.is_finite() && s > 0.0 {
+            eff_vol += s;
+        }
+        let st_after = *((emitter as usize + 0x1C0) as *const *const u8);
+        let final_hash = station_ptr_hash(st_after);
+        let final_is_ours = is_our_station_hash(final_hash);
+        record_world_emitter(ObservedWorldEmitter {
+            emitter_id: emitter as usize as u64,
+            station_hash: final_hash,
+            vt_rva: vt_rva as u32,
+            x,
+            y,
+            z,
+            eff_vol,
+            is_indoor,
+            is_ours: final_is_ours,
+            seq: 0,
+        });
     }
 
     unsafe extern "C" fn hook_per_emitter_voice_vol(voice: *mut u8, vol_db: f32) {
@@ -2036,5 +2254,90 @@ pub fn is_mission_active() -> bool {
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_em(id: u64, hash: u32, vol: f32, is_ours: bool) -> ObservedWorldEmitter {
+        ObservedWorldEmitter {
+            emitter_id: id,
+            station_hash: hash,
+            vt_rva: VT_RVA_STATIC_A as u32,
+            x: -676.0,
+            y: 499.0,
+            z: 3.0,
+            eff_vol: vol,
+            is_indoor: false,
+            is_ours,
+            seq: 0,
+        }
+    }
+
+    #[test]
+    fn world_emitter_tracker_picks_loudest_and_applies_hysteresis() {
+        let t0 = Instant::now();
+        let mut tr = WorldEmitterTracker::default();
+
+        tr.record(mk_em(1, 0xAAAA_0001, 0.30, true), t0);
+        let cur = tr.get_ours(t0);
+        assert_eq!(cur.emitter_id, 1);
+        assert!((cur.eff_vol - 0.30).abs() < 1e-4);
+
+        // Slightly louder emitter within hysteresis window (<= +0.02, < 180ms) must not hijack.
+        tr.record(mk_em(2, 0xBBBB_0002, 0.315, true), t0 + Duration::from_millis(50));
+        assert_eq!(tr.get_ours(t0 + Duration::from_millis(50)).emitter_id, 1);
+
+        // Clearly louder emitter (+0.05) replaces immediately.
+        tr.record(mk_em(2, 0xBBBB_0002, 0.36, true), t0 + Duration::from_millis(60));
+        assert_eq!(tr.get_ours(t0 + Duration::from_millis(60)).emitter_id, 2);
+
+        // After 180ms without refresh on winner, another active emitter can take over.
+        tr.record(mk_em(3, 0xCCCC_0003, 0.20, true), t0 + Duration::from_millis(250));
+        assert_eq!(tr.get_ours(t0 + Duration::from_millis(250)).emitter_id, 3);
+    }
+
+    #[test]
+    fn world_emitter_tracker_tracks_same_emitter_fade_and_expires() {
+        let t0 = Instant::now();
+        let mut tr = WorldEmitterTracker::default();
+
+        tr.record(mk_em(10, 0x1111_2222, 0.50, true), t0);
+        tr.record(mk_em(10, 0x1111_2222, 0.12, true), t0 + Duration::from_millis(40));
+        let faded = tr.get_ours(t0 + Duration::from_millis(40));
+        assert_eq!(faded.emitter_id, 10);
+        assert!((faded.eff_vol - 0.12).abs() < 1e-4);
+
+        // Same emitter dropping below 0.002 clears immediately.
+        tr.record(mk_em(10, 0x1111_2222, 0.001, true), t0 + Duration::from_millis(80));
+        assert_eq!(tr.get_ours(t0 + Duration::from_millis(80)).emitter_id, 0);
+
+        // Expiration after > 380ms.
+        tr.record(mk_em(11, 0x3333_4444, 0.40, true), t0 + Duration::from_millis(100));
+        assert_eq!(tr.get_ours(t0 + Duration::from_millis(480)).emitter_id, 11);
+        assert_eq!(tr.get_ours(t0 + Duration::from_millis(481)).emitter_id, 0);
+        assert!(tr.get_any(t0 + Duration::from_millis(481)).is_none());
+    }
+
+    #[test]
+    fn world_emitter_tracker_separates_ours_and_any_diagnostics() {
+        let t0 = Instant::now();
+        let mut tr = WorldEmitterTracker::default();
+
+        tr.record(mk_em(1, 0x5555_6666, 0.45, false), t0);
+        assert_eq!(tr.get_ours(t0).emitter_id, 0);
+        assert_eq!(tr.get_any(t0).unwrap().emitter_id, 1);
+
+        // Non-our emitter below 0.005 is ignored for diagnostics.
+        tr.record(mk_em(2, 0x7777_8888, 0.004, false), t0 + Duration::from_millis(200));
+        assert_eq!(tr.get_any(t0 + Duration::from_millis(200)).unwrap().emitter_id, 1);
+
+        // Emitter retuned away from our station clears `best_ours`.
+        tr.record(mk_em(3, 0x9999_0000, 0.30, true), t0 + Duration::from_millis(210));
+        assert_eq!(tr.get_ours(t0 + Duration::from_millis(210)).emitter_id, 3);
+        tr.record(mk_em(3, 0x9999_0001, 0.30, false), t0 + Duration::from_millis(220));
+        assert_eq!(tr.get_ours(t0 + Duration::from_millis(220)).emitter_id, 0);
     }
 }
