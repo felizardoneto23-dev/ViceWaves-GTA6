@@ -2627,6 +2627,7 @@ struct EngineState {
     user_paused: bool,
     auto_paused: bool,
     game_paused: bool,
+    vm_suspended_paused: bool,
     mod_enabled: bool,
     car_only: bool,
     active_category: usize,
@@ -2812,6 +2813,7 @@ impl EngineState {
             user_paused: false,
             auto_paused: false,
             game_paused: false,
+            vm_suspended_paused: false,
             mod_enabled: true,
             car_only: true,
             active_category: 0,
@@ -3160,7 +3162,7 @@ impl EngineState {
     fn advance_listen_clock(&mut self) {
         let dt = self.last_listen_tick.elapsed().as_secs_f64();
         self.last_listen_tick = Instant::now();
-        let playing = self.active_station_idx.is_some() && !self.user_paused && !self.auto_paused;
+        let playing = self.active_station_idx.is_some() && !self.is_effectively_paused();
         // Um salto grande (thread parada, PC suspenso) nao e escuta de verdade.
         if playing && dt > 0.0 && dt < 5.0 {
             self.listen_session_secs += dt;
@@ -3744,7 +3746,7 @@ impl EngineState {
         .with_static_gain(voice_gain);
         v_sink.append(spatial_v);
         v_sink.set_volume(self.effective_volume());
-        if self.user_paused || self.auto_paused {
+        if self.is_effectively_paused() {
             v_sink.pause();
         } else {
             v_sink.play();
@@ -3891,8 +3893,7 @@ impl EngineState {
     ) -> bool {
         // Radio desligado, pausado (a pe, menu) ou no volume zero: o DJ nunca fala do nada.
         if self.active_station_idx.is_none()
-            || self.user_paused
-            || self.auto_paused
+            || self.is_effectively_paused()
             || self.volume <= 0.001
             || self.dj_must_stay_quiet()
             || !self.dj_enabled
@@ -3970,7 +3971,7 @@ impl EngineState {
         .with_static_gain(voice_gain);
         v_sink.append(spatial_v);
         v_sink.set_volume(self.effective_volume());
-        if self.user_paused || self.auto_paused {
+        if self.is_effectively_paused() {
             v_sink.pause();
         } else {
             v_sink.play();
@@ -4035,7 +4036,7 @@ impl EngineState {
         let Some(sidx) = self.active_station_idx else {
             return false;
         };
-        if self.user_paused || self.auto_paused {
+        if self.is_effectively_paused() {
             return false;
         }
         if self.is_in_club_playback() {
@@ -4714,27 +4715,7 @@ impl EngineState {
                     .unwrap_or_else(Instant::now);
             }
         }
-        if let Some(sink) = &self.sink {
-            if self.user_paused || self.auto_paused {
-                sink.pause();
-            } else {
-                sink.play();
-            }
-        }
-        if let Some(os) = &self.outgoing_sink {
-            if self.user_paused || self.auto_paused {
-                os.pause();
-            } else {
-                os.play();
-            }
-        }
-        if let Some(v_sink) = &self.vinheta_sink {
-            if self.user_paused || self.auto_paused {
-                v_sink.pause();
-            } else {
-                v_sink.play();
-            }
-        }
+        self.sync_all_sink_pause_states();
         self.save_current_progress();
     }
 
@@ -5028,6 +5009,73 @@ impl EngineState {
         self.mark_state_dirty();
     }
 
+    #[inline]
+    fn is_effectively_paused(&self) -> bool {
+        self.user_paused || self.auto_paused || self.vm_suspended_paused
+    }
+
+    fn sync_all_sink_pause_states(&self) {
+        let paused = self.is_effectively_paused();
+        if let Some(sink) = &self.sink {
+            if paused {
+                sink.pause();
+            } else if self.active_station_idx.is_some() {
+                sink.play();
+            }
+        }
+        if let Some(os) = &self.outgoing_sink {
+            if paused {
+                os.pause();
+            } else if self.active_station_idx.is_some() {
+                os.play();
+            }
+        }
+        if let Some(v_sink) = &self.vinheta_sink {
+            if paused {
+                v_sink.pause();
+            } else if self.active_station_idx.is_some() {
+                v_sink.play();
+            }
+        }
+        if let Some(n_sink) = &self.neighbor_sink {
+            if paused {
+                n_sink.pause();
+            } else {
+                n_sink.play();
+            }
+        }
+    }
+
+    fn sync_vm_suspend(&mut self, suspended: bool) {
+        if self.vm_suspended_paused == suspended {
+            return;
+        }
+        self.vm_suspended_paused = suspended;
+        if !self.game_paused {
+            if let Some(sidx) = self.active_station_idx {
+                let cur_el = self.current_elapsed();
+                if let Some(Some(clock)) = self.radio_clocks.get_mut(sidx) {
+                    if suspended {
+                        clock.paused_elapsed = Some(cur_el);
+                    } else if let Some(p_el) = clock.paused_elapsed.take() {
+                        clock.track_started_at = Instant::now()
+                            .checked_sub(Duration::from_secs_f64(p_el))
+                            .unwrap_or_else(Instant::now);
+                    }
+                }
+            }
+        }
+        self.sync_all_sink_pause_states();
+        if !suspended {
+            self.last_heartbeat = self
+                .spatial
+                .load_heartbeat()
+                .wrapping_add(self.vinheta_spatial.load_heartbeat());
+            self.last_heartbeat_at = Instant::now();
+            self.last_listen_tick = Instant::now();
+        }
+    }
+
     fn set_duck(
         &mut self,
         factor: f32,
@@ -5087,27 +5135,7 @@ impl EngineState {
                     }
                 }
             }
-            if let Some(sink) = &self.sink {
-                if self.user_paused || self.auto_paused {
-                    sink.pause();
-                } else if self.active_station_idx.is_some() {
-                    sink.play();
-                }
-            }
-            if let Some(os) = &self.outgoing_sink {
-                if self.user_paused || self.auto_paused {
-                    os.pause();
-                } else if self.active_station_idx.is_some() {
-                    os.play();
-                }
-            }
-            if let Some(v_sink) = &self.vinheta_sink {
-                if self.user_paused || self.auto_paused {
-                    v_sink.pause();
-                } else if self.active_station_idx.is_some() {
-                    v_sink.play();
-                }
-            }
+            self.sync_all_sink_pause_states();
             if auto_pause {
                 self.save_current_progress();
             }
@@ -5484,8 +5512,7 @@ impl EngineState {
         let has_audio = self.sink.as_ref().map(|s| !s.empty()).unwrap_or(false)
             || self.vinheta_sink.as_ref().map(|s| !s.empty()).unwrap_or(false);
         let playing = active.is_some()
-            && !self.user_paused
-            && !self.auto_paused
+            && !self.is_effectively_paused()
             && has_audio;
 
         let summaries: Vec<StationSummary> = self
@@ -6200,6 +6227,9 @@ fn audio_thread_main(
             }
         }
 
+        // OS-level pause watchdog: GTA VI suspends the script VM on Pause Menu / Map (Start/Esc).
+        engine.sync_vm_suspend(crate::is_game_vm_suspended());
+
         // Auto-advance when current track/vinheta completes, or handle dynamic DJ crossfades / stall recovery
         let mut recovered = false;
         if let Some(sidx) = engine.active_station_idx {
@@ -6208,7 +6238,7 @@ fn audio_thread_main(
                 .get(sidx)
                 .map(|s| !s.tracks.is_empty())
                 .unwrap_or(false);
-            if has_tracks && !engine.user_paused && !engine.auto_paused {
+            if has_tracks && !engine.is_effectively_paused() {
                 let tick_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut d = false;
                     let mut r = false;
@@ -6286,17 +6316,20 @@ fn audio_thread_main(
             dirty = true;
         }
 
-        engine.advance_listen_clock();
-        engine.tick_voice_entry();
-        engine.tick_crash_dip();
-        engine.tick_neighbor();
+        if !engine.vm_suspended_paused {
+            engine.advance_listen_clock();
+            engine.tick_voice_entry();
+            engine.tick_crash_dip();
+            engine.tick_neighbor();
+        } else {
+            engine.last_listen_tick = Instant::now();
+        }
         // Flush debounced progress changes (every >= 2s when dirty)
         engine.flush_persisted_state(false);
 
         // Periodic progress push while playing (every 400ms) + autosave every 10s
         let is_active = engine.active_station_idx.is_some()
-            && !engine.user_paused
-            && !engine.auto_paused;
+            && !engine.is_effectively_paused();
         if !is_active && !recovered {
             engine.last_heartbeat = engine
                 .spatial
@@ -8140,5 +8173,35 @@ mod tests {
 
         let cmd_m: PlayerCmd = serde_json::from_str(r#"{"action":"set_wheel_meta"}"#).unwrap();
         assert!(matches!(cmd_m, PlayerCmd::SetWheelMeta { hashes: None, .. }));
+    }
+
+    #[test]
+    fn vm_suspend_pauses_and_resumes_clock_cleanly() {
+        let tmp = std::env::temp_dir().join("vw_test_vm_suspend");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut engine = EngineState::new(tmp.clone(), tmp.clone());
+        engine.active_station_idx = Some(0);
+        engine.radio_clocks.push(Some(RadioClock {
+            order: vec![0],
+            cursor: 0,
+            track_started_at: Instant::now() - Duration::from_secs(12),
+            paused_elapsed: None,
+        }));
+        assert!(!engine.is_effectively_paused());
+
+        engine.sync_vm_suspend(true);
+        assert!(engine.is_effectively_paused());
+        assert!(engine.radio_clocks[0].as_ref().unwrap().paused_elapsed.is_some());
+
+        // Calling resume while auto_paused stays effectively paused, while clearing clock freeze
+        engine.auto_paused = true;
+        engine.sync_vm_suspend(false);
+        assert!(engine.is_effectively_paused());
+        assert!(engine.radio_clocks[0].as_ref().unwrap().paused_elapsed.is_none());
+
+        engine.auto_paused = false;
+        assert!(!engine.is_effectively_paused());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

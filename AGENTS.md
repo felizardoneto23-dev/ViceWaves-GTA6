@@ -119,3 +119,4 @@ No jogo: **F3** (ou **LB + D-Pad Cima**) abre a grade de radios.
 - v0.4.4: ultima release publicada em 16/12/2026.
 - v0.4.5: commit `4d73eac` no `main` e zips em `dist\` (Mod 14 MB, Pack 3,9 GB com 17 estacoes, 616 musicas, 109 vinhetas). Em 17/12/2026 **ainda sem tag e sem release**.
 - v0.5.0: Club PA v2, caixinha fisica + oclusao por `room_key`, clima duplo continuo (`F6`) + badge discreto, chiado FM em batida, ducking imediato de ligacao/cutscene/Wasted, pan 3D equilibrado e `vicewaves_club_dancers.luau` (48 dancas separadas por genero, `F7`, opcional com VI-Emotes). Pack v0.4.9 inalterado (19 estacoes, 1.027 musicas, 119 vinhetas, 4,7 GB).
+- v0.5.1 (correcao): watchdog nativo de pausa ao abrir Start/Mapa (`GAME_TICK_SUSPEND_MS = 350`) + `GET_FRAME_TIME`, Clima Vivo v2 (`F6` spam-proof 1,4s + `CLIMA AUTO` + ceu/oceano/vento/pocas + deteccao de sono/Wasted) e caixinha externa NINE1NINE (`door_range = 40.0`). Pack v0.4.9 inalterado.

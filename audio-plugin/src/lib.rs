@@ -23,7 +23,8 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use vise_abi::{
     ViseHandle, ViseHostApiV11, ViseHostApiV13, VisePluginInfoV1, ViseStrView, VISE_ABI_MAJOR,
@@ -32,7 +33,7 @@ use vise_abi::{
 };
 
 const PLUGIN_NAME: &[u8] = b"ViceWaves Audio";
-const PLUGIN_VERSION: &[u8] = b"0.4.9";
+const PLUGIN_VERSION: &[u8] = b"0.5.1";
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
@@ -43,6 +44,33 @@ const MAX_RESTARTS: usize = 3;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 /// Max panic/error lines flushed to `vise.log` per tick, and queue cap (oldest dropped).
 const MAX_LOG_LINES_PER_TICK: usize = 2;
+
+/// If GTA VI stops calling the host tick callback for this long (e.g. Start/Esc Pause Map
+/// suspends the script VM), immediately pause all ViceWaves audio threads until ticks resume.
+pub(crate) const GAME_TICK_SUSPEND_MS: u64 = 350;
+
+static PLUGIN_START: OnceLock<Instant> = OnceLock::new();
+static SEEN_GAME_TICK: AtomicBool = AtomicBool::new(false);
+static LAST_GAME_TICK_MS: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn monotonic_ms() -> u64 {
+    let start = PLUGIN_START.get_or_init(Instant::now);
+    start.elapsed().as_millis() as u64
+}
+
+pub(crate) fn record_game_tick() {
+    LAST_GAME_TICK_MS.store(monotonic_ms(), Ordering::Release);
+    SEEN_GAME_TICK.store(true, Ordering::Release);
+}
+
+pub(crate) fn is_game_vm_suspended() -> bool {
+    if !SEEN_GAME_TICK.load(Ordering::Acquire) {
+        return false;
+    }
+    let last = LAST_GAME_TICK_MS.load(Ordering::Acquire);
+    monotonic_ms().saturating_sub(last) >= GAME_TICK_SUSPEND_MS
+}
 const MAX_QUEUED_ERRORS: usize = 32;
 
 struct PluginState {
@@ -271,6 +299,7 @@ extern "C" fn on_cmd_event(_user: *mut c_void, _name: ViseStrView, payload_json:
 
 extern "C" fn on_tick(_user: *mut c_void, _dt_seconds: f64) {
     ffi_guard("on_tick", (), || {
+        record_game_tick();
         let (host_ptr, has_events, latest_json) = {
             let guard = lock_state();
             let Some(st) = guard.as_ref() else {
