@@ -1,0 +1,852 @@
+//! Non-blocking HTTP/HTTPS ICY live audio streamer backed by `ureq` (TLS via `rustls`)
+//! and `symphonia` (MP3 / AAC / OGG).
+//!
+//! Feeds stereo `48 kHz` `f32` PCM samples into a bounded lock-protected ring buffer so the
+//! audio thread never blocks on network I/O and emits soft FM tuning static while connecting
+//! or reconnecting. Stops its network worker cleanly on drop.
+
+use rodio::Source;
+use std::collections::VecDeque;
+use std::io::{self, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::errors::Error as SymphError;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::{MediaSourceStream, ReadOnlySource};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+
+pub const LIVE_SAMPLE_RATE: u32 = 48_000;
+pub const LIVE_CHANNELS: u16 = 2;
+const MAX_RING_SAMPLES: usize = 240_000; // 2.5s @ 48 kHz stereo
+const HIGH_WATER_SAMPLES: usize = 200_000;
+const START_BUFFER_SAMPLES: usize = 43_200; // 0.45s @ 48 kHz stereo
+const MAX_PLAYLIST_BYTES: usize = 64 * 1024;
+const USER_AGENT: &str = "ViceWaves/0.6.0";
+
+#[derive(Debug, Clone, Default)]
+pub struct LiveStreamMeta {
+    pub artist: String,
+    pub title: String,
+    pub status: String,
+    pub connected: bool,
+    pub seq: u64,
+}
+
+impl LiveStreamMeta {
+    fn set_status(&mut self, status: &str, connected: bool) {
+        if self.status != status || self.connected != connected {
+            self.status = status.to_string();
+            self.connected = connected;
+            self.seq = self.seq.wrapping_add(1).max(1);
+        }
+    }
+
+    fn set_now_playing(&mut self, artist: String, title: String) {
+        if self.artist != artist || self.title != title {
+            self.artist = artist;
+            self.title = title;
+            self.seq = self.seq.wrapping_add(1).max(1);
+        }
+    }
+}
+
+/// Decodes ICY metadata text, using UTF-8 when valid and falling back to ISO-8859-1 so
+/// Portuguese/Latin accents never turn into replacement characters.
+pub fn decode_icy_text(raw: &[u8]) -> String {
+    let trimmed = raw
+        .iter()
+        .position(|&b| b == 0)
+        .map(|i| &raw[..i])
+        .unwrap_or(raw);
+    match std::str::from_utf8(trimmed) {
+        Ok(s) => s.to_string(),
+        Err(_) => trimmed.iter().map(|&b| b as char).collect(),
+    }
+}
+
+/// Extracts `(artist, title)` from an ICY metadata chunk (`StreamTitle='Artist - Song';`).
+pub fn parse_icy_stream_title(raw: &[u8]) -> Option<(String, String)> {
+    let text = decode_icy_text(raw);
+    let lower = text.to_ascii_lowercase();
+    let idx = lower.find("streamtitle=")?;
+    let after = &text[idx + "streamtitle=".len()..];
+    let after = after.trim_start();
+    let inner = if let Some(rest) = after.strip_prefix('\'') {
+        if let Some(end) = rest.find("';") {
+            &rest[..end]
+        } else if let Some(end) = rest.rfind('\'') {
+            &rest[..end]
+        } else {
+            rest
+        }
+    } else if let Some(rest) = after.strip_prefix('"') {
+        if let Some(end) = rest.find("\";") {
+            &rest[..end]
+        } else if let Some(end) = rest.rfind('"') {
+            &rest[..end]
+        } else {
+            rest
+        }
+    } else {
+        after.split(';').next().unwrap_or(after)
+    };
+
+    let clean = inner.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    for sep in [" - ", " — ", " – "] {
+        if let Some((a, t)) = clean.split_once(sep) {
+            let artist = a.trim().to_string();
+            let title = t.trim().to_string();
+            if !title.is_empty() {
+                return Some((artist, title));
+            }
+        }
+    }
+    Some((String::new(), clean.to_string()))
+}
+
+/// Extracts direct `http://` / `https://` stream URLs from `.pls` or `.m3u` playlist bodies.
+pub fn extract_playlist_urls(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let candidate = if line.len() > 5 && line[..4].eq_ignore_ascii_case("file") {
+            line.split_once('=').map(|(_, v)| v.trim()).unwrap_or("")
+        } else {
+            line
+        };
+        if (candidate.starts_with("http://") || candidate.starts_with("https://"))
+            && !out.iter().any(|u| u == candidate)
+        {
+            out.push(candidate.to_string());
+        }
+    }
+    out
+}
+
+/// Smooth RMS automatic gain control that equalizes quiet and loud live radio stations.
+pub struct LiveAgc {
+    gain: f32,
+    rms_sq: f32,
+}
+
+impl Default for LiveAgc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LiveAgc {
+    pub fn new() -> Self {
+        Self {
+            gain: 1.0,
+            rms_sq: 0.16 * 0.16,
+        }
+    }
+
+    pub fn process_block(&mut self, stereo: &mut [f32]) {
+        if stereo.is_empty() {
+            return;
+        }
+        let mut sum_sq = 0.0f32;
+        for &s in stereo.iter() {
+            sum_sq += s * s;
+        }
+        let block_sq = sum_sq / (stereo.len() as f32);
+        let alpha = if block_sq > self.rms_sq { 0.08 } else { 0.015 };
+        self.rms_sq += (block_sq - self.rms_sq) * alpha;
+        let rms = self.rms_sq.sqrt();
+        let target_gain = if rms > 0.008 {
+            (0.16 / rms).clamp(0.35, 2.4)
+        } else {
+            1.0
+        };
+        let g_step = if target_gain < self.gain { 0.12 } else { 0.03 };
+        self.gain += (target_gain - self.gain) * g_step;
+        let g = self.gain;
+        for s in stereo.iter_mut() {
+            *s = (*s * g).clamp(-0.98, 0.98);
+        }
+    }
+}
+
+/// Reader wrapper that aborts cleanly when `stop` is raised.
+struct StoppableReader<R: Read> {
+    inner: R,
+    stop: Arc<AtomicBool>,
+}
+
+impl<R: Read> Read for StoppableReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+/// Strips inline ICY metadata frames every `metaint` bytes so metadata never reaches the decoder.
+struct IcyStripperReader<R: Read> {
+    inner: R,
+    metaint: usize,
+    until_meta: usize,
+    meta: Arc<Mutex<LiveStreamMeta>>,
+}
+
+impl<R: Read> IcyStripperReader<R> {
+    fn new(inner: R, metaint: usize, meta: Arc<Mutex<LiveStreamMeta>>) -> Self {
+        Self {
+            inner,
+            metaint,
+            until_meta: metaint,
+            meta,
+        }
+    }
+
+    fn read_meta_block(&mut self) -> io::Result<bool> {
+        let mut len_byte = [0u8; 1];
+        if self.inner.read(&mut len_byte)? == 0 {
+            return Ok(false);
+        }
+        let meta_len = (len_byte[0] as usize) * 16;
+        if meta_len > 0 {
+            let mut raw = vec![0u8; meta_len];
+            self.inner.read_exact(&mut raw)?;
+            if let Some((artist, title)) = parse_icy_stream_title(&raw) {
+                if let Ok(mut m) = self.meta.lock() {
+                    m.set_now_playing(artist, title);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl<R: Read> Read for IcyStripperReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.metaint == 0 {
+            return self.inner.read(buf);
+        }
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.until_meta == 0 {
+            if !self.read_meta_block()? {
+                return Ok(0);
+            }
+            self.until_meta = self.metaint;
+        }
+        let max_read = buf.len().min(self.until_meta);
+        let n = self.inner.read(&mut buf[..max_read])?;
+        if n > 0 {
+            self.until_meta -= n;
+        }
+        Ok(n)
+    }
+}
+
+fn lock_meta(meta: &Arc<Mutex<LiveStreamMeta>>, f: impl FnOnce(&mut LiveStreamMeta)) {
+    let mut guard = meta.lock().unwrap_or_else(|p| {
+        meta.clear_poison();
+        p.into_inner()
+    });
+    f(&mut guard);
+}
+
+fn sleep_check_stop(stop: &AtomicBool, dur: Duration) -> bool {
+    let mut left = dur;
+    let slice = Duration::from_millis(80);
+    while !left.is_zero() {
+        if stop.load(Ordering::Acquire) {
+            return true;
+        }
+        let step = left.min(slice);
+        thread::sleep(step);
+        left = left.saturating_sub(step);
+    }
+    stop.load(Ordering::Acquire)
+}
+
+fn is_playlist_url(url: &str) -> bool {
+    let lower = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    lower.ends_with(".pls") || lower.ends_with(".m3u")
+}
+
+fn content_type_hint(content_type: &str, url: &str) -> Option<&'static str> {
+    let ct = content_type.to_ascii_lowercase();
+    if ct.contains("mpeg") || ct.contains("mp3") {
+        Some("mp3")
+    } else if ct.contains("aac") || ct.contains("mp4") {
+        Some("aac")
+    } else if ct.contains("ogg") || ct.contains("vorbis") || ct.contains("opus") {
+        Some("ogg")
+    } else if ct.contains("flac") {
+        Some("flac")
+    } else {
+        let lower = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+        if lower.ends_with(".mp3") {
+            Some("mp3")
+        } else if lower.ends_with(".aac") || lower.ends_with(".m4a") {
+            Some("aac")
+        } else if lower.ends_with(".ogg") {
+            Some("ogg")
+        } else {
+            None
+        }
+    }
+}
+
+fn is_playlist_content_type(ct: &str) -> bool {
+    let lower = ct.to_ascii_lowercase();
+    lower.contains("scpls")
+        || lower.contains("mpegurl")
+        || lower.contains("x-ms-wax")
+        || lower.starts_with("text/")
+}
+
+fn resolve_radio_browser_uuid(agent: &ureq::Agent, uuid: &str) -> Option<String> {
+    for host in ["de1.api.radio-browser.info", "at1.api.radio-browser.info"] {
+        let url = format!("https://{host}/json/stations/byuuid?uuids={uuid}");
+        let Ok(resp) = agent.get(&url).set("User-Agent", USER_AGENT).call() else {
+            continue;
+        };
+        let Ok(text) = resp.into_string() else {
+            continue;
+        };
+        let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&text) else {
+            continue;
+        };
+        if let Some(first) = rows.first() {
+            let resolved = first
+                .get("url_resolved")
+                .and_then(|v| v.as_str())
+                .filter(|s| s.starts_with("http"))
+                .or_else(|| {
+                    first
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| s.starts_with("http"))
+                });
+            if let Some(u) = resolved {
+                return Some(u.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn downmix_to_stereo(src: &[f32], src_ch: usize, out: &mut Vec<f32>) {
+    out.clear();
+    if src_ch == 0 {
+        return;
+    }
+    let frames = src.len() / src_ch;
+    out.reserve(frames * 2);
+    for f in 0..frames {
+        let base = f * src_ch;
+        let (l, r) = match src_ch {
+            1 => (src[base], src[base]),
+            2 => (src[base], src[base + 1]),
+            _ => {
+                let c = src[base + 2] * 0.707;
+                (src[base] + c, src[base + 1] + c)
+            }
+        };
+        out.push(l);
+        out.push(r);
+    }
+}
+
+fn resample_stereo_linear(
+    src: &[f32],
+    src_sr: u32,
+    dst_sr: u32,
+    pos: &mut f64,
+    prev: &mut [f32; 2],
+    out: &mut Vec<f32>,
+) {
+    out.clear();
+    let frames = src.len() / 2;
+    if frames == 0 || src_sr == 0 || dst_sr == 0 {
+        return;
+    }
+    if src_sr == dst_sr {
+        out.extend_from_slice(src);
+        prev[0] = src[(frames - 1) * 2];
+        prev[1] = src[(frames - 1) * 2 + 1];
+        *pos = 0.0;
+        return;
+    }
+    let step = (src_sr as f64) / (dst_sr as f64);
+    let mut p = *pos;
+    let limit = frames as f64;
+    while p < limit {
+        let idx = p.floor() as isize;
+        let frac = (p - idx as f64) as f32;
+        let (l0, r0) = if idx <= 0 {
+            (prev[0], prev[1])
+        } else {
+            let k = (idx - 1) as usize;
+            (src[k * 2], src[k * 2 + 1])
+        };
+        let k1 = idx.clamp(0, frames as isize - 1) as usize;
+        let (l1, r1) = (src[k1 * 2], src[k1 * 2 + 1]);
+        out.push(l0 + (l1 - l0) * frac);
+        out.push(r0 + (r1 - r0) * frac);
+        p += step;
+    }
+    *pos = p - limit;
+    prev[0] = src[(frames - 1) * 2];
+    prev[1] = src[(frames - 1) * 2 + 1];
+}
+
+fn run_single_stream(
+    agent: &ureq::Agent,
+    url: &str,
+    stop: &Arc<AtomicBool>,
+    ring: &Arc<Mutex<VecDeque<f32>>>,
+    buffering: &Arc<AtomicBool>,
+    meta: &Arc<Mutex<LiveStreamMeta>>,
+    depth: u8,
+) -> bool {
+    if stop.load(Ordering::Acquire) || depth > 2 {
+        return false;
+    }
+
+    let resp = match agent
+        .get(url)
+        .set("User-Agent", USER_AGENT)
+        .set("Icy-MetaData", "1")
+        .call()
+    {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+
+    let content_type = resp.header("Content-Type").unwrap_or("").to_string();
+    if is_playlist_url(url) || is_playlist_content_type(&content_type) {
+        let mut body = Vec::new();
+        let mut limited = resp.into_reader().take(MAX_PLAYLIST_BYTES as u64);
+        if limited.read_to_end(&mut body).is_err() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&body);
+        let urls = extract_playlist_urls(&text);
+        for sub in urls {
+            if run_single_stream(agent, &sub, stop, ring, buffering, meta, depth + 1) {
+                return true;
+            }
+            if stop.load(Ordering::Acquire) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    let metaint = resp
+        .header("icy-metaint")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let hint_ext = content_type_hint(&content_type, url);
+
+    let stoppable = StoppableReader {
+        inner: resp.into_reader(),
+        stop: Arc::clone(stop),
+    };
+    let stripper = IcyStripperReader::new(stoppable, metaint, Arc::clone(meta));
+    let mss = MediaSourceStream::new(Box::new(ReadOnlySource::new(stripper)), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = hint_ext {
+        hint.with_extension(ext);
+    }
+
+    let probed = match symphonia::default::get_probe().format(
+        &hint,
+        mss,
+        &FormatOptions::default(),
+        &MetadataOptions::default(),
+    ) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    let mut format = probed.format;
+    let Some(track) = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+    else {
+        return false;
+    };
+    let track_id = track.id;
+    let mut decoder =
+        match symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())
+        {
+            Ok(d) => d,
+            Err(_) => return false,
+        };
+
+    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+    let mut stereo_buf = Vec::<f32>::new();
+    let mut out_buf = Vec::<f32>::new();
+    let mut resample_pos = 0.0f64;
+    let mut resample_prev = [0.0f32; 2];
+    let mut agc = LiveAgc::new();
+    let mut connected_once = false;
+
+    while !stop.load(Ordering::Acquire) {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(SymphError::ResetRequired) => continue,
+            Err(_) => break,
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(SymphError::DecodeError(_)) => continue,
+            Err(_) => break,
+        };
+        let spec = *decoded.spec();
+        let ch = spec.channels.count();
+        let sr = spec.rate;
+        let frames = decoded.frames();
+        if ch == 0 || sr == 0 || frames == 0 {
+            continue;
+        }
+        let needed = (frames as u64) * (ch as u64);
+        let recreate = sample_buf
+            .as_ref()
+            .map(|b| b.capacity() < needed as usize)
+            .unwrap_or(true);
+        if recreate {
+            sample_buf = Some(SampleBuffer::new(frames as u64, spec));
+        }
+        let buf = sample_buf.as_mut().unwrap();
+        buf.copy_interleaved_ref(decoded);
+
+        downmix_to_stereo(buf.samples(), ch, &mut stereo_buf);
+        resample_stereo_linear(
+            &stereo_buf,
+            sr,
+            LIVE_SAMPLE_RATE,
+            &mut resample_pos,
+            &mut resample_prev,
+            &mut out_buf,
+        );
+        agc.process_block(&mut out_buf);
+
+        if !out_buf.is_empty() {
+            if !connected_once {
+                connected_once = true;
+                lock_meta(meta, |m| m.set_status("Ao Vivo", true));
+            }
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    return connected_once;
+                }
+                let len = {
+                    let guard = ring.lock().unwrap_or_else(|p| {
+                        ring.clear_poison();
+                        p.into_inner()
+                    });
+                    guard.len()
+                };
+                if len <= HIGH_WATER_SAMPLES {
+                    break;
+                }
+                if sleep_check_stop(stop, Duration::from_millis(15)) {
+                    return connected_once;
+                }
+            }
+            let mut guard = ring.lock().unwrap_or_else(|p| {
+                ring.clear_poison();
+                p.into_inner()
+            });
+            for &s in &out_buf {
+                if guard.len() >= MAX_RING_SAMPLES {
+                    guard.pop_front();
+                }
+                guard.push_back(s);
+            }
+            if guard.len() >= START_BUFFER_SAMPLES {
+                buffering.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    connected_once
+}
+
+/// Rodio `Source` that pulls decoded live radio PCM from a background HTTP/ICY thread.
+pub struct LiveStreamSource {
+    ring: Arc<Mutex<VecDeque<f32>>>,
+    stop: Arc<AtomicBool>,
+    buffering: Arc<AtomicBool>,
+    noise_state: u32,
+    noise_lp: f32,
+    noise_ch: bool,
+    noise_last: f32,
+}
+
+impl LiveStreamSource {
+    pub fn spawn(
+        primary_url: String,
+        fallback_urls: Vec<String>,
+        radio_browser_uuid: Option<String>,
+        _station_name: String,
+    ) -> (Self, Arc<Mutex<LiveStreamMeta>>) {
+        let ring = Arc::new(Mutex::new(VecDeque::with_capacity(START_BUFFER_SAMPLES * 2)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let buffering = Arc::new(AtomicBool::new(true));
+        let meta = Arc::new(Mutex::new(LiveStreamMeta {
+            artist: String::new(),
+            title: String::new(),
+            status: "Conectando ao vivo...".to_string(),
+            connected: false,
+            seq: 1,
+        }));
+
+        let w_ring = Arc::clone(&ring);
+        let w_stop = Arc::clone(&stop);
+        let w_buffering = Arc::clone(&buffering);
+        let w_meta = Arc::clone(&meta);
+
+        let _ = thread::Builder::new()
+            .name("vw-live-stream".to_string())
+            .spawn(move || {
+                let agent = ureq::AgentBuilder::new()
+                    .timeout_connect(Duration::from_secs(5))
+                    .timeout_read(Duration::from_secs(8))
+                    .redirects(6)
+                    .build();
+
+                let mut backoff_secs = 1u64;
+                while !w_stop.load(Ordering::Acquire) {
+                    let mut candidates = Vec::with_capacity(1 + fallback_urls.len());
+                    candidates.push(primary_url.clone());
+                    for fb in &fallback_urls {
+                        if !fb.trim().is_empty() && !candidates.iter().any(|u| u == fb) {
+                            candidates.push(fb.clone());
+                        }
+                    }
+
+                    let mut connected = false;
+                    for url in &candidates {
+                        if w_stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if run_single_stream(
+                            &agent,
+                            url,
+                            &w_stop,
+                            &w_ring,
+                            &w_buffering,
+                            &w_meta,
+                            0,
+                        ) {
+                            connected = true;
+                            break;
+                        }
+                    }
+
+                    if !connected && !w_stop.load(Ordering::Acquire) {
+                        if let Some(uuid) = radio_browser_uuid.as_deref() {
+                            if let Some(fresh_url) = resolve_radio_browser_uuid(&agent, uuid) {
+                                if run_single_stream(
+                                    &agent,
+                                    &fresh_url,
+                                    &w_stop,
+                                    &w_ring,
+                                    &w_buffering,
+                                    &w_meta,
+                                    0,
+                                ) {
+                                    connected = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if w_stop.load(Ordering::Acquire) {
+                        return;
+                    }
+
+                    w_buffering.store(true, Ordering::Release);
+                    if connected {
+                        backoff_secs = 1;
+                    } else {
+                        lock_meta(&w_meta, |m| m.set_status("Reconectando...", false));
+                    }
+                    if sleep_check_stop(&w_stop, Duration::from_secs(backoff_secs)) {
+                        return;
+                    }
+                    backoff_secs = (backoff_secs * 2).min(8);
+                }
+            });
+
+        (
+            Self {
+                ring,
+                stop,
+                buffering,
+                noise_state: 0x1234_5678,
+                noise_lp: 0.0,
+                noise_ch: false,
+                noise_last: 0.0,
+            },
+            meta,
+        )
+    }
+
+    fn next_static_sample(&mut self) -> f32 {
+        // Soft low-pass FM tuning static emitted only during connect/reconnect buffering.
+        self.noise_ch = !self.noise_ch;
+        if self.noise_ch {
+            let mut x = self.noise_state;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.noise_state = x;
+            let white = ((x as f32) / (u32::MAX as f32)) * 2.0 - 1.0;
+            self.noise_lp += (white - self.noise_lp) * 0.14;
+            self.noise_last = self.noise_lp * 0.022;
+        }
+        self.noise_last
+    }
+}
+
+impl Drop for LiveStreamSource {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+impl Iterator for LiveStreamSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.buffering.load(Ordering::Acquire) {
+            return Some(self.next_static_sample());
+        }
+        if let Ok(mut guard) = self.ring.try_lock() {
+            if let Some(s) = guard.pop_front() {
+                return Some(s);
+            }
+            self.buffering.store(true, Ordering::Release);
+        }
+        Some(self.next_static_sample())
+    }
+}
+
+impl Source for LiveStreamSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        LIVE_CHANNELS
+    }
+
+    fn sample_rate(&self) -> u32 {
+        LIVE_SAMPLE_RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn parse_icy_stream_title_handles_separators_and_latin1() {
+        let utf8 = b"StreamTitle='Legi\xc3\xa3o Urbana - Tempo Perdido';";
+        assert_eq!(
+            parse_icy_stream_title(utf8),
+            Some(("Legião Urbana".to_string(), "Tempo Perdido".to_string()))
+        );
+
+        let latin1 = b"StreamTitle='Chit\xe3ozinho & Xoror\xf3 \x96 Evid\xeancias';";
+        let parsed = parse_icy_stream_title(latin1).unwrap();
+        assert!(parsed.1.contains("Evidências"));
+
+        let no_sep = b"StreamTitle='Jovem Pan Ao Vivo';\0\0\0";
+        assert_eq!(
+            parse_icy_stream_title(no_sep),
+            Some((String::new(), "Jovem Pan Ao Vivo".to_string()))
+        );
+        assert_eq!(parse_icy_stream_title(b"StreamTitle='';"), None);
+    }
+
+    #[test]
+    fn icy_stripper_extracts_metadata_without_corrupting_audio() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"ABCD");
+        let meta_txt = b"StreamTitle='Queen - Radio Ga Ga';";
+        let blocks = (meta_txt.len() + 15) / 16;
+        raw.push(blocks as u8);
+        raw.extend_from_slice(meta_txt);
+        raw.resize(raw.len() + (blocks * 16 - meta_txt.len()), 0);
+        raw.extend_from_slice(b"EFGH");
+
+        let meta = Arc::new(Mutex::new(LiveStreamMeta::default()));
+        let mut reader = IcyStripperReader::new(Cursor::new(raw), 4, Arc::clone(&meta));
+        let mut audio = Vec::new();
+        reader.read_to_end(&mut audio).unwrap();
+
+        assert_eq!(audio, b"ABCDEFGH");
+        let m = meta.lock().unwrap();
+        assert_eq!(m.artist, "Queen");
+        assert_eq!(m.title, "Radio Ga Ga");
+        assert!(m.seq >= 1);
+    }
+
+    #[test]
+    fn extract_playlist_urls_parses_pls_and_m3u() {
+        let pls = "[playlist]\nFile1=https://example.com/a.mp3\nTitle1=Test\nFile2=http://example.com/b.aac\nFile3=https://example.com/a.mp3\n";
+        assert_eq!(
+            extract_playlist_urls(pls),
+            vec!["https://example.com/a.mp3", "http://example.com/b.aac"]
+        );
+
+        let m3u = "#EXTM3U\n#EXTINF:-1,Station\nhttps://example.com/live.ogg\n";
+        assert_eq!(
+            extract_playlist_urls(m3u),
+            vec!["https://example.com/live.ogg"]
+        );
+    }
+
+    #[test]
+    fn live_agc_levels_quiet_and_loud_signals_within_bounds() {
+        let mut agc = LiveAgc::new();
+        let mut last_quiet = 0.0f32;
+        for _ in 0..160 {
+            let mut quiet = vec![0.04f32; 2048];
+            agc.process_block(&mut quiet);
+            last_quiet = quiet[0];
+        }
+        assert!(last_quiet > 0.04 && last_quiet <= 0.11, "quiet={last_quiet}");
+
+        let mut last_loud = 0.0f32;
+        for _ in 0..160 {
+            let mut loud = vec![0.8f32; 2048];
+            agc.process_block(&mut loud);
+            last_loud = loud[0];
+        }
+        assert!(last_loud < 0.8 && last_loud >= 0.25, "loud={last_loud}");
+    }
+}

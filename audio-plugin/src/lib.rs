@@ -15,8 +15,10 @@ pub mod mood;
 pub mod native_meta;
 pub mod player;
 pub mod stations;
+pub mod stream;
 pub mod ui_render;
 pub mod vise_abi;
+pub mod world_radio;
 
 use player::{AudioEngine, PlayerCmd};
 use std::collections::VecDeque;
@@ -33,7 +35,7 @@ use vise_abi::{
 };
 
 const PLUGIN_NAME: &[u8] = b"ViceWaves Audio";
-const PLUGIN_VERSION: &[u8] = b"0.5.3";
+const PLUGIN_VERSION: &[u8] = b"0.6.0";
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
@@ -501,7 +503,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
     host_ref.log_msg(
         VISE_LOG_INFO,
         &format!(
-            "ViceWaves Audio v0.5.3 inicializado (ABI {}.{}, events={}) | pastas: {}",
+            "ViceWaves Audio v0.6.0 inicializado (ABI {}.{}, events={}) | pastas: {}",
             host_ref.abi_major,
             host_ref.abi_minor,
             has_events,

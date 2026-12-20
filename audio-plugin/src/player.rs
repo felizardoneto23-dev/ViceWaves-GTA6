@@ -8,15 +8,16 @@ use crate::bridge::{
 };
 use crate::native_meta;
 use crate::stations::{
-    load_persisted_state, load_smart_radio_config, save_persisted_state,
+    append_world_radios, load_persisted_state, load_smart_radio_config, save_persisted_state,
     save_smart_radio_config, scan_smart_radio_pool, scan_stations, toggle_rare_vehicle_model,
     PersistedState, SavedStationProgress, SmartRadioConfig, SmartRadioPool, Station,
     StationMode, StationSummary, TrackInfo, VinhetaClip, VinhetaContext,
 };
+use crate::stream::{LiveStreamMeta, LiveStreamSource};
 use crate::ui_render::{
-    render_footer, render_header, render_slot_modal, render_tile_card, render_toast,
-    render_wheel_tile, FooterRenderArgs, HeaderRenderArgs, HeroSlot, SlotModalItem, SlotModalRenderArgs,
-    TileRenderArgs, ToastRenderArgs, TILE_DIM,
+    render_footer, render_header, render_live_cover_art, render_slot_modal, render_tile_card,
+    render_toast, render_wheel_tile, FooterRenderArgs, HeaderRenderArgs, HeroSlot, SlotModalItem,
+    SlotModalRenderArgs, TileRenderArgs, ToastRenderArgs, TILE_DIM,
 };
 use image::RgbaImage;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
@@ -27,7 +28,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,11 @@ struct SpatialControl {
     vocal_pocket_bits: AtomicU32,
     voice_env_bits: AtomicU32,
     pos_bits: AtomicU64,
+    local_pos_bits: AtomicU64,
+    forced_fade_start_bits: AtomicU64,
+    forced_fade_len_bits: AtomicU32,
+    dj_mix_in_len_bits: AtomicU32,
+    energy_dip_ready: AtomicU32,
     heartbeat: AtomicU64,
     crash_glitch_seq: AtomicU32,
 }
@@ -58,6 +64,11 @@ impl SpatialControl {
             vocal_pocket_bits: AtomicU32::new(0.0f32.to_bits()),
             voice_env_bits: AtomicU32::new(0.0f32.to_bits()),
             pos_bits: AtomicU64::new(0.0f64.to_bits()),
+            local_pos_bits: AtomicU64::new(0.0f64.to_bits()),
+            forced_fade_start_bits: AtomicU64::new(0.0f64.to_bits()),
+            forced_fade_len_bits: AtomicU32::new(0.0f32.to_bits()),
+            dj_mix_in_len_bits: AtomicU32::new(0.0f32.to_bits()),
+            energy_dip_ready: AtomicU32::new(0),
             heartbeat: AtomicU64::new(0),
             crash_glitch_seq: AtomicU32::new(0),
         }
@@ -101,6 +112,47 @@ impl SpatialControl {
 
     fn load_pos(&self) -> f64 {
         f64::from_bits(self.pos_bits.load(Ordering::Relaxed))
+    }
+
+    fn set_local_pos(&self, secs: f64) {
+        self.local_pos_bits
+            .store(secs.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load_local_pos(&self) -> f64 {
+        f64::from_bits(self.local_pos_bits.load(Ordering::Relaxed))
+    }
+
+    fn trigger_forced_fade_out(&self, start_local_secs: f64, fade_len_secs: f32) {
+        self.forced_fade_len_bits
+            .store(fade_len_secs.max(1.0).to_bits(), Ordering::Relaxed);
+        self.forced_fade_start_bits
+            .store(start_local_secs.max(0.01).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load_forced_fade_out(&self) -> (f64, f32) {
+        (
+            f64::from_bits(self.forced_fade_start_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.forced_fade_len_bits.load(Ordering::Relaxed)),
+        )
+    }
+
+    fn set_dj_mix_in(&self, fade_len_secs: f32) {
+        self.dj_mix_in_len_bits
+            .store(fade_len_secs.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load_dj_mix_in(&self) -> f32 {
+        f32::from_bits(self.dj_mix_in_len_bits.load(Ordering::Relaxed))
+    }
+
+    fn set_energy_dip_ready(&self, ready: bool) {
+        self.energy_dip_ready
+            .store(if ready { 1 } else { 0 }, Ordering::Relaxed);
+    }
+
+    fn is_energy_dip_ready(&self) -> bool {
+        self.energy_dip_ready.load(Ordering::Relaxed) != 0
     }
 
     fn bump_heartbeat(&self) {
@@ -1423,7 +1475,13 @@ impl ClubAllpass {
 
 /// Nightclub sub-bass extraction: 2-pole low-pass corner and mix amount.
 const CLUB_SUB_HZ: f32 = 102.0;
-const CLUB_SUB_MIX: f32 = 0.58;
+const CLUB_SUB_MIX: f32 = 0.63;
+
+/// Auto-DJ Club Mix timing parameters (2:50 hard cap + 8s Equal-Power Bass-Swap).
+const CLUB_MAX_PLAY_SECS: f64 = 170.0;
+const CLUB_CROSSFADE_SECS: f64 = 8.0;
+const CLUB_SMART_WINDOW_START_SECS: f64 = 135.0;
+const CLUB_HARD_MIXOUT_START_SECS: f64 = CLUB_MAX_PLAY_SECS - CLUB_CROSSFADE_SECS;
 
 const CLUB_COMB_TUNING: [f32; 4] = [1116.0, 1188.0, 1277.0, 1356.0];
 const CLUB_ALLPASS_TUNING: [f32; 2] = [556.0, 441.0];
@@ -1551,6 +1609,79 @@ fn detect_leading_silence_secs(path: &Path) -> f64 {
     detect_leading_silence_in_source(decoder.convert_samples::<f32>(), 16.0)
 }
 
+/// Scans up to the first 34 s of a long club track (>= 4:00) in 0.5 s RMS windows to skip
+/// dead clip intros or sparse dry-kick Extended Mix intros so the song enters with groove.
+fn detect_club_cue_in_in_source<S: Source<Item = f32>>(mut src: S, duration_secs: f64) -> f64 {
+    if duration_secs < 240.0 {
+        return 0.0;
+    }
+    let sr = src.sample_rate().max(8_000) as usize;
+    let channels = src.channels().max(1) as usize;
+    let win_frames = (sr / 2).max(1);
+    const MAX_WINS: usize = 68; // 34.0 s @ 0.5 s/window
+
+    let mut wins: Vec<f64> = Vec::with_capacity(MAX_WINS);
+    for _ in 0..MAX_WINS {
+        let mut sq_sum = 0.0f64;
+        let mut frames = 0usize;
+        for _ in 0..win_frames {
+            let mut frame_sq = 0.0f64;
+            let mut got_any = false;
+            for _ in 0..channels {
+                if let Some(sample) = src.next() {
+                    got_any = true;
+                    let s = if sample.is_finite() { sample as f64 } else { 0.0 };
+                    frame_sq += s * s;
+                }
+            }
+            if !got_any {
+                break;
+            }
+            sq_sum += frame_sq / channels as f64;
+            frames += 1;
+        }
+        if frames < win_frames / 2 {
+            break;
+        }
+        wins.push((sq_sum / frames as f64).sqrt());
+    }
+
+    if wins.len() < 24 {
+        return 0.0;
+    }
+    let mut ref_pool: Vec<f64> = wins[20..].to_vec(); // 10.0s .. 34.0s
+    ref_pool.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p85_idx = ((ref_pool.len() - 1) * 85) / 100;
+    let ref_rms = ref_pool[p85_idx];
+    if ref_rms < 0.02 {
+        return 0.0;
+    }
+
+    let threshold = 0.58 * ref_rms;
+    let search_end = wins.len().saturating_sub(1).min(56); // up to 28.0s
+    for i in 0..search_end {
+        if wins[i] >= threshold && wins[i + 1] >= threshold {
+            let cue = (i as f64 * 0.5 - 0.5).max(0.0);
+            return if cue < 3.0 || cue >= duration_secs - 30.0 {
+                0.0
+            } else {
+                cue
+            };
+        }
+    }
+    0.0
+}
+
+fn detect_club_cue_in_secs(path: &Path, duration_secs: f64) -> f64 {
+    if duration_secs < 240.0 {
+        return 0.0;
+    }
+    let Ok(decoder) = EngineState::open_decoder_safe(path) else {
+        return 0.0;
+    };
+    detect_club_cue_in_in_source(decoder.convert_samples::<f32>(), duration_secs)
+}
+
 /// Zero-click real-time stereo spatializer, broadcast loudness normalizer (AGC + soft limiter),
 /// dead-silence tail trimmer, Nightclub PA sub-bass/reverb DSP, and wall low-pass filter (`muffle`).
 struct SpatialSource<S> {
@@ -1613,6 +1744,13 @@ struct SpatialSource<S> {
     vp_lo_r: f32,
     vp_hi_l: f32,
     vp_hi_r: f32,
+    dj_hp1_l: f32,
+    dj_hp1_r: f32,
+    dj_hp2_l: f32,
+    dj_hp2_r: f32,
+    short_rms_sq: f32,
+    body_rms_sq: f32,
+    dip_frames: u32,
 }
 
 impl<S: Source<Item = f32>> SpatialSource<S> {
@@ -1630,6 +1768,8 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
         let (p0, m0, g0, _mode0, rev0) = ctrl.load_full();
         let init_glitch_seq = ctrl.load_crash_glitch_seq();
         ctrl.set_pos(start_offset_secs);
+        ctrl.set_local_pos(0.0);
+        ctrl.set_energy_dip_ready(false);
         Self {
             inner,
             in_channels: in_ch,
@@ -1688,6 +1828,13 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             vp_lo_r: 0.0,
             vp_hi_l: 0.0,
             vp_hi_r: 0.0,
+            dj_hp1_l: 0.0,
+            dj_hp1_r: 0.0,
+            dj_hp2_l: 0.0,
+            dj_hp2_r: 0.0,
+            short_rms_sq: AGC_TARGET_KMS,
+            body_rms_sq: AGC_TARGET_KMS,
+            dip_frames: 0,
         }
     }
 }
@@ -1983,7 +2130,18 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
 
         // Smooth DJ Fade-In & End-of-Track Fade-Out (prevents abrupt cuts and trims dead MP3 tails!)
         let is_club_pa = self.ctrl.load_full().3 == 1;
-        let mut fade_gain = if self.smooth_fade {
+        let dj_mix_in_len = self.ctrl.load_dj_mix_in() as f64;
+        let (forced_start, forced_len) = self.ctrl.load_forced_fade_out();
+        let mut dj_hpf_hz: f32 = 0.0;
+        let mut dj_sub_scale: f32 = 1.0;
+
+        let mut fade_gain = if self.smooth_fade && dj_mix_in_len > 0.5 && local_secs < dj_mix_in_len {
+            let t = (local_secs / dj_mix_in_len).clamp(0.0, 1.0) as f32;
+            let swap_in = smoothstep01((t - 0.42) / 0.16);
+            dj_hpf_hz = dj_hpf_hz.max(280.0 * (1.0 - swap_in));
+            dj_sub_scale *= swap_in;
+            (t * core::f32::consts::FRAC_PI_2).sin().clamp(0.0, 1.0)
+        } else if self.smooth_fade {
             let fi_len = if is_club_pa {
                 if self.start_offset_secs > 1.0 { 1.20 } else { 2.00 }
             } else if self.start_offset_secs > 1.0 {
@@ -2002,10 +2160,24 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             1.0
         };
 
+        if self.smooth_fade && forced_start > 0.0 && forced_len > 0.5 && local_secs >= forced_start {
+            let t = ((local_secs - forced_start) / forced_len as f64) as f32;
+            if t >= 1.0 {
+                self.ctrl.set_pos(self.duration_secs);
+                self.ctrl.set_local_pos(local_secs);
+                return None;
+            }
+            let swap_out = smoothstep01((t - 0.40) / 0.18);
+            dj_hpf_hz = dj_hpf_hz.max(380.0 * swap_out);
+            dj_sub_scale *= 1.0 - swap_out;
+            fade_gain *= (t * core::f32::consts::FRAC_PI_2).cos().max(0.0);
+        }
+
         if self.smooth_fade && self.duration_secs >= 20.0 {
             let end_cutoff = self.duration_secs - 0.30;
             if cur_pos >= end_cutoff {
                 self.ctrl.set_pos(self.duration_secs);
+                self.ctrl.set_local_pos(local_secs);
                 return None;
             }
             let fade_window = 3.60;
@@ -2044,6 +2216,9 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         self.frames_played += 1;
         if (self.frames_played & 1023) == 0 {
             self.ctrl.set_pos(cur_pos);
+            self.ctrl.set_local_pos(local_secs);
+            let dip_min_frames = (self.sample_rate.max(8_000) as f32 * 0.55) as u32;
+            self.ctrl.set_energy_dip_ready(self.dip_frames >= dip_min_frames);
         }
 
         // Dead-silence / long-fade outro trimmer (radio music only; podcasts/vinhetas have smooth_fade = false):
@@ -2110,6 +2285,19 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             clean_r -= self.hp2_r;
         }
 
+        // DJ mixer Equal-Power Bass-Swap 2-pole HPF (clears outgoing/incoming kicks during 8s mix)
+        if dj_hpf_hz > 20.0 {
+            let dj_alpha = one_pole_alpha(dj_hpf_hz, self.sample_rate);
+            self.dj_hp1_l += dj_alpha * (clean_l - self.dj_hp1_l);
+            self.dj_hp1_r += dj_alpha * (clean_r - self.dj_hp1_r);
+            clean_l -= self.dj_hp1_l;
+            clean_r -= self.dj_hp1_r;
+            self.dj_hp2_l += dj_alpha * (clean_l - self.dj_hp2_l);
+            self.dj_hp2_r += dj_alpha * (clean_r - self.dj_hp2_r);
+            clean_l -= self.dj_hp2_l;
+            clean_r -= self.dj_hp2_r;
+        }
+
         self.fm_l += hf_alpha * (clean_l - self.fm_l);
         self.fm_r += hf_alpha * (clean_r - self.fm_r);
 
@@ -2150,6 +2338,21 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         let energy = kl * kl + kr * kr; // BS.1770 sums channel mean-squares
         let rms_alpha = if energy > self.rms_sq { 0.0006 } else { 0.00008 };
         self.rms_sq += rms_alpha * (energy - self.rms_sq);
+
+        // Real-time musical breakdown detector for Auto-DJ Club Mix-Out (2:15..2:42 window)
+        let short_alpha = (1.0 / (0.25 * sr_f)).clamp(0.00002, 0.002);
+        self.short_rms_sq += short_alpha * (energy - self.short_rms_sq);
+        if local_secs >= 20.0 && self.short_rms_sq > AGC_GATE_KMS {
+            let body_alpha = (1.0 / (12.0 * sr_f)).clamp(0.000_000_5, 0.000_02);
+            self.body_rms_sq += body_alpha * (self.short_rms_sq - self.body_rms_sq);
+        }
+        if local_secs >= 25.0 && self.body_rms_sq > AGC_GATE_KMS * 2.0 {
+            if self.short_rms_sq < self.body_rms_sq * 0.48 {
+                self.dip_frames = self.dip_frames.saturating_add(1);
+            } else {
+                self.dip_frames = self.dip_frames.saturating_sub(2);
+            }
+        }
         let agc_target = if self.rms_sq > AGC_GATE_KMS {
             (AGC_TARGET_KMS / self.rms_sq).sqrt().clamp(AGC_MIN_GAIN, AGC_MAX_GAIN)
         } else {
@@ -2182,12 +2385,12 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                 * fade_gain;
             norm_l = soft_limit(
                 (norm_l * 1.12)
-                    + norm_sub_mono * (CLUB_SUB_MIX * floor_sub)
+                    + norm_sub_mono * (CLUB_SUB_MIX * floor_sub * dj_sub_scale)
                     + club_air_hi_l * air_gain,
             );
             norm_r = soft_limit(
                 (norm_r * 1.12)
-                    + norm_sub_mono * (CLUB_SUB_MIX * floor_sub)
+                    + norm_sub_mono * (CLUB_SUB_MIX * floor_sub * dj_sub_scale)
                     + club_air_hi_r * air_gain,
             );
 
@@ -2738,6 +2941,8 @@ struct EngineState {
     cover_epoch: u64,
     persisted: PersistedState,
     active_station_idx: Option<usize>,
+    active_live_meta: Option<Arc<Mutex<LiveStreamMeta>>>,
+    active_live_meta_seq: u64,
     track_index: usize,
     vinheta_index: usize,
     songs_since_vinheta: usize,
@@ -2764,6 +2969,7 @@ struct EngineState {
     sink: Option<Sink>,
     outgoing_sink: Option<Sink>,
     outgoing_spatial: Arc<SpatialControl>,
+    pending_club_mix_in: bool,
     vinheta_sink: Option<Sink>,
     vinheta_duration: f64,
     vinheta_title: String,
@@ -2864,12 +3070,23 @@ fn should_start_club_crossfade(
     has_outgoing: bool,
     duration: f64,
     elapsed: f64,
+    local_played: f64,
+    energy_dip_ready: bool,
 ) -> bool {
     if !in_club || is_vinheta || !has_sink || has_outgoing || duration < 25.0 {
         return false;
     }
     let rem = (duration - elapsed).max(0.0);
-    rem <= 4.6 && rem > 0.6
+    if rem <= (CLUB_CROSSFADE_SECS + 0.5) && rem > 0.8 {
+        return true;
+    }
+    if local_played >= CLUB_HARD_MIXOUT_START_SECS && rem > 1.0 {
+        return true;
+    }
+    if local_played >= CLUB_SMART_WINDOW_START_SECS && energy_dip_ready && rem > 1.0 {
+        return true;
+    }
+    false
 }
 
 impl EngineState {
@@ -2886,6 +3103,7 @@ impl EngineState {
         let dj_enabled = persisted.dj_enabled;
         let volume = persisted.volume.unwrap_or(0.75).clamp(0.0, 1.0);
         let mut stations = scan_stations(&stations_dir);
+        append_world_radios(&stations_dir, &mut stations);
         let station_covers = Self::decode_station_covers(&mut stations);
         Self::export_wheel_tiles(&scripts_dir, &stations, &station_covers);
         let mut default_wheel_slots: Vec<String> = Vec::new();
@@ -2899,6 +3117,7 @@ impl EngineState {
                 && !default_wheel_slots.contains(&st.id)
                 && st.wheel != Some(false)
                 && !st.club
+                && !st.is_live
             {
                 default_wheel_slots.push(st.id.clone());
             }
@@ -2924,6 +3143,8 @@ impl EngineState {
             cover_epoch: 1,
             persisted,
             active_station_idx: None,
+            active_live_meta: None,
+            active_live_meta_seq: 0,
             track_index: 0,
             vinheta_index: 0,
             songs_since_vinheta: 0,
@@ -2950,6 +3171,7 @@ impl EngineState {
             sink: None,
             outgoing_sink: None,
             outgoing_spatial: Arc::new(SpatialControl::new()),
+            pending_club_mix_in: false,
             vinheta_sink: None,
             vinheta_duration: 0.0,
             vinheta_title: String::new(),
@@ -3227,18 +3449,28 @@ impl EngineState {
             // Every station up to MAX_TILE_SLOTS gets its own anti-aliased tile card canvas,
             // whether it has a custom cover image or uses the built-in neon equalizer card.
             st.cover_slot = if idx < MAX_TILE_SLOTS { Some(idx) } else { None };
-            let img = st.cover_path.as_ref().and_then(|path| {
-                image::open(path).ok().map(|raw| {
-                    raw.resize_exact(TILE_DIM, TILE_DIM, image::imageops::FilterType::Lanczos3)
-                        .to_rgba8()
+            let img = st
+                .cover_path
+                .as_ref()
+                .and_then(|path| {
+                    image::open(path).ok().map(|raw| {
+                        raw.resize_exact(TILE_DIM, TILE_DIM, image::imageops::FilterType::Lanczos3)
+                            .to_rgba8()
+                    })
                 })
-            });
+                .or_else(|| {
+                    if st.is_live {
+                        Some(render_live_cover_art(&st.badge, &st.accent))
+                    } else {
+                        None
+                    }
+                });
             covers.push(img);
         }
         covers
     }
 
-    /// Writes clean `256x256` PNG radio-wheel logos into `<scripts_dir>/vicewaves_tiles/tile_<i>.png`
+    /// Writes clean `236x236` PNG radio-wheel logos into `<scripts_dir>/vicewaves_tiles/tile_<i>.png`
     /// so `vise.gameui.picture_load` always receives a valid <=512px PNG even for 4K/JPG covers.
     fn export_wheel_tiles(
         scripts_dir: &std::path::Path,
@@ -3248,8 +3480,19 @@ impl EngineState {
         let out_dir = scripts_dir.join("vicewaves_tiles");
         let _ = std::fs::create_dir_all(&out_dir);
         for (idx, st) in stations.iter().enumerate() {
-            let cover = covers.get(idx).and_then(|c| c.as_ref());
-            let tile = render_wheel_tile(cover, &st.name, &st.accent);
+            let custom_cover = if st.cover_path.is_some() {
+                covers.get(idx).and_then(|c| c.as_ref())
+            } else {
+                None
+            };
+            let tile = render_wheel_tile(
+                custom_cover,
+                &st.name,
+                &st.subtitle,
+                &st.badge,
+                &st.accent,
+                st.is_live,
+            );
             let _ = tile.save(out_dir.join(format!("tile_{idx}.png")));
         }
     }
@@ -4497,11 +4740,15 @@ impl EngineState {
     }
 
     fn start_club_crossfade(&mut self) {
+        let played_now = self.spatial.load_local_pos().max(0.05);
+        self.spatial
+            .trigger_forced_fade_out(played_now, CLUB_CROSSFADE_SECS as f32);
         let (pan, muffle, gain, mode, reverb) = self.spatial.load_full();
         let fresh_spatial = Arc::new(SpatialControl::new());
         fresh_spatial.set_full(pan, muffle, gain, mode, reverb);
         self.outgoing_spatial = std::mem::replace(&mut self.spatial, fresh_spatial);
         self.outgoing_sink = self.sink.take();
+        self.pending_club_mix_in = true;
         self.step_track(true, false);
     }
 
@@ -4509,9 +4756,12 @@ impl EngineState {
         self.save_current_progress();
         self.forced_next_track = None;
         self.podcast_pending_episode = None;
+        self.pending_club_mix_in = false;
         self.clear_vinheta();
         self.outgoing_sink = None;
         self.sink = None;
+        self.active_live_meta = None;
+        self.active_live_meta_seq = 0;
         if clear_station {
             self.neighbor_sink = None;
             self.neighbor_key = None;
@@ -4648,10 +4898,19 @@ impl EngineState {
                 decoder = fresh;
             }
         } else if !is_vinheta && smooth_fade && known_dur >= 25.0 {
-            let lead_skip = detect_leading_silence_secs(&track.path);
-            if lead_skip >= 1.2 && lead_skip < known_dur - 15.0 {
-                if Self::try_seek_safe(&mut decoder, lead_skip, &track.path) {
-                    actual_offset = lead_skip;
+            let cue_skip = if self.is_in_club_playback() && known_dur >= 240.0 {
+                let club_cue = detect_club_cue_in_secs(&track.path, known_dur);
+                if club_cue > 0.0 {
+                    club_cue
+                } else {
+                    detect_leading_silence_secs(&track.path)
+                }
+            } else {
+                detect_leading_silence_secs(&track.path)
+            };
+            if cue_skip >= 1.2 && cue_skip < known_dur - 15.0 {
+                if Self::try_seek_safe(&mut decoder, cue_skip, &track.path) {
+                    actual_offset = cue_skip;
                 } else if let Ok(fresh) = Self::open_decoder_safe(&track.path) {
                     decoder = fresh;
                 }
@@ -4684,6 +4943,13 @@ impl EngineState {
         } else {
             None
         };
+        let use_club_mix_in = !is_vinheta && self.pending_club_mix_in;
+        self.pending_club_mix_in = false;
+        self.spatial.set_dj_mix_in(if use_club_mix_in {
+            CLUB_CROSSFADE_SECS as f32
+        } else {
+            0.0
+        });
         let mut spatial_decoder = SpatialSource::new(
             decoder.convert_samples::<f32>(),
             Arc::clone(&self.spatial),
@@ -4748,6 +5014,109 @@ impl EngineState {
         self.select_station_inner(station_id, toggle, true);
     }
 
+    fn play_live_station(&mut self, sidx: usize, with_click: bool) -> bool {
+        let (url, fallbacks, uuid, st_name) = {
+            let Some(st) = self.stations.get(sidx) else {
+                return false;
+            };
+            let Some(u) = st.stream_url.clone() else {
+                self.last_error = Some(format!("Stream ao vivo sem URL: {}", st.name));
+                return false;
+            };
+            (u, st.fallback_urls.clone(), st.radio_browser_uuid.clone(), st.name.clone())
+        };
+
+        self.active_live_meta = None;
+        self.active_live_meta_seq = 0;
+        self.sink = None;
+        if !self.ensure_audio_device() {
+            return false;
+        }
+        let new_sink = match self.stream_handle.as_ref().and_then(|h| Sink::try_new(h).ok()) {
+            Some(s) => s,
+            None => {
+                self.reset_audio_device();
+                if !self.ensure_audio_device() {
+                    return false;
+                }
+                match self.stream_handle.as_ref().map(Sink::try_new) {
+                    Some(Ok(s)) => s,
+                    Some(Err(e)) => {
+                        self.last_error = Some(format!("Erro ao abrir sink ao vivo: {e}"));
+                        return false;
+                    }
+                    None => return false,
+                }
+            }
+        };
+
+        if with_click {
+            new_sink.append(TuningClickSource::new(Arc::clone(&self.spatial)));
+        }
+        let (live_src, meta) = LiveStreamSource::spawn(url, fallbacks, uuid, st_name.clone());
+        let spatial_live = SpatialSource::new(live_src, Arc::clone(&self.spatial), 0.0, 0.0, true);
+        new_sink.append(spatial_live);
+        new_sink.set_volume(self.effective_volume());
+        if self.is_effectively_paused() {
+            new_sink.pause();
+        } else {
+            new_sink.play();
+        }
+
+        self.sink = Some(new_sink);
+        self.active_live_meta = Some(meta);
+        self.active_live_meta_seq = 0;
+        self.is_vinheta = false;
+        self.waiting_next_track_for_vinheta = false;
+        self.current_title = "Conectando ao vivo...".to_string();
+        self.current_artist = st_name;
+        self.current_duration = 0.0;
+        self.last_error = None;
+        native_meta::set_metadata_state(true, 0);
+        true
+    }
+
+    fn poll_live_meta(&mut self) -> bool {
+        let Some(meta_arc) = self.active_live_meta.clone() else {
+            return false;
+        };
+        let Ok(m) = meta_arc.try_lock() else {
+            return false;
+        };
+        if m.seq == self.active_live_meta_seq {
+            return false;
+        }
+        self.active_live_meta_seq = m.seq;
+        let (st_name, st_sub) = self
+            .active_station_idx
+            .and_then(|i| self.stations.get(i))
+            .map(|s| (s.name.clone(), s.subtitle.clone()))
+            .unwrap_or_default();
+        if !m.title.is_empty() {
+            self.current_title = m.title.clone();
+            self.current_artist = if !m.artist.is_empty() {
+                m.artist.clone()
+            } else {
+                st_name
+            };
+        } else if m.connected {
+            self.current_title = if st_sub.is_empty() {
+                "Ao Vivo".to_string()
+            } else {
+                format!("Ao Vivo • {st_sub}")
+            };
+            self.current_artist = st_name;
+        } else {
+            self.current_title = if m.status.is_empty() {
+                "Conectando ao vivo...".to_string()
+            } else {
+                m.status.clone()
+            };
+            self.current_artist = st_name;
+        }
+        true
+    }
+
     fn select_station_inner(&mut self, station_id: &str, toggle: bool, with_click: bool) {
         let Some(new_idx) = self.stations.iter().position(|s| s.id == station_id) else {
             self.last_error = Some(format!("Estação não encontrada: {station_id}"));
@@ -4770,8 +5139,18 @@ impl EngineState {
         self.clear_vinheta();
         self.outgoing_sink = None;
         self.sink = None;
+        self.active_live_meta = None;
+        self.active_live_meta_seq = 0;
         self.save_current_progress();
         self.station_tuned_at_secs = self.now_secs();
+
+        if self.stations[new_idx].is_live {
+            self.active_station_idx = Some(new_idx);
+            self.user_paused = false;
+            let _ = self.play_live_station(new_idx, with_click);
+            self.mark_state_dirty();
+            return;
+        }
 
         if self.stations[new_idx].tracks.is_empty() {
             self.active_station_idx = Some(new_idx);
@@ -4971,6 +5350,9 @@ impl EngineState {
         let Some(sidx) = self.active_station_idx else {
             return;
         };
+        if self.stations[sidx].is_live {
+            return;
+        }
         let (track_count, shuffle, mode, vinheta_count, vinheta_every) = {
             let st = &self.stations[sidx];
             (
@@ -5089,7 +5471,7 @@ impl EngineState {
         let Some(sidx) = self.active_station_idx else {
             return;
         };
-        if self.is_vinheta {
+        if self.is_vinheta || self.stations[sidx].is_live {
             return;
         }
         let cur = self.current_elapsed();
@@ -5402,6 +5784,7 @@ impl EngineState {
         self.smart_cfg = load_smart_radio_config(&self.stations_dir);
         self.smart_pool = scan_smart_radio_pool(&self.stations_dir);
         self.stations = scan_stations(&self.stations_dir);
+        append_world_radios(&self.stations_dir, &mut self.stations);
         self.station_covers = Self::decode_station_covers(&mut self.stations);
         Self::export_wheel_tiles(&self.scripts_dir, &self.stations, &self.station_covers);
         self.rebuild_radio_clocks();
@@ -5482,6 +5865,7 @@ impl EngineState {
                     car_only: self.car_only,
                     mission_original_sound: self.mission_original_sound,
                     wheel_mode: &self.wheel_mode,
+                    active_is_live: active_st.map(|s| s.is_live).unwrap_or(false),
                     dj_enabled: self.dj_enabled,
                     active_cover,
                     active_name: active_st.map(|s| s.name.as_str()),
@@ -5554,7 +5938,8 @@ impl EngineState {
                     badge: &st.badge,
                     mode: st.mode,
                     accent_hex: &st.accent,
-                    track_count: st.tracks.len(),
+                    is_live: st.is_live,
+                    track_count: if st.is_live { 1 } else { st.tracks.len() },
                     vinheta_count: st.vinhetas.len(),
                     saved_pos,
                     is_active,
@@ -5637,12 +6022,18 @@ impl EngineState {
         }
 
         // 3. Footer canvas: progress, volume, keys (changes once per second while playing)
+        let active_is_live = self
+            .active_station_idx
+            .and_then(|i| self.stations.get(i))
+            .map(|s| s.is_live)
+            .unwrap_or(false);
         let elapsed = self.current_elapsed();
         let has_track = self.active_station_idx.is_some();
         let vol_pct = (self.volume.clamp(0.0, 1.0) * 100.0).round() as u32;
         let footer_key = format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             has_track,
+            active_is_live,
             elapsed.floor() as u64,
             self.current_duration.round() as u64,
             vol_pct,
@@ -5651,6 +6042,7 @@ impl EngineState {
         if footer_key != self.last_footer_key {
             let rgba = render_footer(&FooterRenderArgs {
                 has_track,
+                is_live: active_is_live,
                 elapsed,
                 duration: self.current_duration,
                 volume: self.volume,
@@ -5685,7 +6077,8 @@ impl EngineState {
                     mode: st.mode,
                     accent: st.accent.clone(),
                     cover_slot: st.cover_slot,
-                    track_count: st.tracks.len(),
+                    is_live: st.is_live,
+                    track_count: if st.is_live { 1 } else { st.tracks.len() },
                     vinheta_count: st.vinhetas.len(),
                     saved_track: saved.map(|p| p.track_index).unwrap_or(0),
                     saved_pos: saved.map(|p| p.position_secs).unwrap_or(0.0),
@@ -6397,12 +6790,20 @@ fn audio_thread_main(
         // Auto-advance when current track/vinheta completes, or handle dynamic DJ crossfades / stall recovery
         let mut recovered = false;
         if let Some(sidx) = engine.active_station_idx {
+            let is_live = engine
+                .stations
+                .get(sidx)
+                .map(|s| s.is_live)
+                .unwrap_or(false);
+            if is_live && engine.poll_live_meta() {
+                dirty = true;
+            }
             let has_tracks = engine
                 .stations
                 .get(sidx)
                 .map(|s| !s.tracks.is_empty())
                 .unwrap_or(false);
-            if has_tracks && !engine.is_effectively_paused() {
+            if !is_live && has_tracks && !engine.is_effectively_paused() {
                 let tick_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut d = false;
                     let mut r = false;
@@ -6419,6 +6820,8 @@ fn audio_thread_main(
                         engine.outgoing_sink.is_some(),
                         engine.current_duration,
                         engine.current_elapsed(),
+                        engine.spatial.load_local_pos(),
+                        engine.spatial.is_energy_dip_ready(),
                     ) {
                         engine.start_club_crossfade();
                         d = true;
@@ -7156,6 +7559,10 @@ mod tests {
             vinheta_every: 2,
             cover_path: None,
             cover_slot: None,
+            is_live: false,
+            stream_url: None,
+            fallback_urls: Vec::new(),
+            radio_browser_uuid: None,
             tracks,
             vinhetas: Vec::new(),
         }
@@ -8192,20 +8599,93 @@ mod tests {
     #[test]
     fn club_crossfade_triggers_only_in_club_near_outro_window() {
         // Not in club -> false
-        assert!(!should_start_club_crossfade(false, false, true, false, 180.0, 177.0));
+        assert!(!should_start_club_crossfade(false, false, true, false, 180.0, 177.0, 177.0, false));
         // Vinheta playing -> false
-        assert!(!should_start_club_crossfade(true, true, true, false, 180.0, 177.0));
+        assert!(!should_start_club_crossfade(true, true, true, false, 180.0, 177.0, 177.0, false));
         // No active sink or already crossfading -> false
-        assert!(!should_start_club_crossfade(true, false, false, false, 180.0, 177.0));
-        assert!(!should_start_club_crossfade(true, false, true, true, 180.0, 177.0));
+        assert!(!should_start_club_crossfade(true, false, false, false, 180.0, 177.0, 177.0, false));
+        assert!(!should_start_club_crossfade(true, false, true, true, 180.0, 177.0, 177.0, false));
         // Track too short -> false
-        assert!(!should_start_club_crossfade(true, false, true, false, 20.0, 17.0));
-        // Too early (> 4.6s left) or too late (<= 0.6s left) -> false
-        assert!(!should_start_club_crossfade(true, false, true, false, 180.0, 174.0));
-        assert!(!should_start_club_crossfade(true, false, true, false, 180.0, 179.6));
-        // Right in the DJ mix window (4.6s >= rem > 0.6s) -> true
-        assert!(should_start_club_crossfade(true, false, true, false, 180.0, 176.0));
-        assert!(should_start_club_crossfade(true, false, true, false, 180.0, 179.0));
+        assert!(!should_start_club_crossfade(true, false, true, false, 20.0, 17.0, 17.0, false));
+        // Too early (> 8.5s left, < 2:15 played) or too late (<= 0.8s left) -> false
+        assert!(!should_start_club_crossfade(true, false, true, false, 140.0, 128.0, 128.0, false));
+        assert!(!should_start_club_crossfade(true, false, true, false, 140.0, 139.4, 139.4, false));
+        // Right in the 8s DJ mix outro window (8.5s >= rem > 0.8s) -> true
+        assert!(should_start_club_crossfade(true, false, true, false, 140.0, 132.0, 132.0, false));
+        assert!(should_start_club_crossfade(true, false, true, false, 140.0, 138.0, 138.0, false));
+    }
+
+    #[test]
+    fn club_crossfade_caps_long_tracks_at_2m50_and_exits_early_on_breakdown() {
+        // 6-min Extended Mix at 2:10 even with energy dip -> wait until 2:15
+        assert!(!should_start_club_crossfade(true, false, true, false, 360.0, 150.0, 130.0, true));
+        // 6-min Extended Mix at 2:20 with breakdown dip -> smooth smart exit!
+        assert!(should_start_club_crossfade(true, false, true, false, 360.0, 160.0, 140.0, true));
+        // 6-min Extended Mix at 2:20 without dip -> keep playing until 2:42
+        assert!(!should_start_club_crossfade(true, false, true, false, 360.0, 160.0, 140.0, false));
+        // 6-min Extended Mix at 2:42 (162s played) -> hard mix-out so track ends by 2:50 (170s)
+        assert!(should_start_club_crossfade(true, false, true, false, 360.0, 182.0, 162.0, false));
+        // Same track in CarCabin (not club) -> never cut early!
+        assert!(!should_start_club_crossfade(false, false, true, false, 360.0, 182.0, 162.0, true));
+    }
+
+    #[test]
+    fn club_dj_bass_swap_trades_sub_cleanly_and_terminates_outgoing() {
+        let sr = 48_000u32;
+        let frames = (sr as usize) * 3; // 3 seconds of 60 Hz sub-bass tone
+        let make_sub = || -> Vec<f32> {
+            let mut out = Vec::with_capacity(frames * 2);
+            for i in 0..frames {
+                let s = 0.45 * (std::f32::consts::TAU * 60.0 * (i as f32 / sr as f32)).sin();
+                out.push(s);
+                out.push(s);
+            }
+            out
+        };
+
+        // Incoming deck with 2.0s DJ mix-in: first 0.5s should have bass heavily attenuated
+        let in_ctrl = Arc::new(SpatialControl::new());
+        in_ctrl.set_full(0.0, 0.0, 1.0, 1, 0.0);
+        in_ctrl.set_dj_mix_in(2.0);
+        let in_out: Vec<f32> = SpatialSource::new(
+            rodio::buffer::SamplesBuffer::new(2, sr, make_sub()),
+            Arc::clone(&in_ctrl),
+            0.0,
+            180.0,
+            true,
+        )
+        .collect();
+        let early_in_rms = {
+            let slice = &in_out[..sr as usize]; // first 0.5s stereo
+            (slice.iter().map(|v| v * v).sum::<f32>() / slice.len() as f32).sqrt()
+        };
+        let late_in_rms = {
+            let start = (sr as usize) * 4; // 2.0s..2.5s (mix-in complete)
+            let slice = &in_out[start..start + sr as usize];
+            (slice.iter().map(|v| v * v).sum::<f32>() / slice.len() as f32).sqrt()
+        };
+        assert!(
+            early_in_rms < late_in_rms * 0.25,
+            "incoming DJ mix-in should hold bass back initially (early={early_in_rms:.4}, late={late_in_rms:.4})"
+        );
+
+        // Outgoing deck with forced fade starting at 0.2s for 1.5s -> must terminate by ~1.7s
+        let out_ctrl = Arc::new(SpatialControl::new());
+        out_ctrl.set_full(0.0, 0.0, 1.0, 1, 0.0);
+        out_ctrl.trigger_forced_fade_out(0.2, 1.5);
+        let out_samples: Vec<f32> = SpatialSource::new(
+            rodio::buffer::SamplesBuffer::new(2, sr, make_sub()),
+            Arc::clone(&out_ctrl),
+            0.0,
+            180.0,
+            true,
+        )
+        .collect();
+        let out_frames = out_samples.len() / 2;
+        assert!(
+            out_frames < (sr as usize) * 2,
+            "outgoing deck must stop cleanly after forced DJ fade-out (got {out_frames} frames)"
+        );
     }
 
     #[test]
@@ -8357,6 +8837,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let mut engine = EngineState::new(tmp.clone(), tmp.clone());
         engine.active_station_idx = Some(0);
+        engine.radio_clocks.clear();
         engine.radio_clocks.push(Some(RadioClock {
             order: vec![0],
             cursor: 0,
@@ -8453,6 +8934,10 @@ mod tests {
             vinheta_every: 2,
             cover_path: None,
             cover_slot: None,
+            is_live: false,
+            stream_url: None,
+            fallback_urls: Vec::new(),
+            radio_browser_uuid: None,
             tracks: Vec::new(),
             vinhetas: (0..n_vin)
                 .map(|i| VinhetaClip {

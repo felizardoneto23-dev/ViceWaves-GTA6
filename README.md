@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.5.3)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.6.0)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.5.3-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.6.0-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
@@ -20,7 +20,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.5.3-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.6.0-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
@@ -122,6 +122,17 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.6.0 — Rádios Ao Vivo do Mundo
+
+- **Rádios Ao Vivo de verdade dentro do GTA VI:** novo motor de streaming HTTP/ICY em tempo real direto no plugin em Rust (`symphonia` MP3/AAC/OGG + playlists `.pls`/`.m3u` + fallback automático por UUID do Radio Browser). O áudio ao vivo passa por todo o DSP 3D do mod: carro, caixinha de som da casa, fones, balada, pausa automática no mapa e *ducking* em diálogos/cutscenes — com **nivelamento de volume automático (AGC)**, exibição do **nome da música ao vivo (ICY)** e **chiado FM suave** ao sintonizar ou reconectar.
+- **16 estações curadas (Brasil, Miami/Vice City e Mundo):** criadas automaticamente na primeira abertura em `scripts\vicewaves_stations\world_radio.json` (totalmente editável — ative, desative ou adicione suas rádios favoritas!). Qualquer `station.ini` também aceita `stream_url`, `fallback_url` e `radio_browser_uuid`.
+- **Novo 4º modo na tecla `Q` + aba `Ao Vivo` no `F3`:** aperte **`Q`** (com o `F3` aberto) para alternar a roda nativa do carro entre **`4 Estações` → `Todas` → `Original` → `Ao Vivo`**. No painel `F3`, todas as estações ao vivo aparecem na aba dedicada **`Ao Vivo`** com selo **`● AO VIVO`**.
+- **Capas neutras de estúdio & correção de texturas na roda:** todas as rádios ao vivo ganharam capas minimalistas em estilo estúdio (fundo grafite fosco, anéis de transmissão, frequência/sigla em destaque, selo de região e nome da estação na roda do carro e no `F3`). Também foi corrigida a liberação automática de texturas (`picture_release`) ao alternar modos na tecla `Q` ou trocar slots, evitando que capas antigas ocupem a memória da roda e exibam ícones originais.
+
+> O **Pack Completo v0.4.9** de músicas **não mudou** nesta atualização — não precisa baixar de novo!
 
 ---
 

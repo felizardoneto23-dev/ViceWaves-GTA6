@@ -43,6 +43,7 @@ type StationSummary = {
     accent: string,
     cover_slot: number?,
     tile_gen: number,
+    is_live: boolean,
     track_count: number,
     vinheta_count: number,
     saved_track: number,
@@ -133,6 +134,7 @@ type PlaybackState = {
     duck: number,
     stations_dir: string,
     error: string?,
+    wheel_mode: string,
     stations: { StationSummary },
 }
 
@@ -171,8 +173,10 @@ local WHEEL_PUBLISH_MIN_SLOT = 99
 --   "quatro"   so as 4 radios escolhidas no F3 com 1-4 (padrao, roda mais limpa)
 --   "todas"    todas as radios do mod (ate 16 vagas)
 --   "original" nenhuma: a roda fica 100% com as radios do jogo
--- O tamanho da roda e sempre MAX_WHEEL_STATIONS: 4, 16 ou 0.
-local MAX_WHEEL_STATIONS = if vise.storage.get("wheel_mode") == "todas" then #WHEEL_SLOT_ORDER
+--   "mundo"    as 16 melhores radios AO VIVO do mundo (Brasil, Miami e Mundo)
+-- O tamanho da roda e sempre MAX_WHEEL_STATIONS: 4, 16, 0 ou 16.
+local MAX_WHEEL_STATIONS = if vise.storage.get("wheel_mode") == "todas" or vise.storage.get("wheel_mode") == "mundo"
+    then #WHEEL_SLOT_ORDER
     elseif vise.storage.get("wheel_mode") == "original" then 0
     else 4
 -- A capa do quadradinho pode estar sob um nome diferente do nome da radio. O VISE so guarda
@@ -228,6 +232,11 @@ local state: PlaybackState = {
     we_indoor = false,
     we_seq = 0,
     we_owned = false,
+    wheel_mode = if vise.storage.get("wheel_mode") == "todas"
+        or vise.storage.get("wheel_mode") == "original"
+        or vise.storage.get("wheel_mode") == "mundo"
+        then tostring(vise.storage.get("wheel_mode"))
+        else "quatro",
     track_index = 0,
     track_count = 0,
     elapsed = 0,
@@ -774,10 +783,8 @@ local function emit_ui_state()
         modal_target = if slot_modal_target ~= nil then slot_modal_target.id else "",
         modal_idx = slot_modal_idx,
         mission_sound = mission_original_sound,
-        -- o F3 mostra os tres modos da roda (tecla Q) com o ativo aceso
-        wheel_mode = if MAX_WHEEL_STATIONS == 0 then "original"
-            elseif MAX_WHEEL_STATIONS > 4 then "todas"
-            else "quatro",
+        -- o F3 mostra os quatro modos da roda (tecla Q) com o ativo aceso
+        wheel_mode = state.wheel_mode,
     })
 end
 
@@ -1036,6 +1043,7 @@ local function apply_wire_state(raw: string)
                     saved_track = tonumber(parts[10]) or 0,
                     saved_pos = tonumber(parts[11]) or 0,
                     tile_gen = tonumber(parts[12]) or 0,
+                    is_live = parts[16] == "1",
                 })
             end
         else
@@ -1219,7 +1227,31 @@ local function load_wheel_pic(g: any, tile_idx: number): string?
     if ok_p and type(key_or_false) == "string" then
         loaded_wheel_pics[tile_idx] = key_or_false
         return key_or_false
-    elseif pic_err ~= nil then
+    end
+    if type(g.picture_release) == "function" then
+        local in_use: { [string]: boolean } = {}
+        for _, b in pairs(wheel_by_slot) do
+            if type(b.pic_key) == "string" then
+                in_use[b.pic_key] = true
+            end
+        end
+        local freed = false
+        for tidx, pk in pairs(loaded_wheel_pics) do
+            if not in_use[pk] then
+                pcall(g.picture_release, pk)
+                loaded_wheel_pics[tidx] = nil
+                freed = true
+            end
+        end
+        if freed then
+            ok_p, key_or_false, pic_err = pcall(g.picture_load, rel, tex)
+            if ok_p and type(key_or_false) == "string" then
+                loaded_wheel_pics[tile_idx] = key_or_false
+                return key_or_false
+            end
+        end
+    end
+    if pic_err ~= nil then
         vise.log(string.format("ViceWaves wheel: aviso picture_load(%s): %s", rel, tostring(pic_err)))
     end
     return nil
@@ -1365,43 +1397,53 @@ local function try_setup_native_wheel(dt: number)
     -- 3. Otherwise the first non-club stations (unless `wheel = false`)
     local wheel_picks: { { st: StationSummary, tile_idx: number } } = {}
     local picked_ids: { [string]: boolean } = {}
-    -- Pasta sem musica nao entra na roda (apareceria como "Pasta vazia").
-    local function wheel_eligible(st: StationSummary): boolean
-        return st.wheel ~= false and not st.club and st.track_count > 0
-    end
-    -- Estacao de conversa (podcast) primeiro: ela cai na vaga 20, a WKTT, que e radio de conversa
-    -- no jogo. Assim as estacoes de musica ficam em vagas de musica e o R2 de dancar aparece nelas.
-    for idx, st in ipairs(state.stations) do
-        -- Com so 4 vagas, quem manda e a escolha 1-4 do jogador: o podcast nao toma a primeira.
-        if MAX_WHEEL_STATIONS > 4 and #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) and st.mode == "podcast" then
-            table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
-            picked_ids[st.id] = true
+    if state.wheel_mode == "mundo" then
+        -- Modo "mundo": somente radios AO VIVO do mundo (nunca mistura com offline)
+        for idx, st in ipairs(state.stations) do
+            if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and st.is_live then
+                table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
+                picked_ids[st.id] = true
+            end
         end
-    end
-    local saved_slots = vise.storage.get("wheel_slots")
-    if type(saved_slots) == "table" then
-        for _, sid in ipairs(saved_slots) do
-            if #wheel_picks < MAX_WHEEL_STATIONS and type(sid) == "string" and not picked_ids[sid] then
-                for idx, st in ipairs(state.stations) do
-                    if st.id == sid then
-                        table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
-                        picked_ids[st.id] = true
-                        break
+    else
+        -- Pasta sem musica ou radio ao vivo nao entra nos modos offline da roda.
+        local function wheel_eligible(st: StationSummary): boolean
+            return not st.is_live and st.wheel ~= false and not st.club and st.track_count > 0
+        end
+        -- Estacao de conversa (podcast) primeiro: ela cai na vaga 20, a WKTT, que e radio de conversa
+        -- no jogo. Assim as estacoes de musica ficam em vagas de musica e o R2 de dancar aparece nelas.
+        for idx, st in ipairs(state.stations) do
+            -- Com so 4 vagas, quem manda e a escolha 1-4 do jogador: o podcast nao toma a primeira.
+            if MAX_WHEEL_STATIONS > 4 and #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) and st.mode == "podcast" then
+                table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
+                picked_ids[st.id] = true
+            end
+        end
+        local saved_slots = vise.storage.get("wheel_slots")
+        if type(saved_slots) == "table" then
+            for _, sid in ipairs(saved_slots) do
+                if #wheel_picks < MAX_WHEEL_STATIONS and type(sid) == "string" and not picked_ids[sid] then
+                    for idx, st in ipairs(state.stations) do
+                        if st.id == sid and not st.is_live then
+                            table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
+                            picked_ids[st.id] = true
+                            break
+                        end
                     end
                 end
             end
         end
-    end
-    for idx, st in ipairs(state.stations) do
-        if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and st.wheel == true then
-            table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
-            picked_ids[st.id] = true
+        for idx, st in ipairs(state.stations) do
+            if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and not st.is_live and st.wheel == true then
+                table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
+                picked_ids[st.id] = true
+            end
         end
-    end
-    for idx, st in ipairs(state.stations) do
-        if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) then
-            table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
-            picked_ids[st.id] = true
+        for idx, st in ipairs(state.stations) do
+            if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) then
+                table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
+                picked_ids[st.id] = true
+            end
         end
     end
 
@@ -1581,6 +1623,26 @@ local function apply_binding_visuals(g: any, binding: WheelSlotBinding, st: Stat
     binding.station_id = st.id
     binding.station_name = st.name
 
+    local old_pk = binding.pic_key
+    binding.pic_key = nil
+    if old_pk ~= nil and type(g.picture_release) == "function" then
+        local still_used = false
+        for _, other in pairs(wheel_by_slot) do
+            if other.pic_key == old_pk then
+                still_used = true
+                break
+            end
+        end
+        if not still_used then
+            pcall(g.picture_release, old_pk)
+            for tidx, pk in pairs(loaded_wheel_pics) do
+                if pk == old_pk then
+                    loaded_wheel_pics[tidx] = nil
+                end
+            end
+        end
+    end
+
     local pic_key = load_wheel_pic(g, station_index_zero_based(st.id))
     if pic_key ~= nil then
         binding.pic_key = pic_key
@@ -1607,6 +1669,15 @@ local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary
             title = "ViceWaves esta DESATIVADO",
             subtitle = "Aperte L (com o F3 aberto) para ligar; as radios entram no carro",
             accent = "#f59e0b",
+        })
+        return
+    end
+    if state.wheel_mode == "mundo" then
+        emit_cmd({
+            action = "show_toast",
+            title = "Modo Ao Vivo ativo",
+            subtitle = "Aperte Q (com o F3 aberto) para trocar para 4 radios offline",
+            accent = "#ef4444",
         })
         return
     end
@@ -4875,21 +4946,23 @@ local function handle_input()
             accent = if Wx.boost then "#38bdf8" else "#94a3b8",
         })
     elseif key_pressed("Q") then
-        -- Roda do carro em ciclo: so as 4 (1-4) -> todas -> original do jogo -> so as 4
-        local modo = if MAX_WHEEL_STATIONS == 4 then "todas"
-            elseif MAX_WHEEL_STATIONS == 0 then "quatro"
-            else "original"
+        -- Roda do carro em ciclo (4 modos): 4 radios -> todas -> original -> mundo (Ao Vivo) -> 4 radios
+        local prev_mode = state.wheel_mode
+        local modo = if prev_mode == "quatro" then "todas"
+            elseif prev_mode == "todas" then "original"
+            elseif prev_mode == "original" then "mundo"
+            else "quatro"
+        state.wheel_mode = modo
         vise.storage.set("wheel_mode", modo)
         local antes = MAX_WHEEL_STATIONS
-        MAX_WHEEL_STATIONS = if modo == "todas" then #WHEEL_SLOT_ORDER elseif modo == "quatro" then 4 else 0
-        if MAX_WHEEL_STATIONS > antes then
-            -- a montagem da roda preenche as vagas que estiverem vazias
-            wheel_setup_done = false
-            wheel_retry_timer = 0.5
-        else
-            -- vagas acima do novo tamanho voltam a ser a radio original do jogo (nome e capa)
-            local g: any = (vise :: any).gameui
-            for i = MAX_WHEEL_STATIONS + 1, #WHEEL_SLOT_ORDER do
+        MAX_WHEEL_STATIONS = if modo == "todas" or modo == "mundo" then #WHEEL_SLOT_ORDER
+            elseif modo == "quatro" then 4
+            else 0
+        local switching_live = (prev_mode == "mundo") ~= (modo == "mundo")
+        local g: any = (vise :: any).gameui
+        local clear_from = if switching_live then 1 else (MAX_WHEEL_STATIONS + 1)
+        if clear_from <= #WHEEL_SLOT_ORDER then
+            for i = clear_from, #WHEEL_SLOT_ORDER do
                 local sl = wheel_slot_at(i)
                 local b = wheel_by_slot[sl]
                 if b ~= nil then
@@ -4903,6 +4976,20 @@ local function handle_input()
                     wheel_by_slot[sl] = nil
                 end
             end
+            if type(g) == "table" and type(g.picture_release) == "function" then
+                local in_use: { [string]: boolean } = {}
+                for _, b in pairs(wheel_by_slot) do
+                    if type(b.pic_key) == "string" then
+                        in_use[b.pic_key] = true
+                    end
+                end
+                for tidx, pk in pairs(loaded_wheel_pics) do
+                    if not in_use[pk] then
+                        pcall(g.picture_release, pk)
+                        loaded_wheel_pics[tidx] = nil
+                    end
+                end
+            end
             local hashes: { number } = {}
             for _, b in pairs(wheel_by_slot) do
                 if b.stock_hash ~= 0 then
@@ -4911,14 +4998,22 @@ local function handle_input()
             end
             emit_cmd({ action = "set_wheel_meta", hashes = hashes })
         end
+        if MAX_WHEEL_STATIONS > 0 and (switching_live or MAX_WHEEL_STATIONS > antes) then
+            wheel_setup_done = false
+            wheel_retry_timer = 0.25
+        end
         emit_ui_state()
         emit_cmd({
             action = "show_toast",
             title = "Roda do carro [Q]",
-            subtitle = if modo == "todas" then "Todas as radios do mod na roda"
+            subtitle = if modo == "todas" then "Todas as radios offline do mod na roda"
                 elseif modo == "quatro" then "So as 4 escolhidas (1 a 4); o resto e do jogo"
+                elseif modo == "mundo" then "Radios Ao Vivo do Mundo na roda (Brasil, Miami e Mundo)"
                 else "Radios originais do jogo (mod fora da roda)",
-            accent = if modo == "todas" then "#a855f7" elseif modo == "quatro" then "#22c55e" else "#94a3b8",
+            accent = if modo == "todas" then "#a855f7"
+                elseif modo == "quatro" then "#22c55e"
+                elseif modo == "mundo" then "#ef4444"
+                else "#94a3b8",
         })
     elseif key_pressed("D") then
         emit_cmd({ action = "toggle_dj", notify = true })
@@ -5276,4 +5371,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("ViceWaves v0.5.3 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.6.0 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

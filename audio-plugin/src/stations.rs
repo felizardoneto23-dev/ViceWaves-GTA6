@@ -92,6 +92,10 @@ pub struct Station {
     pub cover_path: Option<PathBuf>,
     /// Assigned static RGBA8 cover slot index (`0..15`), if decoded successfully.
     pub cover_slot: Option<usize>,
+    pub is_live: bool,
+    pub stream_url: Option<String>,
+    pub fallback_urls: Vec<String>,
+    pub radio_browser_uuid: Option<String>,
     pub tracks: Vec<TrackInfo>,
     pub vinhetas: Vec<VinhetaClip>,
 }
@@ -108,6 +112,7 @@ pub struct StationSummary {
     pub mode: StationMode,
     pub accent: String,
     pub cover_slot: Option<usize>,
+    pub is_live: bool,
     pub track_count: usize,
     pub vinheta_count: usize,
     pub saved_track: usize,
@@ -526,6 +531,24 @@ pub fn scan_stations(stations_dir: &Path) -> Vec<Station> {
         }
 
         let vinhetas = scan_vinhetas(&dir);
+        let stream_url = ini
+            .get("stream_url")
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+        let fallback_urls: Vec<String> = ini
+            .get("fallback_url")
+            .map(|s| {
+                s.split('|')
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| p.starts_with("http://") || p.starts_with("https://"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let radio_browser_uuid = ini
+            .get("radio_browser_uuid")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let is_live = stream_url.is_some();
 
         stations.push(Station {
             id: folder_name,
@@ -541,12 +564,48 @@ pub fn scan_stations(stations_dir: &Path) -> Vec<Station> {
             vinheta_every,
             cover_path,
             cover_slot: None,
+            is_live,
+            stream_url,
+            fallback_urls,
+            radio_browser_uuid,
             tracks,
             vinhetas,
         });
     }
 
     stations
+}
+
+/// Appends curated live stations from `<stations_dir>/world_radio.json` (seeding defaults on
+/// first run), skipping any duplicate station IDs already provided by local `station.ini` folders.
+pub fn append_world_radios(stations_dir: &Path, stations: &mut Vec<Station>) {
+    let live_entries = crate::world_radio::load_or_seed_world_radios(stations_dir);
+    for entry in live_entries {
+        if stations.iter().any(|s| s.id == entry.id) {
+            continue;
+        }
+        stations.push(Station {
+            id: entry.id,
+            name: entry.name,
+            subtitle: entry.subtitle,
+            badge: entry.badge,
+            category: "Ao Vivo".to_string(),
+            club: false,
+            wheel: None,
+            mode: StationMode::Radio,
+            accent: entry.accent,
+            shuffle: false,
+            vinheta_every: 99,
+            cover_path: None,
+            cover_slot: None,
+            is_live: true,
+            stream_url: Some(entry.url),
+            fallback_urls: entry.fallback_urls,
+            radio_browser_uuid: entry.radio_browser_uuid,
+            tracks: Vec::new(),
+            vinhetas: Vec::new(),
+        });
+    }
 }
 
 fn parse_station_ini(path: &Path) -> HashMap<String, String> {

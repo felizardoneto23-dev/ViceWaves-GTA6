@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{fence, AtomicU64, AtomicUsize, Ordering};
 use std::time::SystemTime;
 
-const CHUNK_COUNT: usize = 4;
+const CHUNK_COUNT: usize = 6;
 const CHUNK_BYTES: usize = 3900; // safely below VISE read_string's 4096-byte cap
 const HEADER_BYTES_WIRE: usize = 64;
 
@@ -54,8 +54,12 @@ static BUF0: [SyncBuffer<CHUNK_BYTES>; CHUNK_COUNT] = [
     SyncBuffer::new(),
     SyncBuffer::new(),
     SyncBuffer::new(),
+    SyncBuffer::new(),
+    SyncBuffer::new(),
 ];
 static BUF1: [SyncBuffer<CHUNK_BYTES>; CHUNK_COUNT] = [
+    SyncBuffer::new(),
+    SyncBuffer::new(),
     SyncBuffer::new(),
     SyncBuffer::new(),
     SyncBuffer::new(),
@@ -263,8 +267,9 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
             Some(false) => "0",
             None => "",
         };
+        let live_flag = if st.is_live { 1 } else { 0 };
         out.push_str(&format!(
-            "ST|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{}\n",
+            "ST|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}\n",
             sanitize(&st.id),
             sanitize(&st.name),
             sanitize(&st.subtitle),
@@ -279,6 +284,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
             sanitize(&st.category),
             club_flag,
             wheel_flag,
+            live_flag,
         ));
     }
     out
@@ -329,13 +335,16 @@ pub fn write_bridge_module(scripts_dir: &Path, uses_events: bool) -> std::io::Re
         .map(|slot| format!("\"{}\"", slot.addr_hex()))
         .collect();
 
+    let buf0_addrs: Vec<String> = BUF0.iter().map(|b| format!("\"{}\"", b.addr_hex())).collect();
+    let buf1_addrs: Vec<String> = BUF1.iter().map(|b| format!("\"{}\"", b.addr_hex())).collect();
+
     let content = format!(
         "--!strict\n\
          -- Auto-generated at runtime by plugins/vicewaves_audio.asi\n\
          return {{\n\
              header = \"{}\" :: string?,\n\
-             buf0 = {{ \"{}\", \"{}\", \"{}\", \"{}\" }},\n\
-             buf1 = {{ \"{}\", \"{}\", \"{}\", \"{}\" }},\n\
+             buf0 = {{ {} }},\n\
+             buf1 = {{ {} }},\n\
              tile_dim = {},\n\
              tiles = {{ {} }},\n\
              header_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
@@ -346,14 +355,8 @@ pub fn write_bridge_module(scripts_dir: &Path, uses_events: bool) -> std::io::Re
              uses_events = {},\n\
          }}\n",
         HEADER_BUF.addr_hex(),
-        BUF0[0].addr_hex(),
-        BUF0[1].addr_hex(),
-        BUF0[2].addr_hex(),
-        BUF0[3].addr_hex(),
-        BUF1[0].addr_hex(),
-        BUF1[1].addr_hex(),
-        BUF1[2].addr_hex(),
-        BUF1[3].addr_hex(),
+        buf0_addrs.join(", "),
+        buf1_addrs.join(", "),
         TILE_DIM,
         tile_addrs.join(", "),
         HEADER_UI_SLOT.addr_hex(),
@@ -495,6 +498,7 @@ mod tests {
                 mode: StationMode::Radio,
                 accent: "#ff7a1a".into(),
                 cover_slot: Some(1),
+                is_live: false,
                 track_count: 1,
                 vinheta_count: 1,
                 saved_track: 0,

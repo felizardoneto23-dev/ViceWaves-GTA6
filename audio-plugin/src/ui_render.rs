@@ -241,6 +241,132 @@ impl Canvas {
         }
     }
 
+    fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, thickness: f32, color: Rgba) {
+        if radius <= 0.0 || thickness <= 0.0 {
+            return;
+        }
+        let s = self.ss;
+        let (cx, cy, radius, thickness) = (cx * s, cy * s, radius * s, thickness * s);
+        let half_t = thickness * 0.5;
+        let outer_r = radius + half_t;
+        let x0 = ((cx - outer_r).floor() as i32 - 1).max(0);
+        let y0 = ((cy - outer_r).floor() as i32 - 1).max(0);
+        let x1 = ((cx + outer_r).ceil() as i32 + 1).min(self.w as i32);
+        let y1 = ((cy + outer_r).ceil() as i32 + 1).min(self.h as i32);
+        for py in y0..y1 {
+            let dy = py as f32 + 0.5 - cy;
+            for px in x0..x1 {
+                let dx = px as f32 + 0.5 - cx;
+                let dist = dx.hypot(dy) - radius;
+                let outer = (0.5 - (dist - half_t)).clamp(0.0, 1.0);
+                let inner = (0.5 + (dist + half_t)).clamp(0.0, 1.0);
+                let cov = outer * inner;
+                if cov > 0.0 {
+                    self.blend_pixel(px, py, color, cov);
+                }
+            }
+        }
+    }
+
+    fn fill_radial_glow(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba) {
+        if radius <= 0.0 || color.3 == 0 {
+            return;
+        }
+        let s = self.ss;
+        let (cx, cy, radius) = (cx * s, cy * s, radius * s);
+        let x0 = (cx - radius).floor().max(0.0) as i32;
+        let y0 = (cy - radius).floor().max(0.0) as i32;
+        let x1 = ((cx + radius).ceil() as i32).min(self.w as i32);
+        let y1 = ((cy + radius).ceil() as i32).min(self.h as i32);
+        for py in y0..y1 {
+            let dy = py as f32 + 0.5 - cy;
+            for px in x0..x1 {
+                let dx = px as f32 + 0.5 - cx;
+                let d = dx.hypot(dy) / radius;
+                if d < 1.0 {
+                    let falloff = (1.0 - d) * (1.0 - d);
+                    self.blend_pixel(px, py, color, falloff);
+                }
+            }
+        }
+    }
+
+    /// Clean, neutral studio broadcast cover art shared by F3 tiles and native wheel tiles.
+    fn draw_live_broadcast_art(
+        &mut self,
+        accent: Rgba,
+        badge: &str,
+        cx: f32,
+        cy: f32,
+        medallion_r: f32,
+    ) {
+        let f = fonts();
+        self.fill_vertical_gradient(
+            0.0,
+            0.0,
+            TILE_DIM as f32,
+            TILE_DIM as f32,
+            Rgba(26, 30, 38, 255),
+            Rgba(13, 15, 20, 255),
+            1.15,
+        );
+        self.fill_radial_glow(cx, cy - 18.0, 148.0, accent.with_alpha(38));
+
+        // Three delicate concentric broadcast wave rings
+        self.stroke_circle(cx, cy, medallion_r + 16.0, 1.1, Rgba(255, 255, 255, 24));
+        self.stroke_circle(cx, cy, medallion_r + 34.0, 1.1, Rgba(255, 255, 255, 15));
+        self.stroke_circle(cx, cy, medallion_r + 54.0, 1.1, Rgba(255, 255, 255, 9));
+
+        // Centered dark matte glass medallion
+        self.fill_circle(cx, cy, medallion_r, Rgba(18, 21, 28, 245));
+        self.stroke_circle(cx, cy, medallion_r, 1.1, Rgba(255, 255, 255, 52));
+        self.stroke_circle(cx, cy, medallion_r - 3.0, 1.4, accent.with_alpha(155));
+
+        let trimmed = badge.trim();
+        let display_badge = if trimmed.is_empty() {
+            "LIVE".to_string()
+        } else {
+            trimmed.to_uppercase()
+        };
+        let max_w = medallion_r * 1.62;
+        let mut badge_px = 42.0f32;
+        let mut tracking = 0.8f32;
+        for (cand_px, cand_tr) in [(42.0, 0.8), (36.0, 0.7), (30.0, 0.6), (24.0, 0.5)] {
+            badge_px = cand_px;
+            tracking = cand_tr;
+            if measure_text_width(&f.display, badge_px, &display_badge, tracking) <= max_w {
+                break;
+            }
+        }
+        let fit_badge = ellipsize(&f.display, badge_px, &display_badge, max_w);
+        let btw = measure_text_width(&f.display, badge_px, &fit_badge, tracking);
+        self.draw_text_tracked(
+            &f.display,
+            badge_px,
+            cx - btw * 0.5,
+            cy + badge_px * 0.14,
+            &fit_badge,
+            Rgba(248, 248, 250, 255),
+            tracking,
+        );
+
+        let is_fm_freq = trimmed.contains('.') && trimmed.bytes().any(|b| b.is_ascii_digit());
+        let micro = if is_fm_freq { "FM" } else { "RADIO" };
+        let micro_px = 10.5f32;
+        let mtw = measure_text_width(&f.semibold, micro_px, micro, 1.2);
+        self.draw_text_tracked(
+            &f.semibold,
+            micro_px,
+            cx - mtw * 0.5,
+            cy + 20.0,
+            micro,
+            Rgba(168, 172, 182, 230),
+            1.2,
+        );
+
+        self.fill_rounded_rect(cx - 12.0, cy + 27.5, 24.0, 2.5, 1.25, accent.with_alpha(230));
+    }
+
     fn fill_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgba) {
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -694,6 +820,7 @@ pub struct TileRenderArgs<'a> {
     pub badge: &'a str,
     pub mode: StationMode,
     pub accent_hex: &'a str,
+    pub is_live: bool,
     pub track_count: usize,
     pub vinheta_count: usize,
     pub saved_pos: f64,
@@ -809,9 +936,30 @@ pub fn render_tile_card(args: &TileRenderArgs<'_>) -> Vec<u8> {
         }
     }
 
+    // Top-left live pill for inactive live radio tiles (`● AO VIVO`)
+    if !args.is_active && args.is_live {
+        let live_px = 11.5f32;
+        let txt = "AO VIVO";
+        let tw = measure_text_width(&f.semibold, live_px, txt, 0.45);
+        let dot_space = 11.0f32;
+        let lw = (dot_space + tw + 16.0).ceil();
+        c.fill_rounded_rect(9.0, 9.0, lw, bh, 5.0, Rgba(24, 10, 12, 224));
+        c.stroke_rounded_rect(9.0, 9.0, lw, bh, 5.0, 1.0, Rgba(239, 68, 68, 210));
+        c.fill_circle(16.5, 9.0 + bh * 0.5, 3.0, Rgba(239, 68, 68, 255));
+        c.draw_text_tracked(
+            &f.semibold,
+            live_px,
+            9.0 + 6.5 + dot_space - 1.0,
+            centered_baseline_y(9.0, bh, live_px),
+            txt,
+            Rgba(254, 226, 226, 255),
+            0.45,
+        );
+    }
+
     // Top-left gold car-wheel badge (`CARRO #1..#4`) when assigned to native car/speaker wheel
     if let Some(slot_num) = args.wheel_slot {
-        let wy = if args.is_active { 38.0f32 } else { 9.0f32 };
+        let wy = if args.is_active || args.is_live { 38.0f32 } else { 9.0f32 };
         let label = format!("CARRO #{slot_num}");
         let w_px = 12.0f32;
         let w_tw = measure_text_width(&f.semibold, w_px, &label, 0.35);
@@ -877,8 +1025,9 @@ pub struct HeaderRenderArgs<'a> {
     pub mod_enabled: bool,
     pub car_only: bool,
     pub mission_original_sound: bool,
-    /// Modo da roda do carro (tecla Q): "quatro", "todas" ou "original".
+    /// Modo da roda do carro (tecla Q): "quatro", "todas", "original" ou "mundo".
     pub wheel_mode: &'a str,
+    pub active_is_live: bool,
     pub dj_enabled: bool,
     pub active_cover: Option<&'a RgbaImage>,
     pub active_name: Option<&'a str>,
@@ -957,43 +1106,46 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     // Car radio buttons
     let sy = HERO_TOP + 140.0;
     c.draw_text_tracked(&f.semibold, 11.5, mx, sy, "RÁDIO DO CARRO", HERO_MUTED, 1.0);
-    // Modo da roda (tecla Q): os tres modos sempre a vista, o ativo aceso, para a troca nao confundir.
+    // Modo da roda (tecla Q): os quatro modos sempre a vista, o ativo aceso, para a troca nao confundir.
     let wheel_on = match args.wheel_mode {
         "todas" => 1,
         "original" => 2,
+        "mundo" => 3,
         _ => 0,
     };
     let label_w = measure_text_width(&f.semibold, 11.5, "RÁDIO DO CARRO", 1.0);
     let qkw = keycap_width("Q", 10.5);
-    let mut chip_x = mx + label_w + 14.0;
+    let mut chip_x = mx + label_w + 10.0;
     c.draw_keycap(chip_x, sy - 14.0, 18.0, "Q", 10.5);
-    chip_x += qkw + 6.0;
-    for (j, opt) in ["4 rádios", "Todas", "Originais"].iter().enumerate() {
-        let tw = measure_text_width(&f.semibold, 11.0, opt, 0.0);
-        let cw = tw + 14.0;
-        if chip_x + cw > mx + mw {
+    chip_x += qkw + 5.0;
+    for (j, opt) in ["4 rádios", "Todas", "Originais", "Ao Vivo"].iter().enumerate() {
+        let tw = measure_text_width(&f.semibold, 10.5, opt, 0.0);
+        let cw = tw + 10.0;
+        if chip_x + cw > mx + mw + 4.0 {
             break;
         }
         let on = j == wheel_on;
+        let on_bg = if j == 3 { Rgba(220, 38, 38, 255) } else { HERO_PINK };
         if on {
-            c.fill_rounded_rect(chip_x, sy - 14.0, cw, 18.0, 9.0, HERO_PINK);
+            c.fill_rounded_rect(chip_x, sy - 14.0, cw, 18.0, 9.0, on_bg);
         } else {
             c.fill_rounded_rect(chip_x, sy - 14.0, cw, 18.0, 9.0, Rgba(29, 32, 40, 255));
             c.stroke_rounded_rect(chip_x, sy - 14.0, cw, 18.0, 9.0, 1.0, Rgba(255, 255, 255, 22));
         }
         c.draw_text(
             &f.semibold,
-            11.0,
-            chip_x + 7.0,
-            centered_baseline_y(sy - 14.0, 18.0, 11.0),
+            10.5,
+            chip_x + 5.0,
+            centered_baseline_y(sy - 14.0, 18.0, 10.5),
             opt,
             if on { Rgba(255, 255, 255, 255) } else { Rgba(154, 160, 173, 255) },
         );
-        chip_x += cw + 5.0;
+        chip_x += cw + 4.0;
     }
     let hint_txt = match wheel_on {
         1 => "roda do carro com todas as rádios do mod",
         2 => "roda do carro com as rádios originais do jogo",
+        3 => "roda do carro com as melhores rádios ao vivo do mundo",
         _ => "aperte 1 a 4 para guardar a rádio escolhida",
     };
     let hint = ellipsize(&f.regular, 12.0, hint_txt, mw);
@@ -1086,6 +1238,7 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
 
 pub struct FooterRenderArgs<'a> {
     pub has_track: bool,
+    pub is_live: bool,
     pub elapsed: f64,
     pub duration: f64,
     pub volume: f32,
@@ -1136,6 +1289,16 @@ pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
         Some(err) => {
             let e = ellipsize(&f.regular, 13.0, err, prog_right - left);
             c.draw_text(&f.regular, 13.0, left, base, &e, Rgba(248, 113, 113, 255));
+        }
+        None if args.is_live && args.has_track => {
+            let live_txt = "AO VIVO";
+            c.fill_circle(left + 4.5, row_y + row_h * 0.5, 4.0, Rgba(239, 68, 68, 255));
+            c.draw_text_tracked(&f.semibold, 12.0, left + 14.0, base, live_txt, Rgba(252, 165, 165, 255), 0.6);
+            let live_w = 14.0 + measure_text_width(&f.semibold, 12.0, live_txt, 0.6);
+            let rail_x = left + live_w + 14.0;
+            let rail_w = (prog_right - rail_x).max(10.0);
+            let rail_y = row_y + (row_h - 4.0) * 0.5;
+            c.fill_rounded_rect(rail_x, rail_y, rail_w, 4.0, 2.0, Rgba(239, 68, 68, 220));
         }
         None => {
             let (el, du) = if args.has_track {
@@ -1334,8 +1497,37 @@ pub fn render_toast(args: &ToastRenderArgs<'_>) -> Vec<u8> {
     c.data
 }
 
-/// Renders a clean `256 x 256` square logo for GTA VI's native car radio wheel (`vise.gameui.picture_load`).
-pub fn render_wheel_tile(cover: Option<&RgbaImage>, name: &str, accent_hex: &str) -> RgbaImage {
+fn extract_live_region(subtitle: &str) -> String {
+    let head = subtitle
+        .split(['•', '—', '-'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if head.is_empty() || head.chars().count() > 14 {
+        "AO VIVO".to_string()
+    } else {
+        head.to_uppercase()
+    }
+}
+
+/// Pure `236 x 236` neutral studio cover art for live radio stations without a custom `cover.png`.
+/// Contains no bottom title or corner pills because F3 cards, headers, toasts, and modals layer their own UI.
+pub fn render_live_cover_art(badge: &str, accent_hex: &str) -> RgbaImage {
+    let accent = parse_hex_rgba(accent_hex);
+    let mut c = Canvas::new(TILE_DIM, TILE_DIM);
+    c.draw_live_broadcast_art(accent, badge, 118.0, 96.0, 48.0);
+    RgbaImage::from_raw(TILE_DIM, TILE_DIM, c.data).expect("valid 236x236 live cover art")
+}
+
+/// Renders a clean `236 x 236` square logo for GTA VI's native car radio wheel (`vise.gameui.picture_load`).
+pub fn render_wheel_tile(
+    cover: Option<&RgbaImage>,
+    name: &str,
+    subtitle: &str,
+    badge: &str,
+    accent_hex: &str,
+    is_live: bool,
+) -> RgbaImage {
     if let Some(img) = cover {
         if img.width() == TILE_DIM && img.height() == TILE_DIM {
             return img.clone();
@@ -1350,6 +1542,73 @@ pub fn render_wheel_tile(cover: Option<&RgbaImage>, name: &str, accent_hex: &str
     let f = fonts();
     let accent = parse_hex_rgba(accent_hex);
     let mut c = Canvas::new(TILE_DIM, TILE_DIM);
+
+    if is_live {
+        c.draw_live_broadcast_art(accent, badge, 118.0, 112.0, 48.0);
+        c.fill_vertical_gradient(
+            0.0,
+            160.0,
+            TILE_DIM as f32,
+            76.0,
+            Rgba(8, 9, 12, 0),
+            Rgba(8, 9, 12, 232),
+            1.2,
+        );
+        c.stroke_rounded_rect(3.0, 3.0, 230.0, 230.0, 14.0, 1.2, Rgba(255, 255, 255, 34));
+
+        // Top centered frosted pill with red live dot + region
+        let region = extract_live_region(subtitle);
+        let reg_px = 11.5f32;
+        let reg_tw = measure_text_width(&f.semibold, reg_px, &region, 0.7);
+        let dot_space = 11.0f32;
+        let pill_w = (dot_space + reg_tw + 20.0).ceil();
+        let pill_h = 24.0f32;
+        let pill_x = ((TILE_DIM as f32) - pill_w) * 0.5;
+        let pill_y = 12.0f32;
+        c.fill_rounded_rect(pill_x, pill_y, pill_w, pill_h, 12.0, Rgba(12, 14, 18, 224));
+        c.stroke_rounded_rect(pill_x, pill_y, pill_w, pill_h, 12.0, 1.0, Rgba(255, 255, 255, 40));
+        c.fill_circle(pill_x + 11.0, pill_y + pill_h * 0.5, 3.0, Rgba(239, 68, 68, 255));
+        c.draw_text_tracked(
+            &f.semibold,
+            reg_px,
+            pill_x + 11.0 + dot_space - 2.0,
+            centered_baseline_y(pill_y, pill_h, reg_px),
+            &region,
+            Rgba(244, 244, 248, 255),
+            0.7,
+        );
+
+        // Bottom centered station name with subtle shadow
+        let upper = name.to_uppercase();
+        let mut title_px = 26.0f32;
+        let tracking = 1.4f32;
+        if measure_text_width(&f.display, title_px, &upper, tracking) > 210.0 {
+            title_px = 22.0;
+        }
+        let label = ellipsize(&f.display, title_px, &upper, 212.0);
+        let tw = measure_text_width(&f.display, title_px, &label, tracking);
+        let tx = ((TILE_DIM as f32) - tw) * 0.5;
+        c.draw_text_tracked(
+            &f.display,
+            title_px,
+            tx + 0.6,
+            213.1,
+            &label,
+            Rgba(4, 5, 8, 190),
+            tracking,
+        );
+        c.draw_text_tracked(
+            &f.display,
+            title_px,
+            tx,
+            212.0,
+            &label,
+            Rgba(250, 250, 252, 255),
+            tracking,
+        );
+        return RgbaImage::from_raw(TILE_DIM, TILE_DIM, c.data).expect("valid 236x236 live wheel tile");
+    }
+
     c.fill_vertical_gradient(
         0.0,
         0.0,
@@ -1372,7 +1631,7 @@ pub fn render_wheel_tile(cover: Option<&RgbaImage>, name: &str, accent_hex: &str
         Rgba(244, 244, 245, 255),
         1.8,
     );
-    RgbaImage::from_raw(TILE_DIM, TILE_DIM, c.data).expect("valid 256x256 wheel tile")
+    RgbaImage::from_raw(TILE_DIM, TILE_DIM, c.data).expect("valid 236x236 wheel tile")
 }
 
 pub struct SlotModalItem<'a> {
@@ -1617,6 +1876,7 @@ mod tests {
             badge: "FM 104.5",
             mode: StationMode::Radio,
             accent_hex: "#eab308",
+            is_live: false,
             track_count: 3,
             vinheta_count: 1,
             saved_pos: 0.0,
@@ -1638,6 +1898,7 @@ mod tests {
             car_only: true,
             mission_original_sound: false,
             wheel_mode: "todas",
+            active_is_live: false,
             dj_enabled: true,
             active_cover: None,
             active_name: Some("Sub Zero FM"),
@@ -1654,6 +1915,7 @@ mod tests {
 
         let footer = render_footer(&FooterRenderArgs {
             has_track: true,
+            is_live: false,
             elapsed: 84.0,
             duration: 221.0,
             volume: 0.75,
@@ -1739,6 +2001,7 @@ mod tests {
                     badge: &st.badge,
                     mode: st.mode,
                     accent_hex: &st.accent,
+                    is_live: st.is_live,
                     track_count: st.tracks.len(),
                     vinheta_count: st.vinhetas.len(),
                     saved_pos: 0.0,
@@ -1749,6 +2012,86 @@ mod tests {
                 if let Some(img) = RgbaImage::from_raw(TILE_DIM, TILE_DIM, card) {
                     let _ = img.save(p.join(format!("preview_card_{idx}.png")));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn live_broadcast_covers_render_and_region_extracts() {
+        assert_eq!(extract_live_region("Brasil • Pop, Hits & Notícias"), "BRASIL");
+        assert_eq!(extract_live_region("Miami — Ocean Drive"), "MIAMI");
+        assert_eq!(extract_live_region(""), "AO VIVO");
+        assert_eq!(
+            extract_live_region("Uma descrição muito longa sem separador"),
+            "AO VIVO"
+        );
+
+        let cover = render_live_cover_art("100.9", "#ef4444");
+        assert_eq!(cover.dimensions(), (TILE_DIM, TILE_DIM));
+        assert!(cover.as_raw().iter().any(|&b| b > 0));
+
+        let wheel = render_wheel_tile(
+            None,
+            "Jovem Pan FM",
+            "Brasil • Pop, Hits & Notícias",
+            "100.9",
+            "#ef4444",
+            true,
+        );
+        assert_eq!(wheel.dimensions(), (TILE_DIM, TILE_DIM));
+        assert!(wheel.as_raw().iter().any(|&b| b > 0));
+
+        let wheel_synth = render_wheel_tile(
+            None,
+            "Nightride FM",
+            "Mundo • Synthwave 320k",
+            "SYNTH",
+            "#d946ef",
+            true,
+        );
+        assert_eq!(wheel_synth.dimensions(), (TILE_DIM, TILE_DIM));
+
+        if let Ok(dir) = std::env::var("VW_DUMP_PREVIEW_DIR") {
+            let p = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&p);
+            let _ = wheel.save(p.join("preview_wheel_jp.png"));
+            let _ = wheel_synth.save(p.join("preview_wheel_synth.png"));
+
+            let f3_card = render_tile_card(&TileRenderArgs {
+                cover: Some(&cover),
+                name: "Jovem Pan FM",
+                subtitle: "Brasil • Pop, Hits & Notícias",
+                badge: "100.9",
+                mode: StationMode::Radio,
+                accent_hex: "#ef4444",
+                is_live: true,
+                track_count: 0,
+                vinheta_count: 0,
+                saved_pos: 0.0,
+                is_active: false,
+                is_paused: false,
+                wheel_slot: Some(1),
+            });
+            if let Some(img) = RgbaImage::from_raw(TILE_DIM, TILE_DIM, f3_card) {
+                let _ = img.save(p.join("preview_f3_jp.png"));
+            }
+            let f3_card_no_slot = render_tile_card(&TileRenderArgs {
+                cover: Some(&render_live_cover_art("SYNTH", "#d946ef")),
+                name: "Nightride FM",
+                subtitle: "Mundo • Synthwave 320k",
+                badge: "SYNTH",
+                mode: StationMode::Radio,
+                accent_hex: "#d946ef",
+                is_live: true,
+                track_count: 0,
+                vinheta_count: 0,
+                saved_pos: 0.0,
+                is_active: true,
+                is_paused: false,
+                wheel_slot: None,
+            });
+            if let Some(img) = RgbaImage::from_raw(TILE_DIM, TILE_DIM, f3_card_no_slot) {
+                let _ = img.save(p.join("preview_f3_synth.png"));
             }
         }
     }
