@@ -11,7 +11,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("anuncios", "atualizacoes", "baixar-mod", "baixar-packs", "como-instalar", "sherex-amd")]
+    [ValidateSet("anuncios", "atualizacoes", "baixar-mod", "baixar-packs", "como-instalar", "sherex-amd", "chat-geral")]
     [string]$Canal,
 
     [Parameter(Mandatory = $true)]
@@ -34,6 +34,7 @@ $Canais = @{
     "baixar-packs"  = "1582455459451895840"
     "como-instalar" = "1582455469283475556"
     "sherex-amd"    = "1583494274102726727"
+    "chat-geral"    = "1582455477193932910"
 }
 $ChannelId = $Canais[$Canal]
 
