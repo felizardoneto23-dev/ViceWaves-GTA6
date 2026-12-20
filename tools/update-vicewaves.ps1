@@ -168,6 +168,10 @@ function Update-Mod {
 
         Copy-Item -LiteralPath (Join-Path $PayloadRoot "dist\plugins\vicewaves_audio.asi") -Destination (Join-Path $PluginsDir "vicewaves_audio.asi") -Force
         Copy-Item -LiteralPath (Join-Path $PayloadRoot "luau\vicewaves.luau") -Destination (Join-Path $ScriptsDir "vicewaves.luau") -Force
+        $NewClubDancers = Join-Path $PayloadRoot "luau\vicewaves_club_dancers.luau"
+        if (Test-Path $NewClubDancers) {
+            Copy-Item -LiteralPath $NewClubDancers -Destination (Join-Path $ScriptsDir "vicewaves_club_dancers.luau") -Force
+        }
         $NewBridge = Join-Path $PayloadRoot "luau\lib\vicewaves_bridge.luau"
         if (Test-Path $NewBridge) {
             Copy-Item -LiteralPath $NewBridge -Destination (Join-Path $LibDir "vicewaves_bridge.luau") -Force

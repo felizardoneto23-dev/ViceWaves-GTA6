@@ -2638,6 +2638,9 @@ local function restore_native_wheel_labels()
     end
     if #hashes > 0 then
         emit_cmd({ action = "set_wheel_meta", hashes = hashes })
+    elseif MAX_WHEEL_STATIONS > 0 then
+        wheel_setup_done = false
+        wheel_retry_timer = 0.1
     end
     vise.log(string.format("ViceWaves wheel: religado, %d vagas com nome e capa do mod de novo", #hashes))
 end
@@ -3868,8 +3871,9 @@ local function poll_game_state(dt: number)
                         live_int = ci
                     end
                 end
+                local is_open_air = string.lower(c.entry_trigger or (if live_int > 0 then "interior" else "door")) == "door"
                 local same_int = (live_int > 0 and cur_interior == live_int and d <= c_range)
-                local outdoor = (live_int == 0 and d <= c_range)
+                local outdoor = (is_open_air and live_int == 0 and d <= c_range)
                 local near_door = (live_int > 0 and cur_interior == 0 and d <= c_door)
                 if (same_int or outdoor or near_door) and d < best_d then
                     best_d = d
@@ -3974,7 +3978,7 @@ local function poll_game_state(dt: number)
                 px,
                 py,
                 pz,
-                14.0,
+                22.0,
                 c_range,
                 0.80
             )
@@ -3982,24 +3986,25 @@ local function poll_game_state(dt: number)
             -- Minimum-level floor fades out over the last 20% of the range, so walking out of
             -- the zone is a smooth fade instead of a -7 dB step followed by a hard stop.
             local edge_fade = clamp((c_range - _d) / math.max(1.0, c_range * 0.20), 0.0, 1.0)
-            local gain_floor = 0.30 * edge_fade
-            spatial_gain = clamp(math.max(gain_floor, g_val) * 1.42, 0.0, 1.48)
+            local gain_floor = 0.52 * edge_fade
+            spatial_gain = clamp(math.max(gain_floor, g_val) * 1.38, 0.0, 1.48)
             spatial_pan = p_val * pan_scale
             -- Same room: only air absorption + crowd (~6 kHz at the far end), not a wall (~1.8 kHz).
-            spatial_muffle = m_val * 0.35
-            spatial_reverb = base_rev
+            spatial_muffle = m_val * 0.30
+            local dist_t = clamp((_d - 6.0) / 24.0, 0.0, 1.0)
+            spatial_reverb = clamp(base_rev * (0.72 + dist_t * 0.88), 0.16, 0.42)
             if club_outside then
                 local c_door = matched_club.door_range or 22.0
-                local door_edge = clamp((c_door - _d) / math.max(1.0, c_door * 0.28), 0.0, 1.0)
-                spatial_gain = math.max(0.14 * door_edge, g_val) * 0.52 * door_edge
+                local door_edge = clamp((c_door - _d) / math.max(1.0, c_door * 0.35), 0.0, 1.0)
+                spatial_gain = clamp((0.42 + g_val * 0.50) * door_edge, 0.0, 0.78)
                 spatial_pan = p_val * 0.72
-                spatial_muffle = clamp(m_val * 0.75 + 0.52, 0.48, 0.94)
-                spatial_reverb = 0.04
+                spatial_muffle = clamp(0.18 + (1.0 - door_edge) * 0.42, 0.18, 0.62)
+                spatial_reverb = 0.08
             elseif (matched_club.room_key or 0) ~= 0 and cur_room_key ~= 0 and cur_room_key ~= matched_club.room_key then
-                spatial_gain = math.max(0.18, g_val) * 0.70
+                spatial_gain = clamp(math.max(0.46, g_val * 0.88), 0.44, 0.82)
                 spatial_pan = p_val * 0.65
-                spatial_muffle = clamp(m_val * 0.75 + 0.34, 0.34, 0.92)
-                spatial_reverb = base_rev * 0.45
+                spatial_muffle = clamp(m_val * 0.45 + 0.36, 0.36, 0.68)
+                spatial_reverb = base_rev * 0.55
             end
         else
             -- Exited club zone -> stop club playback cleanly (or restore pre-club headphones)

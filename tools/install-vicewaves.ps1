@@ -109,6 +109,10 @@ Write-Host "[OK] plugins\vicewaves_audio.asi" -ForegroundColor Green
 
 # 2. Instala o script Luau + bridge + atualizador 1-clique
 Copy-Item -LiteralPath $LuauSrc -Destination (Join-Path $ScriptsDir "vicewaves.luau") -Force
+$ClubDancersSrc = Join-Path $RepoRoot "luau\vicewaves_club_dancers.luau"
+if (Test-Path $ClubDancersSrc) {
+    Copy-Item -LiteralPath $ClubDancersSrc -Destination (Join-Path $ScriptsDir "vicewaves_club_dancers.luau") -Force
+}
 $BridgeSrc = Join-Path $RepoRoot "luau\lib\vicewaves_bridge.luau"
 if (Test-Path $BridgeSrc) {
     Copy-Item -LiteralPath $BridgeSrc -Destination (Join-Path $LibDir "vicewaves_bridge.luau") -Force

@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.4.7)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.5.0)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.4.7-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.5.0-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
@@ -20,7 +20,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.4.7-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.5.0-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
@@ -63,7 +63,7 @@ Cada pasta dentro dela vira um quadradinho no painel **`F3`**:
 3. Ao abrir o jogo (ou apertar **`F11`** dentro do `F3`), o ViceWaves extrai com segurança e move o arquivo instalado para `.packs_installed\`.
 
 ### Jeito 3 — Pack Completo de músicas (distribuído à parte, fora do GitHub)
-O Pack Completo (616 faixas, 109 vinhetas, 3,9 GB) **não fica neste repositório** por causa dos direitos autorais das músicas — o link é divulgado só no Discord do projeto, junto com o arquivo `pack-manifest.json`.
+O Pack Completo (19 estações, 1.027 faixas, 119 vinhetas, 4,7 GB — Pack v0.4.9) **não fica neste repositório** por causa dos direitos autorais das músicas — o link é divulgado só no Discord do projeto, junto com o arquivo `pack-manifest.json`.
 1. Instale/atualize o mod normalmente (passos acima).
 2. Coloque o `pack-manifest.json` do Discord na pasta do VODKA (onde fica `vodka.exe`).
 3. Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`. Depois do mod, ele pergunta se quer baixar o pack: baixa com retomada automática, confere o **SHA-256** e instala **sem apagar nada seu** (o seu `clubs.json` é preservado).
@@ -122,6 +122,19 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.5.0
+
+- **Balada renovada (`Club PA v2`):** sub-grave mono coerente (`< 102 Hz`), presença cristalina de pista (`> 4,5 kHz`), reverb limpo sem embolar, transição de entrada/corredor realista (`door_range = 31,5 m` na NINE1NINE), caixinha externa de tripé aberta e limpa na rua, proteção para boates fechadas e crossfade dual-deck contínuo entre músicas.
+- **Dançarinos da pista por gênero (opcional com VI-Emotes):** novo script `vicewaves_club_dancers.luau` com 48 danças curadas, desaceleradas para o ritmo da balada e **separadas por gênero** (`PED::IS_PED_MALE`: 13 femininas, 15 masculinas e 20 unissex), ciclo humano de dança/descanso, sem tocar música embutida do emote e com atalho **`F7`** para ligar/desligar. (Sem VI-Emotes instalado, fica inativo sem erro.)
+- **Caixinha de som / rádio físico + oclusão real de paredes:** DSP dedicado de alto-falante pequeno, abafamento realista por `room_key` de cômodo e correção do bug em que ronco/fala em outro quarto interferia na caixinha.
+- **Clima dinâmico contínuo (`F6`):** mistura suave entre dois climas ao mesmo tempo (`SET_CURR_WEATHER_STATE`) com episódios longos e realistas, além de ícone discreto de clima acima do minimapa que acompanha a visibilidade do HUD.
+- **Imersão de rádio e chamadas:** engasgada com chiado FM em batidas fortes, redução imediata de volume ao atender ligação, filtro limpo de diálogos/NPCs na balada e pausa automática em cutscenes e *Wasted*.
+- **Áudio 3D e painel `F3`:** pan 3D equilibrado nos dois ouvidos, debounce no `F3` e correção de tela preta/piscada em 4K e com DLSS Frame Generation (`frame_gen_compat = off` no `vise.ini` para VISE v0.9.1+).
+
+> O **Pack Completo v0.4.9** de músicas **não mudou** nesta versão — quem já tem o Pack v0.4.9 não precisa baixar os 4,7 GB novamente.
 
 ---
 
@@ -235,7 +248,7 @@ cd audio-plugin
 cargo test
 cargo build --release
 cd ..
-.\tools\build-release.ps1 -Version 0.4.1
+.\tools\build-release.ps1 -Version 0.5.0
 ```
 
 ## Licença

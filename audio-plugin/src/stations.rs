@@ -1098,7 +1098,7 @@ const DEFAULT_CLUBS_JSON: &str = r#"[
     "station_id": "09_Balada_VIP",
     "station_name": "Balada & Club",
     "range": 54.0,
-    "door_range": 22.0,
+    "door_range": 31.5,
     "reverb": 0.25,
     "entry_trigger": "interior",
     "entry_track": "",

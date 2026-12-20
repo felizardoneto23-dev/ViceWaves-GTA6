@@ -1389,25 +1389,26 @@ impl ClubAllpass {
 }
 
 /// Nightclub sub-bass extraction: 2-pole low-pass corner and mix amount.
-const CLUB_SUB_HZ: f32 = 110.0;
-const CLUB_SUB_MIX: f32 = 0.55;
+const CLUB_SUB_HZ: f32 = 102.0;
+const CLUB_SUB_MIX: f32 = 0.58;
 
 const CLUB_COMB_TUNING: [f32; 4] = [1116.0, 1188.0, 1277.0, 1356.0];
 const CLUB_ALLPASS_TUNING: [f32; 2] = [556.0, 441.0];
 /// Freeverb stereo spread (samples @44.1 kHz) so L and R tails decorrelate (wide room).
 const CLUB_STEREO_SPREAD: f32 = 23.0;
-/// Comb feedback for RT60 ≈ 0.7 s (medium dance club: 25-31 ms combs, g = 10^(-3·d/RT60)).
-const CLUB_COMB_FEEDBACK: f32 = 0.76;
+/// Comb feedback for RT60 ≈ 0.8 s (dense club hall with crystal-clear high-passed tail).
+const CLUB_COMB_FEEDBACK: f32 = 0.78;
 const CLUB_COMB_DAMP: f32 = 0.35;
 
-/// Stereo nightclub room reverb: 4 parallel damped combs + 2 series all-pass diffusers per side
-/// (Freeverb topology). The former 2-comb design produced ~4 discrete echoes in the first
-/// 100 ms (audible flutter); this yields a dense, smooth tail. Heap-allocated only in clubs.
+/// Stereo nightclub room reverb: high-pass input (> 200 Hz so kick/sub stays tight & dry)
+/// feeding 4 parallel damped combs + 2 series all-pass diffusers per side (Freeverb topology).
 struct ClubReverb {
     combs_l: [ClubComb; 4],
     combs_r: [ClubComb; 4],
     ap_l: [ClubAllpass; 2],
     ap_r: [ClubAllpass; 2],
+    hp_state: f32,
+    hp_alpha: f32,
 }
 
 impl ClubReverb {
@@ -1419,14 +1420,17 @@ impl ClubReverb {
             combs_r: CLUB_COMB_TUNING.map(|n| ClubComb::new(len(n + CLUB_STEREO_SPREAD))),
             ap_l: CLUB_ALLPASS_TUNING.map(|n| ClubAllpass::new(len(n))),
             ap_r: CLUB_ALLPASS_TUNING.map(|n| ClubAllpass::new(len(n + CLUB_STEREO_SPREAD))),
+            hp_state: 0.0,
+            hp_alpha: one_pole_alpha(200.0, sample_rate),
         })
     }
 
     #[inline]
     fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
-        // Freeverb feeds a mono sum into both banks; the spread gives the stereo image.
-        // Input gain level-matched to the legacy reverb on program noise (test below).
-        let input = 0.5 * (l + r) * 0.096;
+        // High-pass mono feed so sub-bass stays dry and punchy while mids/vocals bloom across the hall.
+        let mono = 0.5 * (l + r);
+        self.hp_state += self.hp_alpha * (mono - self.hp_state);
+        let input = (mono - self.hp_state) * 0.102;
         let mut wl = 0.0f32;
         let mut wr = 0.0f32;
         for c in &mut self.combs_l {
@@ -1548,6 +1552,8 @@ struct SpatialSource<S> {
     sub_r: f32,
     sub1_l: f32,
     sub1_r: f32,
+    club_air_l: f32,
+    club_air_r: f32,
     rms_sq: f32,
     norm_gain: f32,
     /// K-weighting filters for the loudness detector (stage 1 shelf, stage 2 high-pass) per side.
@@ -1615,6 +1621,8 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             sub_r: 0.0,
             sub1_l: 0.0,
             sub1_r: 0.0,
+            club_air_l: 0.0,
+            club_air_r: 0.0,
             rms_sq: AGC_TARGET_KMS,
             norm_gain: 0.88,
             kw_l: [Biquad::k_shelf(sr), Biquad::k_highpass(sr)],
@@ -2059,15 +2067,22 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             (0.0, 0.0)
         };
 
-        if target_mode == 1 {
-            // Two cascaded one-poles (12 dB/oct) at 110 Hz: same chest thump at 50 Hz as the
-            // old single pole @115 Hz, but ~9 dB less 200-500 Hz "mud" leaking into the mix.
+        let (club_air_hi_l, club_air_hi_r) = if target_mode == 1 {
+            // Two cascaded one-poles (12 dB/oct) at 102 Hz for clean mono-coherent chest thump
+            // + 4.5 kHz line-array presence split so highs sparkle cleanly on the dancefloor.
             let sub_alpha = one_pole_alpha(CLUB_SUB_HZ, self.sample_rate);
             self.sub1_l += sub_alpha * (clean_l - self.sub1_l);
             self.sub1_r += sub_alpha * (clean_r - self.sub1_r);
             self.sub_l += sub_alpha * (self.sub1_l - self.sub_l);
             self.sub_r += sub_alpha * (self.sub1_r - self.sub_r);
-        }
+
+            let air_alpha = one_pole_alpha(4_500.0, self.sample_rate);
+            self.club_air_l += air_alpha * (self.fm_l - self.club_air_l);
+            self.club_air_r += air_alpha * (self.fm_r - self.club_air_r);
+            (self.fm_l - self.club_air_l, self.fm_r - self.club_air_r)
+        } else {
+            (0.0, 0.0)
+        };
 
         // 2. Broadcast loudness normalizer with an ITU-R BS.1770 K-weighted detector, so it
         //    levels by *perceived* loudness (what LUFS measures) instead of raw energy: speech
@@ -2100,12 +2115,25 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         let mut norm_r = soft_limit(self.fm_r * self.norm_gain) * fade_gain;
         let norm_sub_l = self.sub_l * self.norm_gain * fade_gain;
         let norm_sub_r = self.sub_r * self.norm_gain * fade_gain;
+        let norm_sub_mono = 0.5 * (norm_sub_l + norm_sub_r);
 
-        // Nightclub PA System shaping: punchy sub-bass chest thump + stereo hall reverb
+        // Nightclub PA v2: mono-coherent sub-bass array + crisp line-array air + HPF hall reverb
         if target_mode == 1 {
-            let floor_sub = (1.0 - self.smooth_muffle * 0.75).clamp(0.25, 1.0);
-            norm_l = soft_limit((norm_l * 1.12) + norm_sub_l * (CLUB_SUB_MIX * floor_sub));
-            norm_r = soft_limit((norm_r * 1.12) + norm_sub_r * (CLUB_SUB_MIX * floor_sub));
+            let floor_sub = (1.0 - self.smooth_muffle * 0.72).clamp(0.28, 1.0);
+            let air_gain = 0.16
+                * (1.0 - self.smooth_muffle * 1.6).clamp(0.0, 1.0)
+                * self.norm_gain
+                * fade_gain;
+            norm_l = soft_limit(
+                (norm_l * 1.12)
+                    + norm_sub_mono * (CLUB_SUB_MIX * floor_sub)
+                    + club_air_hi_l * air_gain,
+            );
+            norm_r = soft_limit(
+                (norm_r * 1.12)
+                    + norm_sub_mono * (CLUB_SUB_MIX * floor_sub)
+                    + club_air_hi_r * air_gain,
+            );
 
             let rev_mix = (self.smooth_reverb * (1.0 - self.smooth_muffle * 0.78)).clamp(0.0, 0.42);
             if rev_mix > 0.004 {
@@ -2193,12 +2221,12 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         let lp_out_l = self.lp_l + (self.lp2_l - self.lp_l) * steep;
         let lp_out_r = self.lp_r + (self.lp2_r - self.lp_r) * steep;
 
-        // Concrete wall sub-bass bleed when outside club door or inside bathroom/corridor
+        // Concrete wall mono sub-bass bleed when outside club door or inside bathroom/corridor
         let (filtered_l, filtered_r) = if target_mode == 1 && self.smooth_muffle > 0.15 {
-            let wall_thump = (self.smooth_muffle * 0.48).clamp(0.0, 0.44);
+            let wall_thump = (self.smooth_muffle * 0.62).clamp(0.0, 0.58);
             (
-                lp_out_l + norm_sub_l * wall_thump,
-                lp_out_r + norm_sub_r * wall_thump,
+                lp_out_l + norm_sub_mono * wall_thump,
+                lp_out_r + norm_sub_mono * wall_thump,
             )
         } else {
             (lp_out_l, lp_out_r)
@@ -2293,6 +2321,28 @@ impl Source for TuningClickSource {
     }
     fn total_duration(&self) -> Option<Duration> {
         Some(Duration::from_millis(20))
+    }
+}
+
+/// Aceita `null` (`None`), array `[...]` (`Some(vec)`), ou `{}` vazio (`Some(vec![])`), porque
+/// `json.encode({})` no Luau serializa tabela vazia como objeto `{}` em vez de `[]`.
+fn de_opt_lua_vec<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Array(arr)) => {
+            serde_json::from_value(serde_json::Value::Array(arr))
+                .map(Some)
+                .map_err(serde::de::Error::custom)
+        }
+        Some(serde_json::Value::Object(map)) if map.is_empty() => Ok(Some(Vec::new())),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "esperado array ou objeto vazio, recebido {other}"
+        ))),
     }
 }
 
@@ -2440,8 +2490,8 @@ pub enum PlayerCmd {
         row: usize,
     },
     SetWheelMeta {
-        #[serde(default)]
-        hashes: Vec<u32>,
+        #[serde(default, deserialize_with = "de_opt_lua_vec")]
+        hashes: Option<Vec<u32>>,
         #[serde(default)]
         active_hash: Option<u32>,
         #[serde(default)]
@@ -2462,7 +2512,7 @@ pub enum PlayerCmd {
         progress: Option<f32>,
     },
     SetUiState {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "de_opt_lua_vec")]
         wheel_slots: Option<Vec<String>>,
         #[serde(default)]
         modal_open: Option<bool>,
@@ -4311,6 +4361,9 @@ impl EngineState {
         self.outgoing_sink = None;
         self.sink = None;
         if clear_station {
+            self.neighbor_sink = None;
+            self.neighbor_key = None;
+            self.neighbor_stop_at = None;
             self.pending_next_station = None;
             self.active_station_idx = None;
             self.current_title.clear();
@@ -5688,6 +5741,12 @@ impl EngineState {
                 }
             }
             PlayerCmd::NeighborPlay { key } => {
+                if !self.mod_enabled {
+                    self.neighbor_sink = None;
+                    self.neighbor_key = None;
+                    self.neighbor_stop_at = None;
+                    return true;
+                }
                 self.neighbor_last_cmd = self.now_secs();
                 let same = self.neighbor_key.as_deref() == Some(key.as_str()) && self.neighbor_sink.is_some();
                 if same {
@@ -5698,6 +5757,12 @@ impl EngineState {
                 }
             }
             PlayerCmd::NeighborSpatial { gain, pan, muffle } => {
+                if !self.mod_enabled {
+                    self.neighbor_sink = None;
+                    self.neighbor_key = None;
+                    self.neighbor_stop_at = None;
+                    return true;
+                }
                 self.neighbor_last_cmd = self.now_secs();
                 self.neighbor_spatial
                     .set_full(pan, muffle.clamp(0.0, 0.95), gain.clamp(0.0, 0.5), 0, 0.0);
@@ -5790,8 +5855,8 @@ impl EngineState {
                 mute_stock,
                 mute_world_emitters,
             } => {
-                if !hashes.is_empty() {
-                    native_meta::set_wheel_hashes(&hashes);
+                if let Some(h) = hashes {
+                    native_meta::set_wheel_hashes(&h);
                 }
                 if let Some(ah) = active_hash {
                     let has_track = self.active_station_idx.is_some() && !self.current_title.is_empty();
@@ -8005,5 +8070,75 @@ mod tests {
             / first_window.len() as f64)
             .sqrt() as f32;
         assert!(rms > 0.02, "expected audible FM static on crash glitch, got rms={rms:.5}");
+    }
+
+    #[test]
+    fn club_pa_v2_mono_sub_air_and_wall_bleed() {
+        let sr = 48_000u32;
+        let frames = sr as usize / 2;
+
+        let render = |freq: f32, left_only: bool, muffle: f32, reverb: f32| -> (f32, f32) {
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, muffle, 1.0, 1, reverb);
+            let mut data = Vec::with_capacity(frames * 2);
+            for i in 0..frames {
+                let s = (std::f32::consts::TAU * freq * i as f32 / sr as f32).sin() * 0.35;
+                data.push(s);
+                data.push(if left_only { 0.0 } else { s });
+            }
+            let mut src = SpatialSource::new(VecStereoSource::new(data, sr), ctrl, 0.0, 0.5, false);
+            src.static_gain = true;
+            let out: Vec<f32> = src.collect();
+            let skip = out.len() / 2;
+            let mut el = 0.0f64;
+            let mut er = 0.0f64;
+            let mut n = 0usize;
+            for ch in out[skip..].chunks_exact(2) {
+                el += (ch[0] as f64) * (ch[0] as f64);
+                er += (ch[1] as f64) * (ch[1] as f64);
+                n += 1;
+            }
+            ((el / n as f64).sqrt() as f32, (er / n as f64).sqrt() as f32)
+        };
+
+        // (a) Mono-coherent sub array: hard-left 55 Hz tone bleeds strong in-phase bass to right ear
+        let (sub_l, sub_r) = render(55.0, true, 0.0, 0.0);
+        assert!(
+            sub_r > 0.03 && sub_l > sub_r,
+            "expected mono-coherent sub bleed on R (L={sub_l:.4}, R={sub_r:.4})"
+        );
+
+        // (b) Line-array air presence on dancefloor vs heavily attenuated behind concrete wall
+        let (hi_floor, _) = render(8_000.0, false, 0.0, 0.0);
+        let (hi_wall, _) = render(8_000.0, false, 0.7, 0.0);
+        assert!(
+            hi_floor > hi_wall * 4.0,
+            "expected crisp 8 kHz air on floor vs wall (floor={hi_floor:.4}, wall={hi_wall:.4})"
+        );
+
+        // (c) Concrete wall mono sub bleed stays strong with muffle = 0.7
+        let (wall_sub_l, wall_sub_r) = render(55.0, true, 0.7, 0.0);
+        assert!(
+            wall_sub_r > wall_sub_l * 0.18 && wall_sub_r > 0.04 && wall_sub_l > 0.05,
+            "expected strong mono sub bleed through wall (L={wall_sub_l:.4}, R={wall_sub_r:.4})"
+        );
+    }
+
+    #[test]
+    fn lua_empty_map_deserializes_as_empty_vec_for_wheel_and_ui_cmds() {
+        let cmd_w: PlayerCmd =
+            serde_json::from_str(r#"{"action":"set_wheel_meta","hashes":{}}"#).unwrap();
+        assert!(matches!(cmd_w, PlayerCmd::SetWheelMeta { hashes: Some(h), .. } if h.is_empty()));
+
+        let cmd_u: PlayerCmd =
+            serde_json::from_str(r#"{"action":"set_ui_state","wheel_slots":{}}"#).unwrap();
+        assert!(matches!(cmd_u, PlayerCmd::SetUiState { wheel_slots: Some(s), .. } if s.is_empty()));
+
+        let cmd_a: PlayerCmd =
+            serde_json::from_str(r#"{"action":"set_wheel_meta","hashes":[123,456]}"#).unwrap();
+        assert!(matches!(cmd_a, PlayerCmd::SetWheelMeta { hashes: Some(h), .. } if h == vec![123, 456]));
+
+        let cmd_m: PlayerCmd = serde_json::from_str(r#"{"action":"set_wheel_meta"}"#).unwrap();
+        assert!(matches!(cmd_m, PlayerCmd::SetWheelMeta { hashes: None, .. }));
     }
 }

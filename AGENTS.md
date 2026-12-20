@@ -37,6 +37,7 @@ O `Atualizar_ViceWaves.bat` atualiza **so o Mod**. Musica nova so chega instalan
 |---|---|
 | `plugins\vicewaves_audio.asi` | `dist\plugins\vicewaves_audio.asi` (compilado de `audio-plugin\`, Rust) |
 | `scripts\vicewaves.luau` | `luau\vicewaves.luau` |
+| `scripts\vicewaves_club_dancers.luau` | `luau\vicewaves_club_dancers.luau` |
 | `scripts\lib\vicewaves_bridge.luau` | `luau\lib\vicewaves_bridge.luau` |
 | `scripts\vicewaves_updater.ps1` | `tools\update-vicewaves.ps1` |
 | `Atualizar_ViceWaves.bat` | `Atualizar_ViceWaves.bat` |
@@ -117,3 +118,4 @@ No jogo: **F3** (ou **LB + D-Pad Cima**) abre a grade de radios.
 
 - v0.4.4: ultima release publicada em 16/12/2026.
 - v0.4.5: commit `4d73eac` no `main` e zips em `dist\` (Mod 14 MB, Pack 3,9 GB com 17 estacoes, 616 musicas, 109 vinhetas). Em 17/12/2026 **ainda sem tag e sem release**.
+- v0.5.0: Club PA v2, caixinha fisica + oclusao por `room_key`, clima duplo continuo (`F6`) + badge discreto, chiado FM em batida, ducking imediato de ligacao/cutscene/Wasted, pan 3D equilibrado e `vicewaves_club_dancers.luau` (48 dancas separadas por genero, `F7`, opcional com VI-Emotes). Pack v0.4.9 inalterado (19 estacoes, 1.027 musicas, 119 vinhetas, 4,7 GB).
