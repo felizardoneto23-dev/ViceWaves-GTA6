@@ -42,6 +42,7 @@ struct SpatialControl {
     reverb_bits: AtomicU32,
     pos_bits: AtomicU64,
     heartbeat: AtomicU64,
+    crash_glitch_seq: AtomicU32,
 }
 
 impl SpatialControl {
@@ -54,6 +55,7 @@ impl SpatialControl {
             reverb_bits: AtomicU32::new(0.0f32.to_bits()),
             pos_bits: AtomicU64::new(0.0f64.to_bits()),
             heartbeat: AtomicU64::new(0),
+            crash_glitch_seq: AtomicU32::new(0),
         }
     }
 
@@ -103,6 +105,14 @@ impl SpatialControl {
 
     fn load_heartbeat(&self) -> u64 {
         self.heartbeat.load(Ordering::Relaxed)
+    }
+
+    fn trigger_crash_glitch(&self) {
+        self.crash_glitch_seq.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn load_crash_glitch_seq(&self) -> u32 {
+        self.crash_glitch_seq.load(Ordering::Relaxed)
     }
 }
 
@@ -623,6 +633,25 @@ const SCENE_HANDOVER_FADE_SECS: f64 = 1.6;
 const SCENE_RESPECT_TUNE_SECS: f64 = 20.0;
 /// Duracao total do "engasgo" do som numa batida forte.
 const CRASH_DIP_SECS: f32 = 0.9;
+
+/// Double electrical cutout + FM static envelope for a `0.48s` car-crash radio glitch.
+/// Returns `(music_gain, static_level)` for normalized `t` in `0.0..=1.0`.
+#[inline]
+fn crash_glitch_envelope(t: f32) -> (f32, f32) {
+    if !(0.0..=1.0).contains(&t) {
+        return (1.0, 0.0);
+    }
+    if t < 0.14 {
+        (0.06, 0.24)
+    } else if t < 0.32 {
+        (0.76, 0.08)
+    } else if t < 0.52 {
+        (0.12, 0.20)
+    } else {
+        let u = smoothstep01((t - 0.52) / 0.48);
+        (0.12 + 0.88 * u, 0.14 * (1.0 - u))
+    }
+}
 
 /// Curva do engasgo: cai rapido (0,08 s) ate 35%, segura um pouco e volta suave.
 fn crash_dip_curve(t: f32) -> f32 {
@@ -1531,6 +1560,12 @@ struct SpatialSource<S> {
     tail_fade_frames: u32,
     club_reverb: Option<Box<ClubReverb>>,
     pending_right: Option<f32>,
+    last_glitch_seq: u32,
+    glitch_frames_left: u32,
+    glitch_total_frames: u32,
+    glitch_rng: u32,
+    glitch_lp: f32,
+    glitch_hp: f32,
 }
 
 impl<S: Source<Item = f32>> SpatialSource<S> {
@@ -1546,6 +1581,7 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
         let out_ch = 2;
         let sr = inner.sample_rate();
         let (p0, m0, g0, _mode0, rev0) = ctrl.load_full();
+        let init_glitch_seq = ctrl.load_crash_glitch_seq();
         ctrl.set_pos(start_offset_secs);
         Self {
             inner,
@@ -1589,6 +1625,12 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             tail_fade_frames: 0,
             club_reverb: None,
             pending_right: None,
+            last_glitch_seq: init_glitch_seq,
+            glitch_frames_left: 0,
+            glitch_total_frames: 0,
+            glitch_rng: 0x5EED_C4A5,
+            glitch_lp: 0.0,
+            glitch_hp: 0.0,
         }
     }
 }
@@ -2082,6 +2124,35 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             let mono = 0.5 * (norm_l + norm_r);
             norm_l = norm_l * 0.25 + mono * 0.75;
             norm_r = norm_r * 0.25 + mono * 0.75;
+        }
+
+        // Audible car-crash radio stutter + bandpass FM static (`engasgo com chiado`).
+        let seq = self.ctrl.load_crash_glitch_seq();
+        if seq != self.last_glitch_seq {
+            self.last_glitch_seq = seq;
+            if target_mode == 0 {
+                self.glitch_total_frames = ((self.sample_rate.max(8_000) as f32) * 0.48) as u32;
+                self.glitch_frames_left = self.glitch_total_frames;
+            }
+        }
+        if self.glitch_frames_left > 0 && self.glitch_total_frames > 0 {
+            let t = 1.0 - (self.glitch_frames_left as f32 / self.glitch_total_frames as f32);
+            let (stutter_g, static_lvl) = crash_glitch_envelope(t);
+            let mut s = self.glitch_rng;
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            self.glitch_rng = s;
+            let white = ((s & 0xFFFF) as f32 / 32_768.0) - 1.0;
+            let hp_a = one_pole_alpha(1_100.0, self.sample_rate);
+            let lp_a = one_pole_alpha(4_800.0, self.sample_rate);
+            self.glitch_hp += hp_a * (white - self.glitch_hp);
+            let bp_in = white - self.glitch_hp;
+            self.glitch_lp += lp_a * (bp_in - self.glitch_lp);
+            let st = self.glitch_lp * static_lvl;
+            norm_l = soft_limit(norm_l * stutter_g + st);
+            norm_r = soft_limit(norm_r * stutter_g + st * 0.92);
+            self.glitch_frames_left -= 1;
         }
 
         // Clean stereo path inside vehicle cabin / headphones (or dead-ahead on dancefloor)
@@ -5042,8 +5113,9 @@ impl EngineState {
         }
         if ctx.in_vehicle && ctx.crash_pulse != self.game_ctx.crash_pulse {
             self.last_crash_at_secs = now;
-            // Batida forte: o som do carro "engasga" por um instante e volta sozinho.
+            // Batida real: duplo engasgo com chiado FM + leve afundada na musica.
             self.crash_dip_at = Some(now);
+            self.spatial.trigger_crash_glitch();
         }
         if let Some(landed) = self.air_jump.update(
             ctx.in_vehicle,
@@ -7906,5 +7978,32 @@ mod tests {
             pan_r > pan_l * 0.45 && pan_l > pan_r,
             "expected hard-left source folded toward mono point source (L={pan_l:.4}, R={pan_r:.4})"
         );
+    }
+
+    #[test]
+    fn crash_glitch_stutters_music_and_injects_fm_static() {
+        let (g0, s0) = crash_glitch_envelope(0.05);
+        assert!(g0 < 0.15 && s0 > 0.15, "first cutout must duck and hiss");
+        let (g1, s1) = crash_glitch_envelope(0.20);
+        assert!(g1 > 0.65 && s1 < s0, "brief stutter recovery expected");
+        let (g2, s2) = crash_glitch_envelope(0.40);
+        assert!(g2 < 0.20 && s2 > 0.15, "second cutout must duck and hiss");
+        let (g_end, s_end) = crash_glitch_envelope(1.0);
+        assert!((g_end - 1.0).abs() < 1e-4 && s_end.abs() < 1e-4);
+
+        // Silent input + glitch triggered mid-stream -> outputs genuine audible FM static
+        let sr = 48_000u32;
+        let ctrl = Arc::new(SpatialControl::new());
+        ctrl.set_full(0.0, 0.0, 1.0, 0, 0.0);
+        let data = vec![0.0f32; sr as usize * 2];
+        let mut src = SpatialSource::new(VecStereoSource::new(data, sr), Arc::clone(&ctrl), 0.0, 1.0, false);
+        let _warmup: Vec<f32> = src.by_ref().take(64).collect();
+        ctrl.trigger_crash_glitch();
+        let out: Vec<f32> = src.collect();
+        let first_window = &out[..((sr as f32 * 0.10) as usize * 2)];
+        let rms = (first_window.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>()
+            / first_window.len() as f64)
+            .sqrt() as f32;
+        assert!(rms > 0.02, "expected audible FM static on crash glitch, got rms={rms:.5}");
     }
 }

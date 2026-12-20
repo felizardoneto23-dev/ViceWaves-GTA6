@@ -241,14 +241,36 @@ local club_yielded_to_mission = false
 -- Tudo do clima fica numa tabela so: o script ja esta no limite de 200 locais do Luau.
 local Wx: any = {
     boost = vise.storage.get("rain_boost") ~= false,
-    ROLL_EVERY_SECS = 600.0, -- a cada 10 min de jogo com tempo bom, sorteia
-    TRANSITION_SECS = 60.0, -- mistura maxima e suave do proprio motor RAGE (60s)
+    ROLL_EVERY_SECS = 720.0, -- 12 min reais entre episodios automaticos
+    AUTO_MORPH_SECS = 150.0, -- 2,5 min reais de transicao continua ultra lenta
+    MANUAL_MORPH_SECS = 45.0, -- 45s de transicao continua suave no botao F6
     roll_timer = 180.0, -- primeiro sorteio 3 min depois de carregar
+    active = false,
+    cur_a = "extrasunny",
+    cur_b = "extrasunny",
+    cur_blend = 0.0,
+    morph_queue = {},
+    release_after_morph = false,
+    apply_cd = 0.0,
+    manual_preset = "",
+    manual_idx = 0,
+    cur_preset = "clear",
     stages = {},
     stage_idx = 0,
     stage_left = 0.0,
     episode_name = "",
     lightning_timer = 0.0,
+    hud_enabled = true,
+    hud_kind = "clear",
+    hud_hour = 12,
+    hud_min = 0,
+    hud_poll = 0.0,
+    hud_cam_ok = true,
+    hud_alpha = 0.0,
+    hud_hold = 6.0,
+    hud_last_kind = "",
+    hud_last_veh = false,
+    hud_last_int = -1,
 }
 local in_vehicle = false
 local game_paused = false
@@ -259,7 +281,7 @@ local game_timer_frozen_secs = 0.0
 -- Rede de seguranca do som: se calamos a radio/boate do jogo mas a nossa musica nao esta saindo
 -- de verdade (posicao parada), devolvemos o som original. Pior caso vira radio do jogo, nunca silencio.
 -- Rede de seguranca do silencio (tabela unica: o script esta no limite de 200 locais do Luau).
-local Guard: any = { SECS = 3.0, last_elapsed = -1.0, last_track = -1, stalled_secs = 0.0, tripped = false }
+local Guard: any = { SECS = 3.0, last_elapsed = -1.0, last_track = -1, stalled_secs = 0.0, tripped = false, crash_body = -1.0, crash_cd = 0.0 }
 local loading_screen_active = true
 local post_load_grace = 1.25
 local last_duck_factor = -1.0
@@ -2753,9 +2775,20 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
                 slow_mo = true
             end
         end
-        if prev_in_veh and prev_veh_handle == veh and prev_ctx_speed_kmh >= 75.0 and (prev_ctx_speed_kmh - speed_kmh) >= 52.0 then
-            crash_pulse_counter += 1
+        Guard.crash_cd = math.max(0.0, (Guard.crash_cd or 0.0) - 0.25)
+        local ok_bh, bh = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
+        if prev_in_veh and prev_veh_handle == veh and Guard.crash_cd <= 0.0 then
+            local body_hit = ok_bh and type(bh) == "number" and Guard.crash_body > 0.0 and (Guard.crash_body - bh) >= 10.0
+            local speed_hit = prev_ctx_speed_kmh >= 48.0 and (prev_ctx_speed_kmh - speed_kmh) >= 34.0
+            if body_hit or speed_hit then
+                crash_pulse_counter += 1
+                Guard.crash_cd = 1.5
+            end
         end
+        Guard.crash_body = if ok_bh and type(bh) == "number" then bh else -1.0
+    else
+        Guard.crash_body = -1.0
+        Guard.crash_cd = 0.0
     end
     prev_in_veh = in_vehicle
     prev_veh_handle = veh
@@ -2994,48 +3027,231 @@ function update_neighbor_radio(dt: number, ped: string?, has_pos: boolean, px: n
 end
 end
 
--- Clima Dinamico de Leonida: cada "episodio" e uma sequencia de fases, como o tempo real da
--- Florida (o ceu fecha antes de chover, a tempestade passa e vira chuva fraca antes de abrir).
--- Mar acompanha o ceu (escala Beaufort 0..12); trovoada e furacao tem relampagos.
-Wx.STAGE_BEAUFORT = {
-    clouds = 2,
-    overcast = 3,
-    drizzle = 3,
-    foggy = 1,
-    rain = 4,
-    thunder = 7,
-    hurricane = 12,
+-- Clima Continuo de Leonida: mistura real de 2 atmosferas ao mesmo tempo via
+-- `MISC::SET_CURR_WEATHER_STATE`, com transicoes lentas e organicas (smoothstep) e duracao
+-- realista (varias horas no jogo). No F6 o usuario escolhe e trava a mistura o dia todo.
+Wx.PRESETS = {
+    clear = { a = "extrasunny", b = "extrasunny", blend = 0.0, beaufort = nil, light = nil },
+    sun_clouds = { a = "extrasunny", b = "clouds", blend = 0.52, beaufort = 2, light = nil },
+    sunshower = { a = "extrasunny", b = "rain", blend = 0.36, beaufort = 3, light = nil },
+    clouds_fog = { a = "clouds", b = "foggy", blend = 0.58, beaufort = 1, light = nil },
+    overcast_drizzle = { a = "overcast", b = "drizzle", blend = 0.48, beaufort = 3, light = nil },
+    rain_wind = { a = "rain", b = "wind", blend = 0.35, beaufort = 5, light = nil },
+    storm = { a = "rain", b = "thunder", blend = 0.58, beaufort = 7, light = { 8, 22 } },
+    hail_storm = { a = "thunder", b = "hail", blend = 0.45, beaufort = 9, light = { 5, 14 } },
+    hurricane = { a = "thunder", b = "hurricane", blend = 0.78, beaufort = 12, light = { 3, 8 } },
 }
 
-Wx.STAGE_LABELS = {
-    clouds = { "Nuvens chegando", "#94a3b8" },
-    overcast = { "Tempo fechando", "#64748b" },
-    drizzle = { "Garoa fina", "#38bdf8" },
-    foggy = { "Neblina", "#cbd5e1" },
-    rain = { "Chuva", "#0ea5e9" },
-    thunder = { "Tempestade com raios", "#6366f1" },
-    hurricane = { "Furacão em Leonida", "#f43f5e" },
+Wx.PRESET_ORDER = {
+    "clear",
+    "sun_clouds",
+    "sunshower",
+    "clouds_fog",
+    "overcast_drizzle",
+    "rain_wind",
+    "storm",
+    "hail_storm",
+    "hurricane",
 }
+
+Wx.HUD_META = {
+    clear = { "SOL", 0.94, 0.78, 0.36 },
+    night = { "NOITE", 0.72, 0.80, 0.92 },
+    sun_clouds = { "SOL E NUVENS", 0.92, 0.82, 0.48 },
+    sunshower = { "CHUVA C/ SOL", 0.56, 0.82, 0.94 },
+    clouds_fog = { "NEBLINA", 0.74, 0.80, 0.86 },
+    overcast_drizzle = { "GAROA", 0.48, 0.78, 0.92 },
+    rain_wind = { "CHUVA", 0.36, 0.72, 0.96 },
+    storm = { "TEMPESTADE", 0.68, 0.62, 0.94 },
+    hail_storm = { "TEMPORAL", 0.76, 0.68, 0.96 },
+    hurricane = { "FURACAO", 0.92, 0.44, 0.50 },
+    -- Compatibilidade com clima nativo quando o motor continuo esta inativo
+    clouds = { "NUVENS", 0.78, 0.82, 0.88 },
+    overcast = { "NUBLADO", 0.64, 0.70, 0.78 },
+    foggy = { "NEBLINA", 0.74, 0.80, 0.86 },
+    drizzle = { "GAROA", 0.48, 0.78, 0.92 },
+    rain = { "CHUVA", 0.36, 0.72, 0.96 },
+    thunder = { "TEMPESTADE", 0.68, 0.62, 0.94 },
+}
+
+function Wx.ensure_hashes()
+    if Wx.HASH_TO_KIND ~= nil or type(vise.joaat) ~= "function" then
+        return
+    end
+    Wx.HASH_TO_KIND = {
+        [vise.joaat("extrasunny")] = "clear",
+        [vise.joaat("clear")] = "clear",
+        [vise.joaat("sunny")] = "clear",
+        [vise.joaat("clouds")] = "clouds",
+        [vise.joaat("clearing")] = "clouds",
+        [vise.joaat("overcast")] = "overcast",
+        [vise.joaat("foggy")] = "foggy",
+        [vise.joaat("smog")] = "foggy",
+        [vise.joaat("drizzle")] = "drizzle",
+        [vise.joaat("rain")] = "rain",
+        [vise.joaat("thunder")] = "thunder",
+        [vise.joaat("hurricane")] = "hurricane",
+    }
+    Wx.HASH_TO_NATIVE = {
+        [vise.joaat("extrasunny")] = "extrasunny",
+        [vise.joaat("clear")] = "clear",
+        [vise.joaat("sunny")] = "sunny",
+        [vise.joaat("clouds")] = "clouds",
+        [vise.joaat("clearing")] = "clouds",
+        [vise.joaat("overcast")] = "overcast",
+        [vise.joaat("foggy")] = "foggy",
+        [vise.joaat("smog")] = "smog",
+        [vise.joaat("drizzle")] = "drizzle",
+        [vise.joaat("rain")] = "rain",
+        [vise.joaat("thunder")] = "thunder",
+        [vise.joaat("hurricane")] = "hurricane",
+        [vise.joaat("hail")] = "hail",
+        [vise.joaat("wind")] = "wind",
+    }
+end
+
+function Wx.poll_hud(dt: number)
+    -- Fade dinamico igual ao HUD do GTA VI: so aparece por alguns segundos e some sozinho!
+    if not grid_open and not game_paused and (vise.input.just_pressed("Z") or vise.input.just_pressed("Down")) then
+        Wx.hud_hold = math.max(Wx.hud_hold, 7.0)
+    end
+    Wx.hud_hold = math.max(0.0, Wx.hud_hold - dt)
+    if Wx.hud_hold > 0.0 and Wx.hud_cam_ok and not dialogue_active and not game_paused and not loading_screen_active then
+        Wx.hud_alpha = math.min(1.0, Wx.hud_alpha + dt * 4.0)
+    else
+        Wx.hud_alpha = math.max(0.0, Wx.hud_alpha - dt * 1.4)
+    end
+
+    Wx.hud_poll -= dt
+    if Wx.hud_poll > 0.0 then
+        return
+    end
+    Wx.hud_poll = 0.5
+
+    Wx.ensure_hashes()
+
+    local ok_h, h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+    if ok_h and type(h) == "number" then
+        Wx.hud_hour = h
+    end
+    local ok_m, m = pcall(vise.native.call, "CLOCK::GET_CLOCK_MINUTES", "->i32")
+    if ok_m and type(m) == "number" then
+        Wx.hud_min = m
+    end
+    local ok_gc, gc_on = pcall(vise.native.call, "CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
+    Wx.hud_cam_ok = (not ok_gc) or (gc_on == true)
+
+    -- Gatilhos contextuais para aparecer sozinho junto do HUD do jogo
+    if in_vehicle and not Wx.hud_last_veh then
+        Wx.hud_hold = math.max(Wx.hud_hold, 7.5)
+    end
+    Wx.hud_last_veh = in_vehicle
+
+    local _, _, _, _, _, cur_i = get_player_ped_coords()
+    if type(cur_i) == "number" then
+        if Wx.hud_last_int > 0 and cur_i == 0 then
+            Wx.hud_hold = math.max(Wx.hud_hold, 8.0)
+        end
+        Wx.hud_last_int = cur_i
+    end
+
+    if Wx.active then
+        Wx.hud_kind = Wx.cur_preset
+    else
+        local ok_r, rain = pcall(vise.native.call, "MISC::GET_RAIN_LEVEL", "->f32")
+        local r = if ok_r and type(rain) == "number" then rain else 0.0
+        local ok_wh, wh = pcall(vise.native.call, "MISC::GET_PREV_WEATHER_TYPE_HASH_NAME", "->u32")
+        local mapped = if ok_wh and type(wh) == "number" and Wx.HASH_TO_KIND ~= nil
+            then Wx.HASH_TO_KIND[wh]
+            else nil
+        if mapped ~= nil then
+            Wx.hud_kind = mapped
+        elseif r >= 0.45 then
+            Wx.hud_kind = "rain"
+        elseif r >= 0.08 then
+            Wx.hud_kind = "drizzle"
+        else
+            Wx.hud_kind = "clear"
+        end
+    end
+
+    if Wx.hud_last_kind ~= "" and Wx.hud_kind ~= Wx.hud_last_kind then
+        Wx.hud_hold = math.max(Wx.hud_hold, 10.0)
+    end
+    Wx.hud_last_kind = Wx.hud_kind
+end
+
+function Wx.draw_badge(vw: number, vh: number)
+    local a = Wx.hud_alpha
+    if a <= 0.01 or not Wx.hud_enabled or not mod_enabled or grid_open or game_paused or loading_screen_active or not Wx.hud_cam_ok or dialogue_active then
+        return
+    end
+    local is_night = Wx.hud_hour >= 19 or Wx.hud_hour <= 5
+    local vis_kind = if Wx.hud_kind == "clear" and is_night then "night" else Wx.hud_kind
+    local meta = Wx.HUD_META[vis_kind] or Wx.HUD_META.clear
+    local label, ar, ag, ab = meta[1], meta[2], meta[3], meta[4]
+
+    local txt = label
+    local sc = clamp(vh / 1080.0, 0.75, 2.2)
+    local bx = math.floor(24 * sc)
+    local bw = math.floor((30 + #txt * 7.4) * sc)
+    local bh = math.floor(22 * sc)
+    local by = math.floor(vh - 246 * sc)
+
+    -- Vidro escuro sutil sem borda neon (bem discreto, estilo HUD Rockstar)
+    vise.ui.draw_rect(bx, by, bw, bh, 0.03, 0.04, 0.06, 0.42 * a, 6 * sc)
+    vise.ui.draw_rect_outline(bx, by, bw, bh, 1.0, 1.0, 1.0, 0.10 * a, 6 * sc, 1.0)
+
+    -- Icone geometrico compacto centralizado verticalmente
+    local ix = bx + math.floor(8 * sc)
+    local iy = by + math.floor(6 * sc)
+    if vis_kind == "clear" then
+        vise.ui.draw_rect(ix + 1 * sc, iy + 1 * sc, 8 * sc, 8 * sc, ar, ag, ab, 0.88 * a, 4 * sc)
+    elseif vis_kind == "night" then
+        vise.ui.draw_rect(ix + 1 * sc, iy + 1 * sc, 8 * sc, 8 * sc, ar, ag, ab, 0.86 * a, 4 * sc)
+        vise.ui.draw_rect(ix + 4 * sc, iy, 6 * sc, 6 * sc, 0.03, 0.04, 0.06, 0.90 * a, 3 * sc)
+    elseif vis_kind == "sun_clouds" then
+        vise.ui.draw_rect(ix + 4.5 * sc, iy - 0.5 * sc, 6 * sc, 6 * sc, 0.96, 0.80, 0.32, 0.90 * a, 3 * sc)
+        vise.ui.draw_rect(ix, iy + 4.5 * sc, 10 * sc, 4.5 * sc, 0.82, 0.86, 0.92, 0.90 * a, 2 * sc)
+        vise.ui.draw_rect(ix + 2 * sc, iy + 2.5 * sc, 5.5 * sc, 3.5 * sc, 0.84, 0.88, 0.94, 0.92 * a, 2 * sc)
+    elseif vis_kind == "sunshower" then
+        vise.ui.draw_rect(ix + 4.5 * sc, iy - 0.5 * sc, 5.5 * sc, 5.5 * sc, 0.96, 0.80, 0.32, 0.90 * a, 3 * sc)
+        vise.ui.draw_rect(ix, iy + 3.5 * sc, 10 * sc, 4 * sc, 0.78, 0.84, 0.92, 0.90 * a, 2 * sc)
+        vise.ui.draw_rect(ix + 2 * sc, iy + 8.5 * sc, 1.5 * sc, 2.5 * sc, 0.40, 0.78, 0.98, 0.88 * a, 1 * sc)
+        vise.ui.draw_rect(ix + 6 * sc, iy + 8.5 * sc, 1.5 * sc, 2.5 * sc, 0.40, 0.78, 0.98, 0.88 * a, 1 * sc)
+    elseif vis_kind == "foggy" or vis_kind == "clouds_fog" then
+        vise.ui.draw_rect(ix + 1 * sc, iy, 9 * sc, 3.5 * sc, ar, ag, ab, 0.82 * a, 2 * sc)
+        vise.ui.draw_rect(ix, iy + 4.5 * sc, 10 * sc, 2 * sc, ar, ag, ab, 0.68 * a, 1 * sc)
+        vise.ui.draw_rect(ix + 2 * sc, iy + 7.5 * sc, 8 * sc, 2 * sc, ar, ag, ab, 0.56 * a, 1 * sc)
+    elseif vis_kind == "hurricane" then
+        vise.ui.draw_rect(ix, iy + 1 * sc, 10 * sc, 2 * sc, ar, ag, ab, 0.88 * a, 1 * sc)
+        vise.ui.draw_rect(ix + 2 * sc, iy + 4.5 * sc, 8 * sc, 2 * sc, 0.45, 0.80, 0.95, 0.84 * a, 1 * sc)
+        vise.ui.draw_rect(ix + 4 * sc, iy + 8 * sc, 5 * sc, 2 * sc, ar, ag, ab, 0.72 * a, 1 * sc)
+    else
+        local cy = if vis_kind == "clouds" or vis_kind == "overcast" then iy + 2 * sc else iy
+        vise.ui.draw_rect(ix, cy + 3 * sc, 11 * sc, 4.5 * sc, ar, ag, ab, 0.85 * a, 2 * sc)
+        vise.ui.draw_rect(ix + 2.5 * sc, cy + 0.5 * sc, 6 * sc, 4.5 * sc, ar, ag, ab, 0.88 * a, 2 * sc)
+        if vis_kind == "drizzle" or vis_kind == "overcast_drizzle" or vis_kind == "rain" or vis_kind == "rain_wind" then
+            local dh = if vis_kind == "rain" or vis_kind == "rain_wind" then 3.5 * sc else 2.5 * sc
+            vise.ui.draw_rect(ix + 2 * sc, iy + 8 * sc, 1.5 * sc, dh, 0.40, 0.78, 0.98, 0.88 * a, 1 * sc)
+            vise.ui.draw_rect(ix + 6 * sc, iy + 8.5 * sc, 1.5 * sc, dh, 0.40, 0.78, 0.98, 0.88 * a, 1 * sc)
+            vise.ui.draw_rect(ix + 9.5 * sc, iy + 8 * sc, 1.5 * sc, dh, 0.40, 0.78, 0.98, 0.88 * a, 1 * sc)
+        elseif vis_kind == "thunder" or vis_kind == "storm" or vis_kind == "hail_storm" then
+            vise.ui.draw_rect(ix + 4.5 * sc, iy + 6.5 * sc, 3 * sc, 2.5 * sc, 0.96, 0.86, 0.32, 0.92 * a, 1 * sc)
+            vise.ui.draw_rect(ix + 3.5 * sc, iy + 8 * sc, 2.5 * sc, 3 * sc, 0.96, 0.82, 0.24, 0.92 * a, 1 * sc)
+        end
+    end
+
+    vise.ui.draw_text(bx + math.floor(25 * sc), by + math.floor(4.5 * sc), txt, 0.92, 0.94, 0.96, 0.88 * a)
+end
 
 function Wx.rnd(lo: number, hi: number): number
     return lo + math.random() * (hi - lo)
 end
 
-function Wx.set_type(name: string, persist: boolean): boolean
-    -- SET_WEATHER_TYPE 1.0.2.1: hash, imediato, persistir, transicao, segundos, -, -
-    local ok = pcall(
-        vise.native.call,
-        "MISC::SET_WEATHER_TYPE",
-        "u32,b,b,b,f32,b,b->",
-        vise.joaat(name),
-        false,
-        persist,
-        true,
-        Wx.TRANSITION_SECS,
-        false,
-        false
-    )
-    return ok
+function Wx.smoothstep(t: number): number
+    local x = clamp(t, 0.0, 1.0)
+    return x * x * (3.0 - 2.0 * x)
 end
 
 function Wx.set_ocean(scale: number?)
@@ -3047,57 +3263,217 @@ function Wx.set_ocean(scale: number?)
     end
 end
 
--- Intervalo ate o proximo relampago; nil = fase sem raios.
-function Wx.lightning_gap(kind: string): number?
-    if kind == "hurricane" then
-        return Wx.rnd(3, 9)
-    elseif kind == "thunder" then
-        return Wx.rnd(6, 20)
-    end
-    return nil
+function Wx.apply_state(a: string, b: string, blend: number): boolean
+    return pcall(
+        vise.native.call,
+        "MISC::SET_CURR_WEATHER_STATE",
+        "u32,u32,f32,b->",
+        vise.joaat(a),
+        vise.joaat(b),
+        clamp(blend, 0.0, 1.0),
+        true
+    )
 end
 
--- Episodios: lista de { kind, secs }.
+function Wx.release_native()
+    pcall(vise.native.call, "MISC::CLEAR_OVERRIDE_WEATHER", "->")
+    pcall(vise.native.call, "MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
+    pcall(vise.native.call, "MISC::_SET_WEATHER_TYPE_FROZEN", "b->", false)
+    Wx.set_ocean(nil)
+end
+
+function Wx.read_live_weather_name(): string
+    Wx.ensure_hashes()
+    local ok_wh, wh = pcall(vise.native.call, "MISC::GET_PREV_WEATHER_TYPE_HASH_NAME", "->u32")
+    if ok_wh and type(wh) == "number" and Wx.HASH_TO_NATIVE ~= nil then
+        local name = Wx.HASH_TO_NATIVE[wh]
+        if type(name) == "string" and name ~= "" then
+            return name
+        end
+    end
+    return "extrasunny"
+end
+
+function Wx.lightning_gap(preset_id: string): number?
+    local preset = Wx.PRESETS[preset_id]
+    if preset == nil or preset.light == nil then
+        return nil
+    end
+    return Wx.rnd(preset.light[1], preset.light[2])
+end
+
+-- Transicao matematica continua entre quaisquer pares (a, b, blend) -> zero estalo visual!
+function Wx.morph_to(preset_id: string, duration: number, release_on_done: boolean)
+    local dst = Wx.PRESETS[preset_id]
+    if dst == nil then
+        return
+    end
+    if not Wx.active then
+        local live = Wx.read_live_weather_name()
+        Wx.cur_a = live
+        Wx.cur_b = live
+        Wx.cur_blend = 0.0
+        Wx.active = true
+    end
+
+    local dur = math.max(1.0, duration)
+    local q: { any } = {}
+    local ca, cb, cbv = Wx.cur_a, Wx.cur_b, clamp(Wx.cur_blend, 0.0, 1.0)
+
+    if ca == dst.a and cb == dst.b then
+        if math.abs(dst.blend - cbv) > 0.005 then
+            table.insert(q, { a = dst.a, b = dst.b, from_blend = cbv, to_blend = dst.blend, dur = dur, elapsed = 0.0 })
+        end
+    elseif ca == dst.b and cb == dst.a then
+        cbv = 1.0 - cbv
+        Wx.cur_a, Wx.cur_b, Wx.cur_blend = dst.a, dst.b, cbv
+        if math.abs(dst.blend - cbv) > 0.005 then
+            table.insert(q, { a = dst.a, b = dst.b, from_blend = cbv, to_blend = dst.blend, dur = dur, elapsed = 0.0 })
+        end
+    elseif (ca == dst.a and cbv <= 0.02) or (cb == dst.a and cbv >= 0.98) then
+        if dst.a ~= dst.b and dst.blend > 0.01 then
+            table.insert(q, { a = dst.a, b = dst.b, from_blend = 0.0, to_blend = dst.blend, dur = dur, elapsed = 0.0 })
+        end
+    else
+        local anchor = if cbv >= 0.5 then cb else ca
+        local target1 = if anchor == cb then 1.0 else 0.0
+        if ca ~= cb and math.abs(target1 - cbv) > 0.02 then
+            table.insert(q, { a = ca, b = cb, from_blend = cbv, to_blend = target1, dur = dur * 0.25, elapsed = 0.0 })
+        end
+        if anchor ~= dst.a then
+            table.insert(q, { a = anchor, b = dst.a, from_blend = 0.0, to_blend = 1.0, dur = dur * 0.45, elapsed = 0.0 })
+        end
+        if dst.a ~= dst.b and dst.blend > 0.01 then
+            table.insert(q, { a = dst.a, b = dst.b, from_blend = 0.0, to_blend = dst.blend, dur = dur * 0.30, elapsed = 0.0 })
+        end
+    end
+
+    Wx.morph_queue = q
+    Wx.cur_preset = preset_id
+    Wx.release_after_morph = release_on_done
+    Wx.set_ocean(dst.beaufort)
+    Wx.apply_cd = 0.0
+
+    if #q == 0 then
+        Wx.cur_a, Wx.cur_b, Wx.cur_blend = dst.a, dst.b, dst.blend
+        Wx.apply_state(Wx.cur_a, Wx.cur_b, Wx.cur_blend)
+        Wx.apply_cd = 2.0
+    end
+
+    local first = Wx.lightning_gap(preset_id)
+    Wx.lightning_timer = if first ~= nil then dur * 0.5 + first else 0.0
+end
+
+function Wx.step_morph(dt: number)
+    if #Wx.morph_queue > 0 then
+        local seg = Wx.morph_queue[1]
+        seg.elapsed += dt
+        local t = math.min(1.0, seg.elapsed / math.max(0.1, seg.dur))
+        local u = Wx.smoothstep(t)
+        Wx.cur_a = seg.a
+        Wx.cur_b = seg.b
+        Wx.cur_blend = seg.from_blend + (seg.to_blend - seg.from_blend) * u
+
+        Wx.apply_cd -= dt
+        if t >= 1.0 then
+            Wx.cur_blend = seg.to_blend
+            table.remove(Wx.morph_queue, 1)
+            Wx.apply_state(Wx.cur_a, Wx.cur_b, Wx.cur_blend)
+            Wx.apply_cd = 0.15
+        elseif Wx.apply_cd <= 0.0 then
+            Wx.apply_state(Wx.cur_a, Wx.cur_b, Wx.cur_blend)
+            Wx.apply_cd = 0.15
+        end
+        return
+    end
+
+    if Wx.release_after_morph then
+        Wx.release_native()
+        Wx.active = false
+        Wx.release_after_morph = false
+        Wx.cur_preset = "clear"
+        return
+    end
+
+    Wx.apply_cd -= dt
+    if Wx.apply_cd <= 0.0 then
+        Wx.apply_state(Wx.cur_a, Wx.cur_b, Wx.cur_blend)
+        Wx.apply_cd = 2.0
+    end
+end
+
+function Wx.cycle_manual()
+    if not vise.native.available() then
+        return
+    end
+    Wx.manual_idx = (Wx.manual_idx % #Wx.PRESET_ORDER) + 1
+    Wx.stages = {}
+    Wx.stage_idx = 0
+    Wx.episode_name = ""
+    Wx.stage_left = 0.0
+    Wx.roll_timer = Wx.ROLL_EVERY_SECS
+
+    local id = Wx.PRESET_ORDER[Wx.manual_idx]
+    if id == "clear" then
+        Wx.manual_preset = ""
+        Wx.morph_to("clear", Wx.MANUAL_MORPH_SECS, true)
+    else
+        Wx.manual_preset = id
+        Wx.morph_to(id, Wx.MANUAL_MORPH_SECS, false)
+    end
+    Wx.hud_kind = id
+    Wx.hud_last_kind = id
+    Wx.hud_hold = math.max(Wx.hud_hold, 10.0)
+    vise.log("ViceWaves clima [F6]: " .. id)
+end
+
+-- Episodios longos e realistas (cada fase 4-18 min reais = varias horas no jogo).
 function Wx.episode(name: string): { any }
     local r = Wx.rnd
-    if name == "temporal" then -- classico de Miami: nuvens -> chuva -> trovoada -> chuva -> garoa -> nuvens secas
+    if name == "sol_tropical" then
         return {
-            { kind = "overcast", secs = r(180, 260) },
-            { kind = "rain", secs = r(240, 360) },
-            { kind = "thunder", secs = r(240, 420) },
-            { kind = "rain", secs = r(180, 260) },
-            { kind = "drizzle", secs = r(150, 220) },
-            { kind = "clouds", secs = r(150, 220) },
+            { preset = "sun_clouds", secs = r(480, 840) },
+            { preset = "sunshower", secs = r(300, 540) },
+            { preset = "sun_clouds", secs = r(360, 600) },
+            { preset = "clear", secs = r(180, 240) },
         }
-    elseif name == "chuva" then
+    elseif name == "manha_neblina" then
         return {
-            { kind = "clouds", secs = r(150, 220) },
-            { kind = "rain", secs = r(300, 540) },
-            { kind = "drizzle", secs = r(150, 240) },
-            { kind = "clouds", secs = r(150, 220) },
+            { preset = "clouds_fog", secs = r(600, 960) },
+            { preset = "sun_clouds", secs = r(360, 600) },
+            { preset = "clear", secs = r(180, 240) },
         }
-    elseif name == "garoa" then
+    elseif name == "chuva_longa" then
         return {
-            { kind = "overcast", secs = r(150, 220) },
-            { kind = "drizzle", secs = r(300, 480) },
-            { kind = "clouds", secs = r(150, 220) },
+            { preset = "sun_clouds", secs = r(300, 480) },
+            { preset = "overcast_drizzle", secs = r(360, 600) },
+            { preset = "rain_wind", secs = r(600, 1080) },
+            { preset = "overcast_drizzle", secs = r(300, 480) },
+            { preset = "sun_clouds", secs = r(300, 480) },
+            { preset = "clear", secs = r(180, 240) },
         }
-    elseif name == "neblina" then
+    elseif name == "temporal_miami" then
         return {
-            { kind = "foggy", secs = r(360, 600) },
-            { kind = "clouds", secs = r(180, 240) },
+            { preset = "sun_clouds", secs = r(240, 360) },
+            { preset = "overcast_drizzle", secs = r(240, 360) },
+            { preset = "rain_wind", secs = r(360, 600) },
+            { preset = "storm", secs = r(480, 840) },
+            { preset = "rain_wind", secs = r(300, 480) },
+            { preset = "sunshower", secs = r(240, 420) },
+            { preset = "sun_clouds", secs = r(240, 360) },
+            { preset = "clear", secs = r(180, 240) },
         }
     end
-    -- furacao: raro, chega e vai embora bem aos poucos
+    -- furacao: raro (2%), escala e dissipa bem aos poucos
     return {
-        { kind = "overcast", secs = r(180, 240) },
-        { kind = "rain", secs = r(180, 240) },
-        { kind = "thunder", secs = r(180, 240) },
-        { kind = "hurricane", secs = r(300, 480) },
-        { kind = "thunder", secs = r(180, 240) },
-        { kind = "rain", secs = r(180, 240) },
-        { kind = "drizzle", secs = r(150, 220) },
-        { kind = "clouds", secs = r(180, 240) },
+        { preset = "overcast_drizzle", secs = r(240, 360) },
+        { preset = "rain_wind", secs = r(300, 420) },
+        { preset = "storm", secs = r(360, 480) },
+        { preset = "hurricane", secs = r(600, 960) },
+        { preset = "storm", secs = r(300, 420) },
+        { preset = "rain_wind", secs = r(300, 420) },
+        { preset = "sun_clouds", secs = r(240, 360) },
+        { preset = "clear", secs = r(180, 240) },
     }
 end
 
@@ -3109,101 +3485,103 @@ function Wx.pick(hour: number): string
     local roll = math.random()
     if hour >= 4 and hour <= 8 then
         if roll < 0.30 then
-            return "neblina"
-        elseif roll < 0.42 then
-            return "garoa"
+            return "manha_neblina"
+        elseif roll < 0.45 then
+            return "sol_tropical"
         end
     elseif hour >= 13 and hour <= 19 then
-        if roll < 0.35 then
-            return "temporal"
-        elseif roll < 0.50 then
-            return "chuva"
+        if roll < 0.25 then
+            return "temporal_miami"
+        elseif roll < 0.42 then
+            return "chuva_longa"
+        elseif roll < 0.56 then
+            return "sol_tropical"
         end
     else
-        if roll < 0.18 then
-            return "chuva"
-        elseif roll < 0.26 then
-            return "garoa"
-        elseif roll < 0.30 then
-            return "temporal"
+        if roll < 0.20 then
+            return "chuva_longa"
+        elseif roll < 0.28 then
+            return "temporal_miami"
         end
     end
     return ""
 end
 
--- Devolve clima e mar ao ciclo do proprio jogo (abrindo o tempo devagar, sem estalo).
+-- Devolve clima e mar ao ciclo do proprio jogo (limpo em missao/unload).
 function Wx.finish(reason: string)
-    if Wx.stage_idx == 0 then
+    if not Wx.active and Wx.stage_idx == 0 and Wx.manual_preset == "" then
         return
     end
+    local prev_ep = Wx.episode_name
     Wx.stage_idx = 0
     Wx.stages = {}
-    Wx.set_ocean(nil)
-    if reason == "passou" or reason == "descarregou" then
-        -- Ao terminar naturalmente ja passamos pela fase final de `clouds` secas: liberar aqui nao da estalo.
-        local ok = pcall(vise.native.call, "MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
-        if not ok then
-            vise.log("ViceWaves clima: CLEAR_WEATHER_TYPE_PERSIST falhou (clima segue pelo SET_WEATHER_TYPE nao persistente)")
+    Wx.episode_name = ""
+    Wx.manual_preset = ""
+
+    if reason == "passou" then
+        if #Wx.morph_queue == 0 then
+            Wx.release_native()
+            Wx.active = false
+            Wx.release_after_morph = false
+            Wx.cur_preset = "clear"
+        end
+        if state.connected then
+            Wx.hud_hold = math.max(Wx.hud_hold, 9.0)
         end
     else
-        -- Interrupcao (missao/desligou): faz transicao suave de 60s para `clouds` sem cancelar no mesmo frame!
-        Wx.set_type("clouds", false)
+        Wx.morph_queue = {}
+        Wx.release_after_morph = false
+        Wx.release_native()
+        Wx.active = false
+        Wx.cur_preset = "clear"
     end
-    if reason == "passou" and state.connected then
-        emit_cmd({
-            action = "show_toast",
-            title = "Clima Dinâmico",
-            subtitle = "Tempo abrindo",
-            accent = "#fbbf24",
-        })
-    end
-    vise.log("ViceWaves clima: fim de " .. Wx.episode_name .. " (" .. reason .. ")")
+    vise.log("ViceWaves clima: fim de " .. (if prev_ep ~= "" then prev_ep else "manual") .. " (" .. reason .. ")")
 end
 
 function Wx.start_stage(idx: number)
     local st = Wx.stages[idx]
     Wx.stage_idx = idx
     Wx.stage_left = st.secs
-    if not Wx.set_type(st.kind, true) then
-        vise.log("ViceWaves clima: SET_WEATHER_TYPE falhou em " .. st.kind)
-    end
-    Wx.set_ocean(Wx.STAGE_BEAUFORT[st.kind])
+    local is_last_clear = (idx == #Wx.stages and st.preset == "clear")
+    Wx.morph_to(st.preset, Wx.AUTO_MORPH_SECS, is_last_clear)
     if state.connected and not game_paused then
-        local info = Wx.STAGE_LABELS[st.kind]
-        local label = if info ~= nil then info[1] else st.kind
-        local color = if info ~= nil then info[2] else "#38bdf8"
-        emit_cmd({
-            action = "show_toast",
-            title = "Clima Dinâmico",
-            subtitle = label .. " (" .. Wx.episode_name .. ")",
-            accent = color,
-        })
+        Wx.hud_hold = math.max(Wx.hud_hold, 10.0)
     end
-    -- primeiro raio so depois que a transicao do ceu avancou
-    local first = Wx.lightning_gap(st.kind)
-    Wx.lightning_timer = if first ~= nil then Wx.TRANSITION_SECS * 0.6 + first else 0.0
 end
 
 function Wx.tick(dt: number)
     if not vise.native.available() then
         return
     end
-    if not Wx.boost or state.mission_active == true then
-        Wx.finish(if Wx.boost then "missao" else "desligado")
+    Wx.poll_hud(dt)
+    if state.mission_active == true then
+        Wx.finish("missao")
         return
     end
     if game_paused then
         return
     end
-    if Wx.stage_idx > 0 then
-        local gap = Wx.lightning_gap(Wx.stages[Wx.stage_idx].kind)
-        if gap ~= nil then
-            Wx.lightning_timer -= dt
-            if Wx.lightning_timer <= 0.0 then
-                Wx.lightning_timer = gap
-                pcall(vise.native.call, "MISC::FORCE_LIGHTNING_FLASH", "->")
+    if Wx.active then
+        Wx.step_morph(dt)
+        if Wx.active and not Wx.release_after_morph then
+            local gap = Wx.lightning_gap(Wx.cur_preset)
+            if gap ~= nil then
+                Wx.lightning_timer -= dt
+                if Wx.lightning_timer <= 0.0 then
+                    Wx.lightning_timer = gap
+                    pcall(vise.native.call, "MISC::FORCE_LIGHTNING_FLASH", "->")
+                end
             end
         end
+    end
+    if Wx.manual_preset ~= "" then
+        return
+    end
+    if not Wx.boost then
+        Wx.finish("desligado")
+        return
+    end
+    if Wx.stage_idx > 0 then
         Wx.stage_left -= dt
         if Wx.stage_left <= 0.0 then
             if Wx.stage_idx < #Wx.stages then
@@ -4031,8 +4409,16 @@ local function handle_input()
         set_mod_enabled(not mod_enabled, true)
         return
     end
+    if key_pressed("F6") then
+        Wx.cycle_manual()
+        return
+    end
     local toggle_hit = key_pressed("F3") or (pad_down("LB") and pad_pressed("DPAD_UP"))
     if toggle_hit then
+        if ui_pulse_time - (Guard.f3_last_t or 0.0) < 0.25 then
+            return
+        end
+        Guard.f3_last_t = ui_pulse_time
         grid_open = not grid_open
         if not grid_open then
             if slot_modal_open then
@@ -4520,6 +4906,7 @@ vise.ui.on_hud(function()
     if grid_open then
         draw_grid(vw, vh)
     else
+        Wx.draw_badge(vw, vh)
         draw_toast(vw, vh)
     end
 end)
