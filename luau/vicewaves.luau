@@ -1010,7 +1010,8 @@ local function apply_wire_state(raw: string)
     state.footer_gen = tonumber(kv["FG"] or "") or state.footer_gen
     local new_toast_gen = tonumber(kv["NG"] or "") or state.toast_gen
     state.toast_gen = new_toast_gen
-    state.ui_scale = math.clamp(math.floor(tonumber(kv["US"] or "") or 1), 1, 2)
+    -- 1, 1.5 (padrao, texto nitido sem estourar a memoria) ou 2
+    state.ui_scale = math.clamp(tonumber(kv["US"] or "") or 1, 1, 2)
     state.modal_gen = tonumber(kv["MG"] or "") or state.modal_gen
     state.playing = kv["P"] == "1"
     state.paused = kv["U"] == "1"
@@ -2192,6 +2193,10 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
         end
     end
 
+    -- Foco do jogo (L3 + R3): o jogador escolheu ouvir algo ou interagir.
+    local ok_fc, focusing = pcall(vise.native.call, "PLAYER::_IS_PLAYER_INTERACTIVE_FOCUSING", "b->b", false)
+    local player_focusing = ok_fc and focusing == true
+
     if ped ~= nil and vise.native.handle_valid(ped) then
         local ok_pc, ped_in_conv = pcall(vise.native.call, "AUDIO::_IS_PED_IN_ANY_CONVERSATION", "h,b->b", ped, false)
         if ok_pc and ped_in_conv == true then
@@ -2205,17 +2210,10 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
             end
         end
 
-        local ok_ps, ped_sp = pcall(vise.native.call, "AUDIO::IS_ANY_SPEECH_PLAYING", "h->b", ped)
-        if ok_ps and ped_sp == true then
-            target = math.min(target, 0.42)
-            hold_req = math.max(hold_req, 0.95)
-            if speech_source == "" then
-                speech_source = "jogador"
-            end
-        end
-
+        -- So abaixa por interacao com NPC quando o jogador realmente apertou o botao de foco/interagir
+        -- ou entrou em conversa de missao (esbarrar sem querer nao abaixa o som!).
         local ok_ie, inter_ent = pcall(vise.native.call, "PED::_GET_ENTITY_PED_IS_INTERACTING_WITH", "h->h", ped)
-        if ok_ie and vise.native.handle_valid(inter_ent) then
+        if (player_focusing or (ok_pc and ped_in_conv == true)) and ok_ie and vise.native.handle_valid(inter_ent) then
             target = math.min(target, 0.48)
             hold_req = math.max(hold_req, 0.90)
             local ok_is, inter_sp = pcall(vise.native.call, "AUDIO::IS_ANY_SPEECH_PLAYING", "h->b", inter_ent)
@@ -2229,11 +2227,6 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
         end
     end
 
-    -- Foco do jogo (L3 + R3): o jogador escolheu ouvir algo. A radio abre espaco de verdade e o
-    -- DJ espera, mesmo que a cena esteja longe.
-    local ok_fc, focusing = pcall(vise.native.call, "PLAYER::_IS_PLAYER_INTERACTIVE_FOCUSING", "b->b", false)
-    local player_focusing = ok_fc and focusing == true
-
     if player_focusing then
         target = math.min(target, if street_d ~= nil then 0.32 else 0.5)
         -- soltou o foco, a musica volta logo (so o tempo da rampa suave)
@@ -2244,26 +2237,15 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
                 else "foco do jogador"
         end
     end
-    -- No carro so conta se o jogador parou ou esta devagar: passar voado por um evento nao mexe.
-    local car_slow = true
-    if veh ~= nil then
-        local ok_sp, spd = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
-        car_slow = ok_sp and type(spd) == "number" and spd < 7.0
-    end
-    if street_d ~= nil and not player_focusing and car_slow then
-        local inside_car = veh ~= nil
-        local st = street_speech_duck(street_d, inside_car)
-        if not street_event then
-            -- pedestre comum falando sozinho: so um respiro, e no carro nem isso
-            st = if inside_car then 1.0 else math.max(st, 0.75)
-        end
+    -- Na balada e dirigindo, nunca abaixa por grito/conversa aleatoria de NPC.
+    -- A pe fora da balada, so abaixa perto de um evento roteirizado real (<= 6,5 m).
+    local in_club_now = active_club_station ~= nil
+    if not in_club_now and street_d ~= nil and street_event and not player_focusing and veh == nil and street_d <= 6.5 then
+        local st = street_speech_duck(street_d, false)
         if st < 0.99 then
             target = math.min(target, st)
-            -- segura entre uma frase e outra, para o som nao ficar subindo e descendo
             hold_req = math.max(hold_req, 1.2)
-            -- o DJ so se cala quando a cena e perto o bastante para ouvir o que dizem
-            local quiet_dist = if inside_car then 6.0 else 9.0
-            if street_event and street_d <= quiet_dist and speech_source == "" then
+            if speech_source == "" then
                 speech_source = string.format("evento na rua a %.0f m", street_d)
             end
         end
@@ -3049,6 +3031,16 @@ Wx.STAGE_BEAUFORT = {
     hurricane = 12,
 }
 
+Wx.STAGE_LABELS = {
+    clouds = { "Nuvens chegando", "#94a3b8" },
+    overcast = { "Tempo fechando", "#64748b" },
+    drizzle = { "Garoa fina", "#38bdf8" },
+    foggy = { "Neblina", "#cbd5e1" },
+    rain = { "Chuva", "#0ea5e9" },
+    thunder = { "Tempestade com raios", "#6366f1" },
+    hurricane = { "Furacão em Leonida", "#f43f5e" },
+}
+
 function Wx.rnd(lo: number, hi: number): number
     return lo + math.random() * (hi - lo)
 end
@@ -3172,6 +3164,14 @@ function Wx.finish(reason: string)
     if not ok then
         vise.log("ViceWaves clima: CLEAR_WEATHER_TYPE_PERSIST falhou (clima segue pelo SET_WEATHER_TYPE nao persistente)")
     end
+    if reason == "passou" and state.connected then
+        emit_cmd({
+            action = "show_toast",
+            title = "Clima Dinâmico",
+            subtitle = "Tempo abrindo",
+            accent = "#fbbf24",
+        })
+    end
     vise.log("ViceWaves clima: fim de " .. Wx.episode_name .. " (" .. reason .. ")")
 end
 
@@ -3183,6 +3183,17 @@ function Wx.start_stage(idx: number)
         vise.log("ViceWaves clima: SET_WEATHER_TYPE falhou em " .. st.kind)
     end
     Wx.set_ocean(Wx.STAGE_BEAUFORT[st.kind])
+    if state.connected and not game_paused then
+        local info = Wx.STAGE_LABELS[st.kind]
+        local label = if info ~= nil then info[1] else st.kind
+        local color = if info ~= nil then info[2] else "#38bdf8"
+        emit_cmd({
+            action = "show_toast",
+            title = "Clima Dinâmico",
+            subtitle = label .. " (" .. Wx.episode_name .. ")",
+            accent = color,
+        })
+    end
     -- primeiro raio so depois que a transicao do ceu avancou
     local first = Wx.lightning_gap(st.kind)
     Wx.lightning_timer = if first ~= nil then Wx.TRANSITION_SECS * 0.6 + first else 0.0
@@ -3615,7 +3626,9 @@ local function poll_game_state(dt: number)
             spatial_muffle = m_val * 0.35
             spatial_reverb = base_rev
             if club_outside then
-                spatial_gain = math.max(0.14, g_val) * 0.52
+                local c_door = matched_club.door_range or 22.0
+                local door_edge = clamp((c_door - _d) / math.max(1.0, c_door * 0.28), 0.0, 1.0)
+                spatial_gain = math.max(0.14 * door_edge, g_val) * 0.52 * door_edge
                 spatial_pan = p_val * 0.72
                 spatial_muffle = clamp(m_val * 0.75 + 0.52, 0.48, 0.94)
                 spatial_reverb = 0.04
@@ -3907,7 +3920,20 @@ local function poll_game_state(dt: number)
     local out_acoustic_mode = 0
     local out_reverb = 0.0
 
-    if game_paused and not grid_open then
+    -- Cutscene / inicio de missao original: pausa suave para nao tocar musica do mod por cima da cena
+    local ok_cs, cs_on = pcall(vise.native.call, "ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
+    local ok_gc, gc_on = pcall(vise.native.call, "CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
+    local ok_fg, fg_on = pcall(vise.native.call, "AUDIO::_IS_FOREGROUND_MUSIC_EVENT_ACTIVE", "->b")
+    local cam_not_gameplay = ok_gc and gc_on == false
+    local car_stopped = (not in_vehicle) or (veh == nil)
+    if in_vehicle and veh ~= nil then
+        local ok_vs, vs = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+        car_stopped = not (ok_vs and type(vs) == "number" and vs >= 1.5)
+    end
+    local cutscene_pause = ((ok_cs and cs_on == true) and (cam_not_gameplay or dialogue_active) and car_stopped)
+        or ((ok_fg and fg_on == true) and (state.mission_active == true or cam_not_gameplay))
+
+    if (game_paused or cutscene_pause) and not grid_open then
         want_auto_pause = true
         base_gain = 0.0
     elseif grid_open then

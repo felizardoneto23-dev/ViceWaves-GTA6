@@ -230,7 +230,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
         snap.duck,
         sanitize(&snap.stations_dir),
         sanitize(snap.error.as_deref().unwrap_or("")),
-        ui_ss(),
+        format!("{:.1}", ui_ss()),
     ));
 
     for st in &snap.stations {

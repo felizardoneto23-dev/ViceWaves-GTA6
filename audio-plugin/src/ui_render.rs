@@ -107,25 +107,40 @@ pub fn format_time(secs: f64) -> String {
 /// o jogo REDUZIR mantem o texto nitido; esticar uma imagem de 1x o borra.
 pub const UI_SS_MAX: u32 = 2;
 
-static UI_SS: AtomicU32 = AtomicU32::new(UI_SS_MAX);
+/// Fator padrao em DECIMOS: 15 = 1,5x. Em 2x so o topo do F3 tem ~5 MB e estoura os 8 MB que o
+/// VISE novo da a cada script (F3 preto); em 1x o jogo estica a imagem e o texto serrilha.
+/// 1,5x (topo com ~2,7 MB) cabe na memoria e deixa o texto bem mais nitido.
+pub const UI_SS_DEFAULT_TENTHS: u32 = 15;
 
-/// Fator atual (1 = tamanho antigo, usado como reserva se o VISE recusar a imagem grande).
-pub fn ui_ss() -> u32 {
-    UI_SS.load(Ordering::Relaxed).clamp(1, UI_SS_MAX)
+static UI_SS_TENTHS: AtomicU32 = AtomicU32::new(UI_SS_DEFAULT_TENTHS);
+
+/// Fator atual em decimos (10 = tamanho antigo 1x, usado como reserva se faltar memoria).
+pub fn ui_ss_tenths() -> u32 {
+    UI_SS_TENTHS.load(Ordering::Relaxed).clamp(10, UI_SS_MAX * 10)
 }
 
-pub fn set_ui_ss(v: u32) {
-    UI_SS.store(v.clamp(1, UI_SS_MAX), Ordering::Relaxed);
+/// Fator atual (1.0, 1.5 ou 2.0).
+pub fn ui_ss() -> f32 {
+    ui_ss_tenths() as f32 / 10.0
+}
+
+pub fn set_ui_ss_tenths(v: u32) {
+    UI_SS_TENTHS.store(v.clamp(10, UI_SS_MAX * 10), Ordering::Relaxed);
+}
+
+/// Tamanho logico -> pixels no fator atual (1024 -> 1536 em 1,5x; todos os tamanhos dao exato).
+fn scaled(v: u32) -> u32 {
+    (v * ui_ss_tenths() + 5) / 10
 }
 
 pub fn header_dims() -> (u32, u32) {
-    (HEADER_W * ui_ss(), HEADER_H * ui_ss())
+    (scaled(HEADER_W), scaled(HEADER_H))
 }
 pub fn footer_dims() -> (u32, u32) {
-    (FOOTER_W * ui_ss(), FOOTER_H * ui_ss())
+    (scaled(FOOTER_W), scaled(FOOTER_H))
 }
 pub fn toast_dims() -> (u32, u32) {
-    (TOAST_W * ui_ss(), TOAST_H * ui_ss())
+    (scaled(TOAST_W), scaled(TOAST_H))
 }
 pub fn header_bytes() -> usize {
     let (w, h) = header_dims();
@@ -151,16 +166,16 @@ struct Canvas {
 
 impl Canvas {
     fn new(w: u32, h: u32) -> Self {
-        Self::with_ss(w, h, 1)
+        Self::with_ss(w, h, 1.0)
     }
 
-    /// `w` e `h` sao logicos; o buffer tem `w*ss` x `h*ss` pixels.
-    fn with_ss(w: u32, h: u32, ss: u32) -> Self {
-        let (pw, ph) = (w * ss, h * ss);
+    /// `w` e `h` sao logicos; o buffer tem `w*ss` x `h*ss` pixels (arredondado).
+    fn with_ss(w: u32, h: u32, ss: f32) -> Self {
+        let (pw, ph) = ((w as f32 * ss).round() as u32, (h as f32 * ss).round() as u32);
         Self {
             w: pw,
             h: ph,
-            ss: ss as f32,
+            ss,
             data: vec![0u8; (pw as usize) * (ph as usize) * 4],
         }
     }

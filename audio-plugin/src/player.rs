@@ -1814,6 +1814,21 @@ fn downmix_to_stereo(frame: &[f32]) -> (f32, f32) {
     (l / norm, r / norm)
 }
 
+/// Balanced binaural stereo panning for 3D world audio sources.
+/// Preserves perceived total loudness when turning the camera and keeps a natural
+/// floor on the far ear (real-world diffraction/reflections) so one side never drops
+/// to near-silence while the other spikes.
+#[inline]
+fn balanced_spatial_pan_gains(pan: f32, target_mode: u8) -> (f32, f32) {
+    let depth = if target_mode == 1 { 0.26 } else { 0.38 };
+    let eff = pan.clamp(-1.0, 1.0) * depth;
+    let angle = (eff + 1.0) * core::f32::consts::FRAC_PI_4;
+    let norm = 1.0 / (1.0 + 0.16 * eff.abs());
+    let gain_l = angle.cos() * core::f32::consts::SQRT_2 * norm;
+    let gain_r = angle.sin() * core::f32::consts::SQRT_2 * norm;
+    (gain_l, gain_r)
+}
+
 #[inline]
 fn muffle_to_lpf_alpha(muf: f32, sample_rate: u32) -> f32 {
     let m = muf.clamp(0.0, 0.95);
@@ -1853,8 +1868,11 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         let cur_pos = self.start_offset_secs + local_secs;
 
         // Smooth DJ Fade-In & End-of-Track Fade-Out (prevents abrupt cuts and trims dead MP3 tails!)
+        let is_club_pa = self.ctrl.load_full().3 == 1;
         let mut fade_gain = if self.smooth_fade {
-            let fi_len = if self.start_offset_secs > 1.0 {
+            let fi_len = if is_club_pa {
+                if self.start_offset_secs > 1.0 { 1.20 } else { 2.00 }
+            } else if self.start_offset_secs > 1.0 {
                 0.045
             } else {
                 1.10
@@ -2047,12 +2065,10 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             return Some(out_l);
         }
 
-        // Constant-power stereo pan + exponential head-shadow HF roll-off on far ear
-        let angle = (self.smooth_pan.clamp(-1.0, 1.0) + 1.0) * core::f32::consts::FRAC_PI_4;
-        let gain_l = (angle.cos() * core::f32::consts::SQRT_2).min(1.18);
-        let gain_r = (angle.sin() * core::f32::consts::SQRT_2).min(1.18);
+        // Balanced binaural stereo pan + subtle head-shadow HF roll-off on far ear
+        let (gain_l, gain_r) = balanced_spatial_pan_gains(self.smooth_pan, target_mode);
 
-        let shadow_scale = if target_mode == 1 { 0.14 } else { 0.28 };
+        let shadow_scale = if target_mode == 1 { 0.06 } else { 0.12 };
         let shadow_l = (self.smooth_pan.max(0.0)) * shadow_scale;
         let shadow_r = (-self.smooth_pan.min(0.0)) * shadow_scale;
         let muf_l = (self.smooth_muffle + shadow_l).clamp(0.0, 0.95);
@@ -2470,6 +2486,8 @@ struct EngineState {
     stream: Option<OutputStream>,
     stream_handle: Option<OutputStreamHandle>,
     sink: Option<Sink>,
+    outgoing_sink: Option<Sink>,
+    outgoing_spatial: Arc<SpatialControl>,
     vinheta_sink: Option<Sink>,
     vinheta_duration: f64,
     vinheta_title: String,
@@ -2563,12 +2581,27 @@ struct EngineState {
     voice_gain_cache: HashMap<PathBuf, Option<f32>>,
 }
 
+fn should_start_club_crossfade(
+    in_club: bool,
+    is_vinheta: bool,
+    has_sink: bool,
+    has_outgoing: bool,
+    duration: f64,
+    elapsed: f64,
+) -> bool {
+    if !in_club || is_vinheta || !has_sink || has_outgoing || duration < 25.0 {
+        return false;
+    }
+    let rem = (duration - elapsed).max(0.0);
+    rem <= 4.6 && rem > 0.6
+}
+
 impl EngineState {
     fn new(scripts_dir: PathBuf, stations_dir: PathBuf) -> Self {
         crate::stations::unpack_dropped_packs(&stations_dir);
         crate::stations::sync_clubs_json(&scripts_dir, &stations_dir);
         if scripts_dir.join(".data").join(UI_1X_MARKER).exists() {
-            crate::ui_render::set_ui_ss(1);
+            crate::ui_render::set_ui_ss_tenths(10);
         }
         let persisted = load_persisted_state(&stations_dir);
         let smart_cfg = load_smart_radio_config(&stations_dir);
@@ -2638,6 +2671,8 @@ impl EngineState {
             stream: None,
             stream_handle: None,
             sink: None,
+            outgoing_sink: None,
+            outgoing_spatial: Arc::new(SpatialControl::new()),
             vinheta_sink: None,
             vinheta_duration: 0.0,
             vinheta_title: String::new(),
@@ -3238,6 +3273,9 @@ impl EngineState {
         if let Some(sink) = &self.sink {
             sink.set_volume(eff);
         }
+        if let Some(os) = &self.outgoing_sink {
+            os.set_volume(eff);
+        }
         if let Some(v_sink) = &self.vinheta_sink {
             v_sink.set_volume(eff);
         }
@@ -3362,10 +3400,18 @@ impl EngineState {
     }
 
     fn sync_spatial_controls(&self) {
+        let main_gain = self.duck * self.music_dj_duck * self.crash_dip_gain();
         self.spatial.set_full(
             self.last_pan,
             self.last_muffle,
-            self.duck * self.music_dj_duck * self.crash_dip_gain(),
+            main_gain,
+            self.last_acoustic_mode,
+            self.last_reverb,
+        );
+        self.outgoing_spatial.set_full(
+            self.last_pan,
+            self.last_muffle,
+            main_gain,
             self.last_acoustic_mode,
             self.last_reverb,
         );
@@ -4026,37 +4072,17 @@ impl EngineState {
 
             let slow_mo_cinematic = self.game_ctx.stunt_jump || self.game_ctx.slow_mo;
 
-            // 2. Smart Reactions Without Cutting Music (Speaker, Headphones, AirJump, Crash)
+            // 2. Smart Reactions Without Cutting Music (AirJump, Crash only — speakers & headphones
+            // keep the active station's own DJ voice between tracks instead of injecting `_smart` voices mid-song).
             if self.smart_radio_enabled
                 && !slow_mo_cinematic
                 && !self.vinheta_triggered_for_track
-                && now - self.last_smart_reaction_secs >= self.smart_cfg.reaction_cooldown_secs
+                && now - self.last_smart_reaction_secs >= self.smart_cfg.reaction_cooldown_secs.max(300.0)
                 && now - self.last_any_vinheta_secs >= 120.0
                 && rem >= 12.0
                 && self.current_duration >= 30.0
             {
-                if self
-                    .speaker_since_secs
-                    .map(|t| now - t >= 22.0)
-                    .unwrap_or(false)
-                    && (self.last_acoustic_mode == 2 || self.game_ctx.speaker_active)
-                {
-                    if self.start_smart_vinheta(VinhetaContext::Speaker, 0.28, None) {
-                        self.last_smart_reaction_secs = now;
-                        return true;
-                    }
-                } else if self
-                    .headphones_since_secs
-                    .map(|t| now - t >= 25.0)
-                    .unwrap_or(false)
-                    && self.game_ctx.headphones_active
-                    && !self.game_ctx.in_vehicle
-                {
-                    if self.start_smart_vinheta(VinhetaContext::Headphones, 0.28, None) {
-                        self.last_smart_reaction_secs = now;
-                        return true;
-                    }
-                } else if self.air_jump.is_ready(
+                if self.air_jump.is_ready(
                     self.game_ctx.in_vehicle,
                     self.game_ctx.airborne,
                     self.game_ctx.stunt_jump,
@@ -4164,11 +4190,21 @@ impl EngineState {
         self.flush_persisted_state(true);
     }
 
+    fn start_club_crossfade(&mut self) {
+        let (pan, muffle, gain, mode, reverb) = self.spatial.load_full();
+        let fresh_spatial = Arc::new(SpatialControl::new());
+        fresh_spatial.set_full(pan, muffle, gain, mode, reverb);
+        self.outgoing_spatial = std::mem::replace(&mut self.spatial, fresh_spatial);
+        self.outgoing_sink = self.sink.take();
+        self.step_track(true, false);
+    }
+
     fn stop_playback(&mut self, clear_station: bool) {
         self.save_current_progress();
         self.forced_next_track = None;
         self.podcast_pending_episode = None;
         self.clear_vinheta();
+        self.outgoing_sink = None;
         self.sink = None;
         if clear_station {
             self.pending_next_station = None;
@@ -4420,6 +4456,7 @@ impl EngineState {
         self.forced_next_track = None;
         self.podcast_pending_episode = None;
         self.clear_vinheta();
+        self.outgoing_sink = None;
         self.sink = None;
         self.save_current_progress();
         self.station_tuned_at_secs = self.now_secs();
@@ -4525,6 +4562,13 @@ impl EngineState {
                 sink.pause();
             } else {
                 sink.play();
+            }
+        }
+        if let Some(os) = &self.outgoing_sink {
+            if self.user_paused || self.auto_paused {
+                os.pause();
+            } else {
+                os.play();
             }
         }
         if let Some(v_sink) = &self.vinheta_sink {
@@ -4800,6 +4844,7 @@ impl EngineState {
         self.forced_next_track = None;
         self.podcast_pending_episode = None;
         self.clear_vinheta();
+        self.outgoing_sink = None;
         self.sink = None;
         self.save_current_progress();
         self.station_tuned_at_secs = self.now_secs();
@@ -4890,6 +4935,13 @@ impl EngineState {
                     sink.pause();
                 } else if self.active_station_idx.is_some() {
                     sink.play();
+                }
+            }
+            if let Some(os) = &self.outgoing_sink {
+                if self.user_paused || self.auto_paused {
+                    os.pause();
+                } else if self.active_station_idx.is_some() {
+                    os.play();
                 }
             }
             if let Some(v_sink) = &self.vinheta_sink {
@@ -5362,11 +5414,12 @@ impl EngineState {
             PlayerCmd::Shutdown => return false,
             PlayerCmd::Sync => {}
             PlayerCmd::SetUiScale { scale } => {
-                let scale = scale.clamp(1, crate::ui_render::UI_SS_MAX);
-                if scale != crate::ui_render::ui_ss() {
-                    crate::ui_render::set_ui_ss(scale);
+                // O luau so pede a reserva 1x (scale = 1); 2 volta ao padrao 1,5x.
+                let tenths = if scale <= 1 { 10 } else { crate::ui_render::UI_SS_DEFAULT_TENTHS };
+                if tenths != crate::ui_render::ui_ss_tenths() {
+                    crate::ui_render::set_ui_ss_tenths(tenths);
                     let marker = self.scripts_dir.join(".data").join(UI_1X_MARKER);
-                    if scale == 1 {
+                    if tenths == 10 {
                         // Lembra a reserva: nas proximas aberturas ja nasce no tamanho que o VISE aceita.
                         let _ = std::fs::create_dir_all(self.scripts_dir.join(".data"));
                         if let Err(e) = std::fs::write(&marker, b"1") {
@@ -5989,7 +6042,21 @@ fn audio_thread_main(
                 let tick_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut d = false;
                     let mut r = false;
+                    if engine.outgoing_sink.as_ref().map(|s| s.empty()).unwrap_or(false) {
+                        engine.outgoing_sink = None;
+                    }
                     if engine.update_dynamic_vinheta() {
+                        d = true;
+                    }
+                    if should_start_club_crossfade(
+                        engine.is_in_club_playback(),
+                        engine.is_vinheta,
+                        engine.sink.is_some(),
+                        engine.outgoing_sink.is_some(),
+                        engine.current_duration,
+                        engine.current_elapsed(),
+                    ) {
+                        engine.start_club_crossfade();
                         d = true;
                     }
                     let sink_finished = engine.sink.as_ref().map(|s| s.empty()).unwrap_or(false);
@@ -6085,7 +6152,9 @@ fn audio_thread_main(
 
 /// Quanto do inicio do MP3 e lido para procurar quadros ao reabrir um arquivo cortado no meio.
 /// Arquivo que marca "o VISE recusou a imagem 2x do F3": nasce no tamanho antigo (1x).
-const UI_1X_MARKER: &str = "vicewaves_ui_1x.txt";
+/// Reserva 1x lembrada entre aberturas. Nome novo na v0.4.9: a marca antiga (da era do 2x, que
+/// estourava a memoria) nao vale para o 1,5x, entao quem a tinha volta a tentar o tamanho nitido.
+const UI_1X_MARKER: &str = "vicewaves_ui_1x_v2.txt";
 
 const MP3_RESYNC_SCAN_BYTES: usize = 512 * 1024;
 /// Quantas faixas seguintes tentar quando a escolhida nao abre (evita laco com pasta toda quebrada).
@@ -7713,5 +7782,51 @@ mod tests {
         t.schedule(j, 0.0, 3.0);
         t.update(false, false, false, false, 4.0);
         assert!(!t.is_ready(true, false, false, false, true, 7.0));
+    }
+
+    #[test]
+    fn balanced_spatial_pan_keeps_both_ears_audible_and_steady_loudness() {
+        // Center pan is strictly unity for both modes
+        let (cl0, cr0) = balanced_spatial_pan_gains(0.0, 0);
+        let (cl1, cr1) = balanced_spatial_pan_gains(0.0, 1);
+        assert!((cl0 - 1.0).abs() < 1e-5 && (cr0 - 1.0).abs() < 1e-5);
+        assert!((cl1 - 1.0).abs() < 1e-5 && (cr1 - 1.0).abs() < 1e-5);
+
+        // Extreme pan on car/speaker (mode 0/2): right ear louder, left ear stays natural
+        let (gl, gr) = balanced_spatial_pan_gains(1.0, 0);
+        assert!(gr > gl);
+        assert!(gl >= 0.58, "far ear too quiet: {gl}");
+        assert!(gr <= 1.18, "near ear too hot: {gr}");
+        let rms = ((gl * gl + gr * gr) * 0.5).sqrt();
+        assert!((0.90..=1.02).contains(&rms), "unbalanced total RMS: {rms}");
+
+        // Extreme pan in club (mode 1): even gentler enveloping balance
+        let (gl_c, gr_c) = balanced_spatial_pan_gains(1.0, 1);
+        assert!(gl_c >= 0.72, "club far ear too quiet: {gl_c}");
+        assert!(gr_c <= 1.15, "club near ear too hot: {gr_c}");
+
+        // Symmetry check
+        let (l_neg, r_neg) = balanced_spatial_pan_gains(-0.8, 0);
+        let (l_pos, r_pos) = balanced_spatial_pan_gains(0.8, 0);
+        assert!((l_neg - r_pos).abs() < 1e-5 && (r_neg - l_pos).abs() < 1e-5);
+    }
+
+    #[test]
+    fn club_crossfade_triggers_only_in_club_near_outro_window() {
+        // Not in club -> false
+        assert!(!should_start_club_crossfade(false, false, true, false, 180.0, 177.0));
+        // Vinheta playing -> false
+        assert!(!should_start_club_crossfade(true, true, true, false, 180.0, 177.0));
+        // No active sink or already crossfading -> false
+        assert!(!should_start_club_crossfade(true, false, false, false, 180.0, 177.0));
+        assert!(!should_start_club_crossfade(true, false, true, true, 180.0, 177.0));
+        // Track too short -> false
+        assert!(!should_start_club_crossfade(true, false, true, false, 20.0, 17.0));
+        // Too early (> 4.6s left) or too late (<= 0.6s left) -> false
+        assert!(!should_start_club_crossfade(true, false, true, false, 180.0, 174.0));
+        assert!(!should_start_club_crossfade(true, false, true, false, 180.0, 179.6));
+        // Right in the DJ mix window (4.6s >= rem > 0.6s) -> true
+        assert!(should_start_club_crossfade(true, false, true, false, 180.0, 176.0));
+        assert!(should_start_club_crossfade(true, false, true, false, 180.0, 179.0));
     }
 }
