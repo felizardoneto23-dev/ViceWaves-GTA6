@@ -1,11 +1,7 @@
 --!strict
--- ViceWaves — NINE1NINE Luzes Nativas Beat-Synced (`F8`, AUTO-ON Modo 1 Hora + Momento!)
--- Controla os feixes volumetricos e coronas REAIS via `vicewaves_audio.asi` (7 hooks, 8 zonas)
--- + preenchimento ambiente + Teletransporte (`Ctrl+F8`) + Mapeador JSON (`F9`).
---
--- Sincronizacao real: escuta `vicewaves:beat` emitido a ~30 Hz pelo `vicewaves_audio.asi`.
--- Quando nao houver evento recente (ex.: musica pausada ou .asi antigo), usa um pulso
--- ritmico de 126 BPM suave para que as cores continuem visivelmente vivas ao entrar.
+-- ViceWaves — NINE1NINE Luzes Nativas 8 zonas (`F8`, AUTO-ON Modo 1 Hora + Momento!)
+-- Controla os feixes volumetricos, LEDs e coronas REAIS via `vicewaves_audio.asi` (7 hooks, 8 zonas)
+-- SEM luzes artificiais `DRAW_LIGHT_WITH_RANGE` + Teletransporte (`Ctrl+F8`) + Mapeador JSON (`F9`).
 
 local ROT_ORDER_ZYX = 2
 local RAY_RANGE = 32.0
@@ -16,99 +12,36 @@ local NINE1NINE_INTERIOR_ID = 217089
 -- AUTO-ON no Modo 1 (AUTO: Hora + Momento + Estacao).
 -- F8 alterna: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 0 (OFF).
 local light_mode = 1
-local light_t = 0.0
 local light_int_timer = 0.0
 local cached_interior_id = 0
 local cached_hour = -1
 local hour_sync_timer = 0.0
 
--- Telemetria real de grave/batida (vicewaves:beat)
-local audio_bass = 0.0
-local audio_air = 0.0
-local audio_beat = 0.0
-local audio_last_t = -99.0
-local audio_sync_logged = false
-local beat_step = 0
-local beat_cooldown = 0.0
-local fallback_beat_acc = 0.0
-
 local function sync_native_club_light_mode(mode: number)
     if type(vise.events) == "table" and type(vise.events.emit) == "function" then
-        local payload = if cached_hour >= 0
-            then string.format('{"mode":%d,"hour":%d}', mode, cached_hour)
-            else string.format('{"mode":%d}', mode)
+        local payload: { [string]: any } = { mode = mode }
+        if cached_hour >= 0 then
+            payload.hour = cached_hour
+        end
         pcall(vise.events.emit, "vicewaves:club_lights", payload)
     end
 end
 
 local function emit_club_light_map_dump()
     if type(vise.events) == "table" and type(vise.events.emit) == "function" then
-        pcall(vise.events.emit, "vicewaves:club_lights", '{"dump_map":true}')
+        pcall(vise.events.emit, "vicewaves:club_lights", { dump_map = true })
     end
 end
 
 local LIGHT_MODE_NAMES = {
-    [0] = "OFF (original)",
-    [1] = "AUTO (Hora + Momento + Estacao!)",
-    [2] = "Miku / Anime (Turquesa + Rosa + Ciano + Violeta)",
-    [3] = "Verde + Azul Split (Esquerda Verde, Direita/Escada/Bar Azul!)",
-    [4] = "Balada VIP Neon (Azul + Roxo + Aqua)",
-    [5] = "Baile Funk (Dourado + Verde Neon + Magenta)",
-    [6] = "RGB Disco (ciclo vivo nas 8 zonas!)",
+    [0] = "OFF (original: luzes + teloes do jogo!)",
+    [1] = "AUTO (Diretor: 2 Cores + Tudo Verde/Vermelho/Turquesa!)",
+    [2] = "Miku / Anime (Turquesa + Rosa)",
+    [3] = "Verde + Azul Gelo (Split Fixo)",
+    [4] = "Imersao 1 Cor (Tudo Verde / Vermelho / Turquesa)",
+    [5] = "Balada VIP (Safira + Violeta / Ciano + Magenta)",
+    [6] = "Baile Funk (Dourado + Carmim)",
 }
-
-local MIKU_PALETTE = {
-    { 0, 255, 213 },   -- Turquesa Miku
-    { 255, 20, 147 },  -- Rosa Choque
-    { 0, 200, 255 },   -- Ciano Eletrico
-    { 157, 43, 255 },  -- Violeta Neon
-}
-
-local VIP_PALETTE = {
-    { 20, 120, 255 },  -- Azul Eletrico
-    { 170, 35, 255 },  -- Roxo Real
-    { 0, 255, 220 },   -- Aqua Neon
-}
-
-local FUNK_PALETTE = {
-    { 255, 195, 20 },  -- Dourado
-    { 30, 255, 110 },  -- Verde Neon
-    { 255, 30, 140 },  -- Magenta Quente
-}
-
-local function lerp_rgb(r0: number, g0: number, b0: number, r1: number, g1: number, b1: number, t: number): (number, number, number)
-    local u = math.max(0.0, math.min(1.0, t))
-    return math.floor(r0 + (r1 - r0) * u + 0.5),
-        math.floor(g0 + (g1 - g0) * u + 0.5),
-        math.floor(b0 + (b1 - b0) * u + 0.5)
-end
-
-local function hsv_to_rgb(h: number, s: number, v: number): (number, number, number)
-    local hh = (h % 1.0) * 6.0
-    local i = math.floor(hh)
-    local f = hh - i
-    local p = v * (1.0 - s)
-    local q = v * (1.0 - f * s)
-    local t = v * (1.0 - (1.0 - f) * s)
-    local r, g, b = v, p, q
-    if i == 0 then
-        r, g, b = v, t, p
-    elseif i == 1 then
-        r, g, b = q, v, p
-    elseif i == 2 then
-        r, g, b = p, v, t
-    elseif i == 3 then
-        r, g, b = p, q, v
-    elseif i == 4 then
-        r, g, b = t, p, v
-    end
-    return math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5)
-end
-
-local function pal_color(pal: { { number } }, idx: number): (number, number, number)
-    local c = pal[((idx - 1) % #pal) + 1]
-    return c[1], c[2], c[3]
-end
 
 local function refresh_cached_interior(dt: number)
     light_int_timer -= dt
@@ -122,105 +55,6 @@ local function refresh_cached_interior(dt: number)
             cached_interior_id = 0
         end
     end
-end
-
-local function draw_club_light(x: number, y: number, z: number, r: number, g: number, b: number, range: number, intensity: number)
-    pcall(
-        vise.native.call,
-        "GRAPHICS::DRAW_LIGHT_WITH_RANGE",
-        "v3,i32,i32,i32,f32,f32->",
-        x, y, z, r, g, b, range, intensity
-    )
-end
-
-local function update_beat_state(dt: number): (number, number, number, boolean)
-    light_t += dt
-    if beat_cooldown > 0.0 then
-        beat_cooldown -= dt
-    end
-
-    local has_real_audio = (light_t - audio_last_t) < 1.5
-    local bass = 0.0
-    local air = 0.0
-    local kick = 0.0
-
-    if has_real_audio then
-        bass = audio_bass
-        air = audio_air
-        kick = audio_beat
-        if kick > 0.52 and beat_cooldown <= 0.0 then
-            beat_step += 1
-            beat_cooldown = 0.26
-        end
-    else
-        -- Fallback ritmico 126 BPM (~2.1 batidas/s) enquanto nao chegar evento `vicewaves:beat`.
-        local beat_hz = 2.1
-        fallback_beat_acc += dt * beat_hz
-        local frac = fallback_beat_acc % 1.0
-        if fallback_beat_acc >= 1.0 then
-            fallback_beat_acc -= math.floor(fallback_beat_acc)
-            beat_step += 1
-        end
-        kick = math.exp(-frac * 4.8)
-        bass = 0.42 + 0.58 * kick
-        air = 0.5 + 0.5 * math.sin(light_t * 5.2)
-    end
-
-    return bass, air, kick, has_real_audio
-end
-
-local function zone_colors(mode: number, step: number, t: number): { { number } }
-    local out: { { number } } = {}
-    if mode == 1 then
-        if cached_hour >= 6 and cached_hour <= 17 then
-            for z = 1, 9 do
-                local c = if z % 2 == 0 then { 13, 184, 242 } else { 115, 209, 255 }
-                out[z] = c
-            end
-        elseif cached_hour >= 18 and cached_hour <= 21 then
-            for z = 1, 9 do
-                local c = if z % 2 == 0 then { 255, 158, 26 } else { 20, 97, 255 }
-                out[z] = c
-            end
-        elseif cached_hour >= 2 and cached_hour <= 5 then
-            for z = 1, 9 do
-                local c = if z % 2 == 0 then { 133, 20, 255 } else { 0, 209, 235 }
-                out[z] = c
-            end
-        else
-            for z = 1, 9 do
-                local r, g, b = pal_color(MIKU_PALETTE, step + z)
-                out[z] = { r, g, b }
-            end
-        end
-    elseif mode == 2 then
-        for z = 1, 9 do
-            local r, g, b = pal_color(MIKU_PALETTE, step + z)
-            out[z] = { r, g, b }
-        end
-    elseif mode == 3 then
-        for z = 1, 9 do
-            local c = if z % 2 == 0 then { 0, 255, 64 } else { 0, 90, 255 }
-            out[z] = c
-        end
-    elseif mode == 4 then
-        for z = 1, 9 do
-            local r, g, b = pal_color(VIP_PALETTE, step + z)
-            out[z] = { r, g, b }
-        end
-    elseif mode == 5 then
-        for z = 1, 9 do
-            local r, g, b = pal_color(FUNK_PALETTE, step + z)
-            out[z] = { r, g, b }
-        end
-    else
-        local base_h = t * 0.28 + (step % 8) * 0.08
-        for z = 1, 9 do
-            local r, g, b = hsv_to_rgb(base_h + (z - 1) * 0.11, 1.0, 1.0)
-            out[z] = { r, g, b }
-        end
-    end
-    return out
 end
 
 local function refresh_clock_hour(dt: number)
@@ -244,48 +78,6 @@ local function tick_club_lights(dt: number)
         return
     end
     refresh_clock_hour(dt)
-    if light_mode == 0 or light_mode == 3 then
-        -- Modo 3 (Verde + Azul Split) usa 100% os feixes/LEDs nativos nitidos sem lavar o contraste.
-        return
-    end
-
-    local bass, air, kick, _real = update_beat_state(dt)
-    local cols = zone_colors(light_mode, beat_step, light_t)
-
-    local sweep = light_t * (1.1 + bass * 1.1)
-    local stage_int = 7.0 + 11.0 * bass + 8.0 * kick     -- palco/pista/teto (complementa os feixes nativos!)
-    local truss_int = 6.5 + 9.0 * air + 6.5 * kick       -- trelicas/paredes superiores
-    local vip_int = 3.0 + 3.5 * bass + 2.5 * kick        -- sofas VIP / frente DJ (sem estourar rosto)
-    local mez_int = 5.5 + 8.0 * bass + 5.0 * kick        -- escada / mezanino
-
-    -- 1. Palco / DJ superior
-    draw_club_light(-680.5, 505.0, 6.8, cols[1][1], cols[1][2], cols[1][3], 22.0, stage_int)
-    -- 2. Frente da cabine DJ
-    draw_club_light(-680.5, 501.2, 3.6, cols[2][1], cols[2][2], cols[2][3], 12.0, vip_int)
-    -- 3. Pista esquerda (varrendo no ritmo)
-    draw_club_light(
-        -683.0 + math.sin(sweep) * 3.4,
-        495.5 + math.cos(sweep * 0.85) * 3.0,
-        6.2,
-        cols[3][1], cols[3][2], cols[3][3], 20.0, stage_int
-    )
-    -- 4. Pista direita (varrendo no ritmo)
-    draw_club_light(
-        -677.5 + math.cos(sweep * 0.92) * 3.4,
-        495.5 + math.sin(sweep * 0.88) * 3.0,
-        6.2,
-        cols[4][1], cols[4][2], cols[4][3], 20.0, stage_int
-    )
-    -- 5. Sofas VIP direita
-    draw_club_light(-672.5, 499.0, 4.9, cols[5][1], cols[5][2], cols[5][3], 12.0, vip_int)
-    -- 6. Sofas VIP esquerda
-    draw_club_light(-688.0, 499.0, 4.9, cols[6][1], cols[6][2], cols[6][3], 12.0, vip_int)
-    -- 7. Escada / mezanino
-    draw_club_light(-674.0, 491.0, 7.2, cols[7][1], cols[7][2], cols[7][3], 19.0, mez_int)
-    -- 8. Trelica teto esquerda (lavagem aerea)
-    draw_club_light(-685.5, 498.5, 8.6, cols[8][1], cols[8][2], cols[8][3], 21.0, truss_int)
-    -- 9. Trelica teto direita (lavagem aerea)
-    draw_club_light(-675.0, 498.5, 8.6, cols[9][1], cols[9][2], cols[9][3], 21.0, truss_int)
 end
 
 local function log_msg(msg: string)
@@ -542,34 +334,6 @@ local function teleport_to_nine1nine()
     end
 end
 
--- Inscricao defensiva no evento de batida real emitido por `vicewaves_audio.asi`.
-if type(vise.events) == "table" and type(vise.events.on) == "function" then
-    vise.events.on("vicewaves:beat", function(payload: any)
-        local b: number? = nil
-        local a: number? = nil
-        local k: number? = nil
-        if type(payload) == "table" then
-            b = tonumber(payload.bass)
-            a = tonumber(payload.air)
-            k = tonumber(payload.beat)
-        elseif type(payload) == "string" then
-            b = tonumber(string.match(payload, '"bass"%s*:%s*([%d%.%-]+)'))
-            a = tonumber(string.match(payload, '"air"%s*:%s*([%d%.%-]+)'))
-            k = tonumber(string.match(payload, '"beat"%s*:%s*([%d%.%-]+)'))
-        end
-        if b ~= nil or a ~= nil or k ~= nil then
-            audio_bass = math.clamp(b or 0.0, 0.0, 1.0)
-            audio_air = math.clamp(a or 0.0, 0.0, 1.0)
-            audio_beat = math.clamp(k or 0.0, 0.0, 1.0)
-            audio_last_t = light_t
-            if not audio_sync_logged then
-                audio_sync_logged = true
-                vise.log("[CLUB_LIGHTS] sincronizado com batida real do audio (vicewaves:beat)")
-            end
-        end
-    end)
-end
-
 vise.on_tick(function(dt)
     if type(vise.input) == "table" and type(vise.input.just_pressed) == "function" then
         if vise.input.just_pressed("F9") then
@@ -596,4 +360,4 @@ vise.on_unload(function(_reason)
 end)
 
 sync_native_club_light_mode(light_mode)
-log_msg("Luzes Nativas 8 zonas AUTO-ON Modo 1 (Hora + Momento, F8) + TP NINE1NINE (Ctrl+F8) + Mapa JSON (F9) carregados")
+log_msg("Luzes Nativas 8 zonas AUTO-ON Modo 1 (sem luzes artificiais, F8) + TP NINE1NINE (Ctrl+F8) + Mapa JSON (F9) carregados")

@@ -35,7 +35,7 @@ use vise_abi::{
 };
 
 const PLUGIN_NAME: &[u8] = b"ViceWaves Audio";
-const PLUGIN_VERSION: &[u8] = b"0.7.0";
+const PLUGIN_VERSION: &[u8] = b"0.7.1";
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
@@ -332,6 +332,17 @@ extern "C" fn on_cmd_event(_user: *mut c_void, _name: ViseStrView, payload_json:
     })
 }
 
+fn club_clips_manifest_path(scripts_dir: &std::path::Path) -> PathBuf {
+    scripts_dir
+        .parent()
+        .unwrap_or(scripts_dir)
+        .join("mods")
+        .join("common")
+        .join("movies")
+        .join("set_dressing")
+        .join("vicewaves_club_clips.json")
+}
+
 extern "C" fn on_club_lights_event(
     _user: *mut c_void,
     _name: ViseStrView,
@@ -342,7 +353,14 @@ extern "C" fn on_club_lights_event(
         if raw.is_empty() {
             return;
         }
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
+            let val = match parsed {
+                serde_json::Value::String(inner) => {
+                    serde_json::from_str::<serde_json::Value>(&inner)
+                        .unwrap_or(serde_json::Value::Null)
+                }
+                other => other,
+            };
             if let Some(mode) = val.get("mode").and_then(|m| m.as_u64()) {
                 native_meta::set_club_light_mode(mode as u32);
             }
@@ -352,13 +370,20 @@ extern "C" fn on_club_lights_event(
             if val.get("dump_map").and_then(|v| v.as_bool()) == Some(true) {
                 native_meta::start_club_light_map_capture();
             }
+            if val.get("reload_clips").and_then(|v| v.as_bool()) == Some(true) {
+                let scripts_dir = lock_state().as_ref().map(|st| st.scripts_dir.clone());
+                if let Some(dir) = scripts_dir {
+                    let _ = native_meta::load_club_video_manifest(&club_clips_manifest_path(&dir));
+                }
+            }
         }
     })
 }
 
-extern "C" fn on_tick(_user: *mut c_void, _dt_seconds: f64) {
+extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
     ffi_guard("on_tick", (), || {
         record_game_tick();
+        native_meta::tick_club_light_clock(dt_seconds);
         let (host_ptr, has_events, latest_json, scripts_dir) = {
             let guard = lock_state();
             let Some(st) = guard.as_ref() else {
@@ -392,6 +417,9 @@ extern "C" fn on_tick(_user: *mut c_void, _dt_seconds: f64) {
             unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
         }
         if let Some(line) = native_meta::club_light_diag_line() {
+            unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
+        }
+        for line in native_meta::drain_club_video_logs() {
             unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
         }
         if let Some((map_json, summary)) = native_meta::take_completed_club_light_map_json() {
@@ -498,6 +526,28 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
         );
     }
 
+    let clips_manifest = club_clips_manifest_path(&scripts_dir);
+    match native_meta::load_club_video_manifest(&clips_manifest) {
+        Ok(0) => host_ref.log_msg(
+            VISE_LOG_INFO,
+            "ViceWaves club_video: sem vicewaves_club_clips.json (modo loop simples ativo)",
+        ),
+        Ok(n) => host_ref.log_msg(
+            VISE_LOG_INFO,
+            &format!(
+                "ViceWaves club_video: {n} capitulo(s) carregado(s) de {}",
+                clips_manifest.display()
+            ),
+        ),
+        Err(e) => host_ref.log_msg(
+            VISE_LOG_WARN,
+            &format!(
+                "ViceWaves club_video: erro ao ler {}: {e}",
+                clips_manifest.display()
+            ),
+        ),
+    }
+
     let mut tick_handle = ViseHandle::default();
     let mut event_handle = ViseHandle::default();
     let mut club_lights_event_handle = ViseHandle::default();
@@ -586,7 +636,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
     host_ref.log_msg(
         VISE_LOG_INFO,
         &format!(
-            "ViceWaves Audio v0.7.0 inicializado (ABI {}.{}, events={}) | pastas: {}",
+            "ViceWaves Audio v0.7.1 inicializado (ABI {}.{}, events={}) | pastas: {}",
             host_ref.abi_major,
             host_ref.abi_minor,
             has_events,

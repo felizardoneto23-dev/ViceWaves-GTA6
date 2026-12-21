@@ -70,6 +70,24 @@ fn classify_club_station_vibe(station_id: &str) -> u32 {
     }
 }
 
+/// Maps the active club track to a NINE1NINE video chapter cue:
+/// `0 = follow station vibe`, `1 = anime_miku`, `2 = anime_mesmerizer`, `3 = anime_beam`, `6 = baile_funk`.
+fn classify_club_video_cue(station_id: &str, title: &str, artist: &str, filename: &str) -> u32 {
+    let hay = fold_query_text(&format!("{artist} {title} {filename}"));
+    if hay.contains("mesmerizer") {
+        2
+    } else if hay.contains("miku beam") || hay.contains("magical cure") || hay.contains("sawtowne")
+    {
+        3
+    } else if hay.contains("miku") || hay.contains("hatsune") || hay.contains("vocaloid") {
+        1
+    } else if is_club_funk_track(station_id, title, artist, filename) {
+        6
+    } else {
+        0
+    }
+}
+
 /// Lock-free real-time 3D spatial audio parameters (`pan` in `-1..+1`, `muffle` in `0..1`, `gain` in `0..1.25`,
 /// `acoustic_mode`: `0 = CarCabin`, `1 = ClubPA`, `2 = SmallSpeaker`, `reverb` in `0..0.45`)
 /// shared between the engine command handler and the active `rodio` playback stream.
@@ -3530,6 +3548,7 @@ struct EngineState {
     current_title: String,
     current_artist: String,
     current_duration: f64,
+    last_club_track_key: String,
     user_paused: bool,
     auto_paused: bool,
     game_paused: bool,
@@ -3740,6 +3759,7 @@ impl EngineState {
             current_title: String::new(),
             current_artist: String::new(),
             current_duration: 0.0,
+            last_club_track_key: String::new(),
             user_paused: false,
             auto_paused: false,
             game_paused: false,
@@ -5673,6 +5693,30 @@ impl EngineState {
         };
         self.current_duration = known_dur;
         self.last_error = None;
+        if !is_vinheta && self.is_in_club_playback() {
+            let st_id = self
+                .active_station_idx
+                .and_then(|i| self.stations.get(i))
+                .map(|s| s.id.as_str())
+                .unwrap_or("");
+            let fname = track
+                .path
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default();
+            native_meta::set_club_station_vibe(classify_club_station_vibe(st_id));
+            native_meta::set_club_video_cue(classify_club_video_cue(
+                st_id,
+                &track.title,
+                &track.artist,
+                &fname,
+            ));
+            let club_key = format!("{}|{}", st_id, track.title);
+            if club_key != self.last_club_track_key {
+                self.last_club_track_key = club_key;
+                native_meta::notify_club_track_changed();
+            }
+        }
         native_meta::set_metadata_state(true, 0);
         true
     }
@@ -6479,7 +6523,27 @@ impl EngineState {
                 .and_then(|i| self.stations.get(i))
                 .map(|s| s.id.as_str())
                 .unwrap_or("");
+            let fname = self
+                .active_station_idx
+                .and_then(|i| self.stations.get(i))
+                .and_then(|s| s.tracks.get(self.track_index))
+                .and_then(|t| t.path.file_name())
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default();
             native_meta::set_club_station_vibe(classify_club_station_vibe(st_id));
+            native_meta::set_club_video_cue(classify_club_video_cue(
+                st_id,
+                &self.current_title,
+                &self.current_artist,
+                &fname,
+            ));
+            if !self.current_title.is_empty() {
+                let club_key = format!("{}|{}", st_id, self.current_title);
+                if club_key != self.last_club_track_key {
+                    self.last_club_track_key = club_key;
+                    native_meta::notify_club_track_changed();
+                }
+            }
         }
         self.game_ctx = ctx;
         if self.is_in_club_playback() {
@@ -10036,5 +10100,33 @@ mod tests {
         assert!(car_dry < 1e-6, "expected silence with fm_static=0, got {car_dry}");
         assert!(car_tunnel > 0.002, "expected audible FM static in tunnel, got {car_tunnel}");
         assert!(club_tunnel < 1e-6, "ClubPA mode must bypass FM tunnel static, got {club_tunnel}");
+    }
+
+    #[test]
+    fn club_video_cue_classifies_anime_and_funk_tracks() {
+        assert_eq!(
+            classify_club_video_cue("13_Anime", "Mesmerizer", "32ki feat. Hatsune Miku", "mesmerizer.mp3"),
+            2
+        );
+        assert_eq!(
+            classify_club_video_cue("13_Anime", "M@GICAL CURE! LOVE SHOT!", "SAWTOWNE", "magical_cure.mp3"),
+            3
+        );
+        assert_eq!(
+            classify_club_video_cue("13_Anime", "Miku", "Anamanaguchi", "miku.mp3"),
+            1
+        );
+        assert_eq!(
+            classify_club_video_cue("09_Balada_VIP", "Baile Pesadao", "MC Ryan SP", "mc_ryan.mp3"),
+            6
+        );
+        assert_eq!(
+            classify_club_video_cue("09_Balada_VIP", "Blinding Lights", "The Weeknd", "blinding_lights.mp3"),
+            0
+        );
+        assert_eq!(
+            classify_club_video_cue("04_Afterhours", "Nightcall", "Kavinsky", "nightcall.mp3"),
+            0
+        );
     }
 }

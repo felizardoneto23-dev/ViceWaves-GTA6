@@ -21,7 +21,36 @@ Replacing the club screens via **loose VFS overrides** (zero stock `.rpf` files 
 | `DN03B_CLB_1_SMALL.bk2` | `512 x 384` (stretched to 16:9) | 30 FPS `KB2n`, silent | Side wall TVs inside the club | Strong HDR/bloom on the wall TV shader — reduce exposure (~60%) and keep dark backgrounds to prevent white blowout |
 | `DN03B_CLB_1_OUTSIDE.bk2` | `2048 x 512` (4:1) | 30 FPS `KB2n`, silent | Outdoor entrance facade banner | Single edge-to-edge video loop (matching DJ strip layout) |
 
-> **Repo hygiene:** Rendered custom `.bk2` videos (~66 MB) and third-party/test tools (`tools/openrage/`, `tools/radtools/`, `tools/red_test/`, `tools/miku_bk2/`, `tools/donor/`, `tools/vise_prop_tools/`) MUST stay local and out of GitHub (copyright / repo size).
+> **Repo hygiene:** Rendered custom `.bk2` videos (single-clip ~66 MB or multi-chapter reels ~146 MB), `mods/common/movies/set_dressing/vicewaves_club_clips.json`, and third-party/test tools (`tools/openrage/`, `tools/radtools/`, `tools/red_test/`, `tools/miku_bk2/`, `tools/donor/`, `tools/vise_prop_tools/`, `tools/build_club_reels.py`) MUST stay local and out of GitHub (copyright / repo size).
+
+### Native Bink 2 Loop-Fix & Multi-Chapter Clip Engine (`club_video=3/3`, `audio-plugin/src/native_meta.rs`)
+- **Why wall TVs (`DN03B_CLB_1_SMALL.bk2`) could stop/freeze instead of looping:**
+  - `rage::bwMovie` only loops when `m_wantLoop (+0x1c9) == 1` and `m_isLooping (+0x1e5) == 1`; if either clears or `bink->Paused (+0x11c) != 0` or `m_reachedEnd (+0x1e4) == 1`, `bwMovie::Update` pauses or stops decoding at the last frame.
+- **Verified 3-hook `game_scarlett_master.exe` (`1.0.2.1`, `COFF 0x6AF783D4`) pipeline:**
+  | Hook | RVA | Patch Len | Purpose |
+  | --- | --- | --- | --- |
+  | `BinkOpenWrapper2` | `0x0442EFE0` | 16 B | Matches `DN03B_CLB_1_{MAIN,DJ,SMALL,OUTSIDE}` from `params+0x00`/`+0x100` and tracks `(bw_movie, HBINK, total_frames)` |
+  | `bwMovie::Update` | `0x0442F340` | 14 B (`RFLAGS`-preserving) | Every frame on main thread: clears `m_reachedEnd (+0x1e4)`, forces `m_isPlaying (+0x1c7) = 1`, `m_wantLoop (+0x1c9) = 1`, and leaves `m_isLooping (+0x1e5) = 0` on recovery so vanilla code immediately calls `BinkSetWillLoop(bink, 1)` and `BinkPause(bink, 0)` |
+  | `bwMovie::Decode` | `0x002EF0E0` | 19 B | On Bink's decode thread: keeps loop enabled and writes 1-based chapter seek targets into `m_requestedGotoFrame (+0x1e8)` (zero reload, zero black frame, zero VRAM spike!) |
+- **Verified struct offsets:**
+  - `bwMovie`: `+0x50` `HBINK`, `+0x1c4` `state` (`9` = active), `+0x1c7` `m_isPlaying`, `+0x1c9` `m_wantLoop`, `+0x1e4` `m_reachedEnd`, `+0x1e5` `m_isLooping`, `+0x1e8` `m_requestedGotoFrame` (`u32`, 1-based), `+0x208` `m_totalFrames`.
+  - `BINK` (`HBINK`): `+0x08` `Frames` (`u32`), `+0x10` `FrameNum` (`u32`, 1-based), `+0x11c` `Paused` (`u32`).
+- **Dynamic music/station/mode chapter switching (`mods/common/movies/set_dressing/vicewaves_club_clips.json`):**
+  - Loaded on plugin startup (and via `{"reload_clips":true}` on `vicewaves:club_lights`). If absent, the hooks still keep single-clip `.bk2` movies looping smoothly forever.
+  - Current 6-chapter silent `KB2n` reels (Chapter 1 = authentic vanilla GTA VI club visual extracted from `tools/donor/*.bk2` via `radvideo64 binkconv`; subsequent chapters separated by 3-frame hard cuts `1 white + 2 black` so `radvideo64` emits real keyframes, **`total_no_kf = 0`** across all 24 chapters):
+    0. `stock_club` (Frame 1!) — authentic vanilla GTA VI NINE1NINE visual (also used on `F8` Mode `0` OFF and mixed in on non-Miku songs!)
+    1. `anime_miku` — **strictly Miku tracks only** (`track_cue` in `1..=3` or `F8` Mode `2`)
+    2. `anime_mesmerizer` — **strictly Miku tracks only** (`track_cue == 2` or `F8` Mode `2`)
+    3. `vip_neon` — smooth procedural Emerald-Green + Electric-Blue laser & equalizer (2× slower, classy motion)
+    4. `afterhours` — deep violet/cyan neon trio hologram
+    5. `baile_funk` — smooth procedural Gold + Hot-Magenta + Crimson pulse & equalizer (downgraded to `stock_club` on slow/calm tracks!)
+    - `anime_beam` aliases `anime_mesmerizer` (`DJ`/`OUTSIDE`) or `anime_miku` (`MAIN`/`SMALL`).
+  - **Architectural Lighting Director (`ClubLook` in `native_meta.rs`):**
+    - Monochrome immersion looks (`AllEmerald` *Tudo Verde*, `AllCrimson` *Tudo Vermelho*, `AllTurquoise` *Tudo Azul Turquesa*) + clean 2-color splits (`EmeraldIceSplit`, `SapphireVioletSplit`, `CyanMagentaSplit`, `GoldCrimsonVip`, and exclusive `MikuSignature`).
+    - Inside the club (`LeftBeams`, `RightBeams`, `StageOverhead`, `StairsMezzanine`, `VipLeds`, `DancefloorFill`): rock-steady for the whole song (only gentle brightness breathing with bass).
+    - Entrance & bar (`BarSignAndLobby`, `BarLeds`): slow, smooth ~10 s ambient color drift.
+    - Every new club song (`notify_club_track_changed()` in `player.rs`) rotates looks cleanly with a **2.5 s `smoothstep` crossfade** inside `tick_club_light_clock`.
+  - Logs screen opens, unpause/loop recoveries (first 3 per screen), and theme switches safely via `CLUB_VIDEO_LOG_QUEUE` drained on `on_tick`.
 
 ---
 
@@ -49,11 +78,10 @@ Replacing the club screens via **loose VFS overrides** (zero stock `.rpf` files 
 ### Prototype Controller (`luau/vicewaves_telao_scanner.luau`)
 - **`F8` (cycles 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 0 OFF):** emits `vicewaves:club_lights` (`{"mode":N,"hour":H}`) to `vicewaves_audio.asi`, controlling both the **real volumetric club lighting + lens coronas** (8 architectural zones) and ambient fill inside NINE1NINE (`interior_id == 217089`).
   - **`1` AUTO (Hora + Momento + Estação — padrão):**
-    - `06–17h` (`DayLounge`): cyan/sky lounge, warm gold stage, preserves warm wall sconces.
-    - `18–21h` (`SunsetWarmup`): amber + electric blue + magenta sunset warmup.
-    - `22–01h` (`PrimeTime`): follows the active ViceWaves station vibe (`13_Anime`=Miku, `09_Balada_VIP`=Verde+Azul VIP, `04_Afterhours`=Violeta+Turquesa, `06_Baile_da_Rua`=Dourado+Verde+Magenta); warm sconces join the show during `Drop`!
-    - `02–05h` (`LateAfterhours`): deep violet + cool cyan.
-    - Moment dynamics from live `vicewaves:beat` energy: `Calm` (steady + gentle breathing), `Groove` (smooth DMX-512 crossfade swap on beat), `Drop` (bright stage accents + full pulse).
+    - Usa sempre a paleta da **estação ativa** primeiro (`13_Anime` = Miku Turquesa+Rosa+Ciano+Violeta, `09_Balada_VIP` = Verde+Azul VIP, `04_Afterhours` = Violeta+Turquesa, `06_Baile_da_Rua` = Dourado+Verde+Magenta) e aplica um leve matiz pelo horário (`06–17h` sky cyan 18%, `18–21h` violeta/magenta 18%, `22–01h` pura, `02–05h` violeta meia-noite 22%) — **sem** misturar amarelo/laranja contra o azul da Miku!
+    - `preserve_warm = false` em **todos os modos ativos (`1..=6`)** para que lâmpada, feixe, LED e corona da mesma zona exibam **uma única cor unificada**.
+    - **Relógio coerente por frame (`tick_club_light_clock(dt_seconds)` em `lib.rs::on_tick`):** os 7 hooks só **leem** um snapshot atômico gravado uma vez por frame na main thread (zero corrida entre threads de worker!). Suavização EMA real (~2s para `avg_energy`), histerese de `Calm`/`Groove`/`Drop` (hold de 2,5s no Drop; pico isolado de kick não pisca mais!), troca de frase musical a cada `>= 3,8s` com fade DMX-512 de `1,4s`.
+    - **Sem luzes artificiais:** `luau/vicewaves_telao_scanner.luau` não desenha mais `GRAPHICS::DRAW_LIGHT_WITH_RANGE` (que criava segunda cor sobreposta aos feixes nativos).
   - **`2` Miku / Anime** · **`3` Verde + Azul Split** (esquerda Verde Neon, direita/escada/VIP LEDs/bar LEDs Azul Elétrico, palco Ciano, letreiro/lobby Verde — sem preenchimento artificial) · **`4` Balada VIP Neon** · **`5` Baile Funk** · **`6` RGB Disco** · **`0` OFF**.
   - Syncs `CLOCK::GET_CLOCK_HOURS` every 1.0 s while inside NINE1NINE.
 - **`Ctrl+F8`:** teleports player (or active vehicle via `PED::GET_VEHICLE_PED_IS_USING`) to `(-667.6, 471.5, 3.2)` outside NINE1NINE.

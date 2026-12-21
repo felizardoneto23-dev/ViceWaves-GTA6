@@ -98,6 +98,19 @@ const RVA_ADD_VOL_LIGHT_CALL: usize = 0x0212_3442;
 const RVA_LIGHT_VFX_IMPL: usize = 0x0212_3450;
 const RVA_LIGHT_VFX_CALL: usize = 0x0106_1C11;
 const RVA_G_MISSION_FLAG: usize = 0x09E4_0E38;
+const RVA_BINK_OPEN_WRAPPER: usize = 0x0442_EFE0;
+const RVA_BW_MOVIE_UPDATE: usize = 0x0442_F340;
+const RVA_BW_MOVIE_DECODE: usize = 0x002E_F0E0;
+const EXPECTED_BINK_OPEN_WRAPPER_PROLOGUE: [u8; 16] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28,
+];
+const EXPECTED_BW_MOVIE_UPDATE_PROLOGUE: [u8; 14] = [
+    0x56, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x8A, 0x81, 0xC4, 0x01, 0x00, 0x00, 0x3C, 0x09,
+];
+const EXPECTED_BW_MOVIE_DECODE_PROLOGUE: [u8; 19] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x8A, 0x81, 0xC4,
+    0x01, 0x00, 0x00,
+];
 const EXPECTED_ADD_SCENE_LIGHT_CORE_PROLOGUE: [u8; 17] = [
     0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24,
     0x20,
@@ -124,9 +137,97 @@ const EXPECTED_LIGHT_VFX_CALL: [u8; 5] = [0xE8, 0x3A, 0x18, 0x0C, 0x01];
 static CLUB_LIGHT_MODE: AtomicU32 = AtomicU32::new(1);
 static CLUB_GAME_HOUR: AtomicI32 = AtomicI32::new(-1);
 static CLUB_STATION_VIBE: AtomicU32 = AtomicU32::new(0);
+static CLUB_VIDEO_CUE: AtomicU32 = AtomicU32::new(0);
+const CLUB_SCREEN_COUNT: usize = 4;
+const CLUB_THEME_COUNT: usize = 7;
+const CLUB_SCREEN_NAMES: [&str; CLUB_SCREEN_COUNT] = ["MAIN", "DJ", "SMALL", "OUTSIDE"];
+static CLUB_MOVIE_PTRS: [AtomicU64; CLUB_SCREEN_COUNT] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static CLUB_MOVIE_BINKS: [AtomicU64; CLUB_SCREEN_COUNT] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static CLUB_MOVIE_TOTAL_FRAMES: [AtomicU32; CLUB_SCREEN_COUNT] = [
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+];
+static CLUB_MOVIE_RECOVERY_LOGS: [AtomicU32; CLUB_SCREEN_COUNT] = [
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+];
+static CLUB_MOVIE_LAST_THEME: [AtomicU32; CLUB_SCREEN_COUNT] = [
+    AtomicU32::new(u32::MAX),
+    AtomicU32::new(u32::MAX),
+    AtomicU32::new(u32::MAX),
+    AtomicU32::new(u32::MAX),
+];
+static CLUB_VIDEO_CHAPTERS: [[AtomicU64; CLUB_THEME_COUNT]; CLUB_SCREEN_COUNT] = [
+    [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ],
+    [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ],
+    [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ],
+    [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ],
+];
+static CLUB_VIDEO_LOG_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+const CLUB_VIDEO_LOG_CAP: usize = 16;
 static CLUB_AVG_ENERGY_BITS: AtomicU32 = AtomicU32::new(0);
 static CLUB_BEAT_STEP: AtomicU32 = AtomicU32::new(0);
 static CLUB_BEAT_LAST_MS: AtomicU64 = AtomicU64::new(0);
+static CLUB_DROP_HOLD_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static CLUB_TRACK_SEQ: AtomicU32 = AtomicU32::new(0);
+static CLUB_LOOK_CHANGED_MS: AtomicU64 = AtomicU64::new(0);
+static CLUB_LOOK_INIT: AtomicBool = AtomicBool::new(false);
+// Frame-coherent snapshot written once per game tick on the main thread and ONLY read by light/video hooks.
+static CLUB_SNAP_BASS_BITS: AtomicU32 = AtomicU32::new(0);
+static CLUB_SNAP_AIR_BITS: AtomicU32 = AtomicU32::new(0);
+static CLUB_SNAP_BEAT_BITS: AtomicU32 = AtomicU32::new(0);
+static CLUB_SNAP_AVG_BITS: AtomicU32 = AtomicU32::new(0);
+static CLUB_SNAP_MOMENT: AtomicU32 = AtomicU32::new(1); // 0=Calm, 1=Groove, 2=Drop
+static CLUB_SNAP_PREV_LOOK: AtomicU32 = AtomicU32::new(ClubLook::EmeraldIceSplit as u32);
+static CLUB_SNAP_CUR_LOOK: AtomicU32 = AtomicU32::new(ClubLook::EmeraldIceSplit as u32);
+static CLUB_SNAP_LOOK_BLEND_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0f32
+static CLUB_SNAP_ELAPSED_BITS: AtomicU32 = AtomicU32::new(0);
 static CLUB_LIGHT_SEEN: AtomicU64 = AtomicU64::new(0);
 static CLUB_LIGHT_RECOLORED: AtomicU64 = AtomicU64::new(0);
 static CLUB_VOL_HITS: AtomicU64 = AtomicU64::new(0);
@@ -174,19 +275,6 @@ impl ClubZone {
             ClubZone::BarSignAndLobby => "bar_sign_and_lobby",
         }
     }
-
-    fn slot_index(self) -> u32 {
-        match self {
-            ClubZone::LeftBeams => 0,
-            ClubZone::RightBeams => 1,
-            ClubZone::StageOverhead => 2,
-            ClubZone::StairsMezzanine => 3,
-            ClubZone::VipLeds => 4,
-            ClubZone::DancefloorFill => 5,
-            ClubZone::BarLeds => 6,
-            ClubZone::BarSignAndLobby => 7,
-        }
-    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -215,14 +303,361 @@ enum ClubMoment {
 }
 
 #[inline]
-fn club_moment(avg_energy: f32, beat: f32) -> ClubMoment {
-    if beat >= 0.56 || avg_energy >= 0.52 {
+fn club_moment(avg_energy: f32, _beat: f32) -> ClubMoment {
+    if avg_energy >= 0.54 {
         ClubMoment::Drop
     } else if avg_energy >= 0.18 {
         ClubMoment::Groove
     } else {
         ClubMoment::Calm
     }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(u32)]
+enum ClubLook {
+    AllEmerald = 0,
+    AllCrimson = 1,
+    AllTurquoise = 2,
+    EmeraldIceSplit = 3,
+    SapphireVioletSplit = 4,
+    CyanMagentaSplit = 5,
+    GoldCrimsonVip = 6,
+    MikuSignature = 7,
+}
+
+impl ClubLook {
+    fn from_u32(v: u32) -> Self {
+        match v {
+            0 => ClubLook::AllEmerald,
+            1 => ClubLook::AllCrimson,
+            2 => ClubLook::AllTurquoise,
+            3 => ClubLook::EmeraldIceSplit,
+            4 => ClubLook::SapphireVioletSplit,
+            5 => ClubLook::CyanMagentaSplit,
+            6 => ClubLook::GoldCrimsonVip,
+            7 => ClubLook::MikuSignature,
+            _ => ClubLook::EmeraldIceSplit,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+struct ClubLookColors {
+    left: (f32, f32, f32),
+    right: (f32, f32, f32),
+    stage: (f32, f32, f32),
+    entrance: [(f32, f32, f32); 3],
+}
+
+#[inline]
+fn club_look_colors(look: ClubLook) -> ClubLookColors {
+    match look {
+        ClubLook::AllEmerald => ClubLookColors {
+            left: (0.0, 1.0, 0.28),
+            right: (0.0, 0.94, 0.24),
+            stage: (0.0, 0.88, 0.42),
+            entrance: [(0.0, 1.0, 0.28), (0.0, 0.85, 0.58), (0.04, 0.72, 0.18)],
+        },
+        ClubLook::AllCrimson => ClubLookColors {
+            left: (1.0, 0.04, 0.12),
+            right: (0.95, 0.03, 0.10),
+            stage: (1.0, 0.14, 0.22),
+            entrance: [(1.0, 0.04, 0.12), (0.92, 0.06, 0.36), (0.78, 0.02, 0.08)],
+        },
+        ClubLook::AllTurquoise => ClubLookColors {
+            left: (0.0, 0.92, 1.0),
+            right: (0.0, 0.74, 1.0),
+            stage: (0.05, 1.0, 0.88),
+            entrance: [(0.0, 0.92, 1.0), (0.0, 1.0, 0.78), (0.06, 0.56, 1.0)],
+        },
+        ClubLook::EmeraldIceSplit => ClubLookColors {
+            left: (0.0, 1.0, 0.26),
+            right: (0.0, 0.38, 1.0),
+            stage: (0.0, 0.82, 1.0),
+            entrance: [(0.0, 1.0, 0.26), (0.0, 0.82, 0.76), (0.0, 0.38, 1.0)],
+        },
+        ClubLook::SapphireVioletSplit => ClubLookColors {
+            left: (0.06, 0.36, 1.0),
+            right: (0.58, 0.10, 1.0),
+            stage: (0.0, 0.78, 1.0),
+            entrance: [(0.06, 0.36, 1.0), (0.58, 0.10, 1.0), (0.0, 0.78, 1.0)],
+        },
+        ClubLook::CyanMagentaSplit => ClubLookColors {
+            left: (0.0, 0.88, 1.0),
+            right: (0.92, 0.08, 0.58),
+            stage: (0.38, 0.14, 1.0),
+            entrance: [(0.0, 0.88, 1.0), (0.52, 0.12, 0.96), (0.92, 0.08, 0.58)],
+        },
+        ClubLook::GoldCrimsonVip => ClubLookColors {
+            left: (1.0, 0.72, 0.06),
+            right: (1.0, 0.08, 0.38),
+            stage: (1.0, 0.20, 0.22),
+            entrance: [(1.0, 0.72, 0.06), (1.0, 0.26, 0.14), (1.0, 0.08, 0.38)],
+        },
+        ClubLook::MikuSignature => ClubLookColors {
+            left: (0.0, 1.0, 0.82),
+            right: (1.0, 0.08, 0.58),
+            stage: (0.0, 0.82, 1.0),
+            entrance: [(0.0, 1.0, 0.82), (0.0, 0.78, 1.0), (1.0, 0.08, 0.58)],
+        },
+    }
+}
+
+#[inline]
+fn select_club_look(
+    mode: u32,
+    station_vibe: u32,
+    track_cue: u32,
+    track_seq: u32,
+    is_calm: bool,
+    elapsed_s: f32,
+) -> ClubLook {
+    let idx = track_seq as usize;
+    match mode {
+        2 => ClubLook::MikuSignature,
+        3 => ClubLook::EmeraldIceSplit,
+        4 => {
+            const MONO: [ClubLook; 3] = [
+                ClubLook::AllEmerald,
+                ClubLook::AllCrimson,
+                ClubLook::AllTurquoise,
+            ];
+            let step = (elapsed_s / 18.0).floor() as usize;
+            MONO[step % MONO.len()]
+        }
+        5 => {
+            const VIP: [ClubLook; 3] = [
+                ClubLook::SapphireVioletSplit,
+                ClubLook::CyanMagentaSplit,
+                ClubLook::AllTurquoise,
+            ];
+            VIP[idx % VIP.len()]
+        }
+        6 => ClubLook::GoldCrimsonVip,
+        _ => {
+            // Strict Miku-only rule: MikuSignature ONLY on genuine Miku/Vocaloid tracks.
+            if (1..=3).contains(&track_cue) {
+                ClubLook::MikuSignature
+            } else if track_cue == 6 || station_vibe == 4 {
+                if is_calm {
+                    const FUNK_CALM: [ClubLook; 3] = [
+                        ClubLook::AllCrimson,
+                        ClubLook::AllEmerald,
+                        ClubLook::EmeraldIceSplit,
+                    ];
+                    FUNK_CALM[idx % FUNK_CALM.len()]
+                } else {
+                    const FUNK: [ClubLook; 4] = [
+                        ClubLook::GoldCrimsonVip,
+                        ClubLook::AllCrimson,
+                        ClubLook::AllEmerald,
+                        ClubLook::EmeraldIceSplit,
+                    ];
+                    FUNK[idx % FUNK.len()]
+                }
+            } else if station_vibe == 2 {
+                const VIP_AUTO: [ClubLook; 5] = [
+                    ClubLook::EmeraldIceSplit,
+                    ClubLook::AllTurquoise,
+                    ClubLook::AllEmerald,
+                    ClubLook::CyanMagentaSplit,
+                    ClubLook::AllCrimson,
+                ];
+                VIP_AUTO[idx % VIP_AUTO.len()]
+            } else if station_vibe == 3 {
+                const AFTER_AUTO: [ClubLook; 4] = [
+                    ClubLook::SapphireVioletSplit,
+                    ClubLook::AllTurquoise,
+                    ClubLook::AllCrimson,
+                    ClubLook::AllEmerald,
+                ];
+                AFTER_AUTO[idx % AFTER_AUTO.len()]
+            } else {
+                // Non-Miku tracks on 13_Anime (Digimon, Dragon Ball, etc.) or default stations.
+                const DEFAULT_AUTO: [ClubLook; 5] = [
+                    ClubLook::AllTurquoise,
+                    ClubLook::CyanMagentaSplit,
+                    ClubLook::AllEmerald,
+                    ClubLook::SapphireVioletSplit,
+                    ClubLook::AllCrimson,
+                ];
+                DEFAULT_AUTO[idx % DEFAULT_AUTO.len()]
+            }
+        }
+    }
+}
+
+pub fn notify_club_track_changed() {
+    CLUB_TRACK_SEQ.fetch_add(1, Ordering::AcqRel);
+}
+
+#[inline]
+fn entrance_cycle(c0: (f32, f32, f32), c1: (f32, f32, f32), c2: (f32, f32, f32), phase: f32) -> (f32, f32, f32) {
+    let p = phase.rem_euclid(1.0) * 3.0;
+    if p < 1.0 {
+        lerp_rgb_f32(c0, c1, smoothstep(p))
+    } else if p < 2.0 {
+        lerp_rgb_f32(c1, c2, smoothstep(p - 1.0))
+    } else {
+        lerp_rgb_f32(c2, c0, smoothstep(p - 2.0))
+    }
+}
+
+#[inline]
+fn club_time_depth(hour: i32) -> (f32, Option<((f32, f32, f32), f32)>) {
+    match club_time_phase(hour) {
+        ClubTimePhase::DayLounge => (0.90, Some(((0.20, 0.85, 1.0), 0.10))),
+        ClubTimePhase::SunsetWarmup => (0.96, None),
+        ClubTimePhase::PrimeTime => (1.00, None),
+        ClubTimePhase::LateAfterhours => (0.92, None),
+    }
+}
+
+#[inline]
+fn club_zone_rgb_for_looks(
+    prev_look: ClubLook,
+    cur_look: ClubLook,
+    look_blend: f32,
+    hour: i32,
+    zone: ClubZone,
+    elapsed_s: f32,
+) -> (f32, f32, f32) {
+    let a = club_look_colors(prev_look);
+    let b = club_look_colors(cur_look);
+    let u = look_blend.clamp(0.0, 1.0);
+    let mut left = lerp_rgb_f32(a.left, b.left, u);
+    let mut right = lerp_rgb_f32(a.right, b.right, u);
+    let mut stage = lerp_rgb_f32(a.stage, b.stage, u);
+    let mut ent0 = lerp_rgb_f32(a.entrance[0], b.entrance[0], u);
+    let mut ent1 = lerp_rgb_f32(a.entrance[1], b.entrance[1], u);
+    let mut ent2 = lerp_rgb_f32(a.entrance[2], b.entrance[2], u);
+
+    if let (_, Some((tint, amt))) = club_time_depth(hour) {
+        left = lerp_rgb_f32(left, tint, amt);
+        right = lerp_rgb_f32(right, tint, amt);
+        stage = lerp_rgb_f32(stage, tint, amt);
+        ent0 = lerp_rgb_f32(ent0, tint, amt);
+        ent1 = lerp_rgb_f32(ent1, tint, amt);
+        ent2 = lerp_rgb_f32(ent2, tint, amt);
+    }
+
+    match zone {
+        // Inside the club: rock-steady architectural colors for the whole song.
+        ClubZone::LeftBeams => left,
+        ClubZone::RightBeams | ClubZone::StairsMezzanine | ClubZone::VipLeds => right,
+        ClubZone::StageOverhead => stage,
+        ClubZone::DancefloorFill => lerp_rgb_f32(left, right, 0.5),
+        // Entrance & bar: slow, smooth ~10s ambient color drift.
+        ClubZone::BarSignAndLobby => entrance_cycle(ent0, ent1, ent2, elapsed_s * 0.10),
+        ClubZone::BarLeds => entrance_cycle(ent0, ent1, ent2, elapsed_s * 0.10 + 0.33),
+    }
+}
+
+/// Updates the single frame-coherent club lighting snapshot once per game tick (main thread).
+/// Eliminates mid-frame multi-threaded worker races and runs smooth 2.5s per-song look crossfades.
+pub fn tick_club_light_clock(dt_seconds: f64) {
+    let dt = (dt_seconds as f32).clamp(0.001, 0.1);
+    let now_ms = club_light_elapsed_ms();
+    let elapsed_s = now_ms as f32 * 0.001;
+    let (raw_bass, raw_air, raw_beat) = crate::player::latest_live_beat();
+
+    let prev_bass = f32::from_bits(CLUB_SNAP_BASS_BITS.load(Ordering::Relaxed));
+    let prev_air = f32::from_bits(CLUB_SNAP_AIR_BITS.load(Ordering::Relaxed));
+    let prev_beat = f32::from_bits(CLUB_SNAP_BEAT_BITS.load(Ordering::Relaxed));
+    let prev_avg = f32::from_bits(CLUB_AVG_ENERGY_BITS.load(Ordering::Relaxed));
+    let prev_bass = if prev_bass.is_finite() { prev_bass.clamp(0.0, 1.0) } else { 0.0 };
+    let prev_air = if prev_air.is_finite() { prev_air.clamp(0.0, 1.0) } else { 0.0 };
+    let prev_beat = if prev_beat.is_finite() { prev_beat.clamp(0.0, 1.0) } else { 0.0 };
+    let prev_avg = if prev_avg.is_finite() { prev_avg.clamp(0.0, 1.0) } else { 0.0 };
+
+    let last_ms = CLUB_BEAT_LAST_MS.load(Ordering::Relaxed);
+    let prev_moment = CLUB_SNAP_MOMENT.load(Ordering::Relaxed);
+
+    let (bass, air, beat, avg_energy, moment) =
+        if raw_bass > 0.005 || raw_air > 0.005 || raw_beat > 0.005 {
+            let a_bass = (dt / 0.14).clamp(0.02, 0.45);
+            let a_air = (dt / 0.18).clamp(0.02, 0.40);
+            let a_beat = if raw_beat > prev_beat {
+                (dt / 0.05).clamp(0.08, 0.70)
+            } else {
+                (dt / 0.26).clamp(0.02, 0.35)
+            };
+            let a_avg = (dt / 2.0).clamp(0.004, 0.12);
+
+            let bass = (prev_bass + (raw_bass.clamp(0.0, 1.0) - prev_bass) * a_bass).clamp(0.0, 1.0);
+            let air = (prev_air + (raw_air.clamp(0.0, 1.0) - prev_air) * a_air).clamp(0.0, 1.0);
+            let beat = (prev_beat + (raw_beat.clamp(0.0, 1.0) - prev_beat) * a_beat).clamp(0.0, 1.0);
+            let target_avg = (bass * 0.65 + air * 0.35).clamp(0.0, 1.0);
+            let avg = (prev_avg + (target_avg - prev_avg) * a_avg).clamp(0.0, 1.0);
+
+            let next_moment = match prev_moment {
+                2 => {
+                    let hold_until = CLUB_DROP_HOLD_UNTIL_MS.load(Ordering::Relaxed);
+                    if now_ms >= hold_until && avg < 0.44 {
+                        1
+                    } else {
+                        2
+                    }
+                }
+                0 => {
+                    if avg >= 0.20 {
+                        1
+                    } else {
+                        0
+                    }
+                }
+                _ => {
+                    if avg >= 0.56 {
+                        CLUB_DROP_HOLD_UNTIL_MS.store(now_ms.saturating_add(2500), Ordering::Relaxed);
+                        2
+                    } else if avg < 0.13 {
+                        0
+                    } else {
+                        1
+                    }
+                }
+            };
+
+            if raw_beat > 0.55 && now_ms.saturating_sub(last_ms) >= 3800 {
+                CLUB_BEAT_LAST_MS.store(now_ms, Ordering::Relaxed);
+                CLUB_BEAT_STEP.fetch_add(1, Ordering::Relaxed);
+            }
+            (bass, air, beat, avg, next_moment)
+        } else {
+            let bass = 0.32 + 0.10 * (elapsed_s * 1.4).sin();
+            (bass, 0.25, 0.0, 0.30, 1)
+        };
+
+    let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
+    let station_vibe = CLUB_STATION_VIBE.load(Ordering::Relaxed);
+    let track_cue = CLUB_VIDEO_CUE.load(Ordering::Relaxed);
+    let track_seq = CLUB_TRACK_SEQ.load(Ordering::Relaxed);
+    let target_look = select_club_look(mode, station_vibe, track_cue, track_seq, moment == 0, elapsed_s);
+
+    if !CLUB_LOOK_INIT.swap(true, Ordering::AcqRel) {
+        CLUB_SNAP_PREV_LOOK.store(target_look as u32, Ordering::Release);
+        CLUB_SNAP_CUR_LOOK.store(target_look as u32, Ordering::Release);
+        CLUB_LOOK_CHANGED_MS.store(now_ms.saturating_sub(2500), Ordering::Release);
+    } else {
+        let cur_look = CLUB_SNAP_CUR_LOOK.load(Ordering::Relaxed);
+        if cur_look != target_look as u32 {
+            CLUB_SNAP_PREV_LOOK.store(cur_look, Ordering::Release);
+            CLUB_SNAP_CUR_LOOK.store(target_look as u32, Ordering::Release);
+            CLUB_LOOK_CHANGED_MS.store(now_ms, Ordering::Release);
+        }
+    }
+    let changed_ms = CLUB_LOOK_CHANGED_MS.load(Ordering::Relaxed);
+    let look_blend = smoothstep((now_ms.saturating_sub(changed_ms) as f32) / 2500.0);
+
+    CLUB_AVG_ENERGY_BITS.store(avg_energy.to_bits(), Ordering::Relaxed);
+    CLUB_SNAP_BASS_BITS.store(bass.to_bits(), Ordering::Release);
+    CLUB_SNAP_AIR_BITS.store(air.to_bits(), Ordering::Release);
+    CLUB_SNAP_BEAT_BITS.store(beat.to_bits(), Ordering::Release);
+    CLUB_SNAP_AVG_BITS.store(avg_energy.to_bits(), Ordering::Release);
+    CLUB_SNAP_MOMENT.store(moment, Ordering::Release);
+    CLUB_SNAP_LOOK_BLEND_BITS.store(look_blend.to_bits(), Ordering::Release);
+    CLUB_SNAP_ELAPSED_BITS.store(elapsed_s.to_bits(), Ordering::Release);
 }
 
 #[derive(Clone, Debug)]
@@ -403,179 +838,6 @@ pub fn take_completed_club_light_map_json() -> Option<(String, String)> {
 }
 
 #[inline]
-fn club_scene_palette(
-    mode: u32,
-    hour: i32,
-    station_vibe: u32,
-    moment: ClubMoment,
-) -> (
-    (f32, f32, f32),
-    (f32, f32, f32),
-    (f32, f32, f32),
-    (f32, f32, f32),
-    bool,
-) {
-    match mode {
-        1 => match club_time_phase(hour) {
-            ClubTimePhase::DayLounge => (
-                (0.05, 0.72, 0.95),
-                (0.45, 0.82, 1.0),
-                (1.0, 0.78, 0.45),
-                (0.12, 0.60, 1.0),
-                true,
-            ),
-            ClubTimePhase::SunsetWarmup => (
-                (1.0, 0.62, 0.10),
-                (0.08, 0.38, 1.0),
-                (0.92, 0.20, 0.72),
-                (0.05, 0.45, 1.0),
-                true,
-            ),
-            ClubTimePhase::LateAfterhours => (
-                (0.52, 0.08, 1.0),
-                (0.0, 0.82, 0.92),
-                (0.12, 0.30, 1.0),
-                (0.32, 0.10, 0.95),
-                true,
-            ),
-            ClubTimePhase::PrimeTime => {
-                let preserve_warm = moment != ClubMoment::Drop;
-                match station_vibe {
-                    2 => (
-                        (0.0, 1.0, 0.25),
-                        (0.0, 0.35, 1.0),
-                        (0.0, 0.78, 1.0),
-                        (0.0, 0.42, 1.0),
-                        preserve_warm,
-                    ),
-                    3 => (
-                        (0.55, 0.10, 1.0),
-                        (0.0, 0.95, 0.78),
-                        (0.15, 0.28, 1.0),
-                        (0.35, 0.12, 1.0),
-                        preserve_warm,
-                    ),
-                    4 => (
-                        (1.0, 0.76, 0.08),
-                        (0.08, 1.0, 0.35),
-                        (1.0, 0.12, 0.55),
-                        (1.0, 0.55, 0.05),
-                        preserve_warm,
-                    ),
-                    _ => (
-                        (0.0, 1.0, 0.82),
-                        (1.0, 0.08, 0.58),
-                        (0.0, 0.78, 1.0),
-                        (0.62, 0.17, 1.0),
-                        preserve_warm,
-                    ),
-                }
-            }
-        },
-        2 => (
-            (0.0, 1.0, 0.82),
-            (1.0, 0.08, 0.58),
-            (0.0, 0.78, 1.0),
-            (0.62, 0.17, 1.0),
-            true,
-        ),
-        3 => (
-            (0.0, 1.0, 0.25),
-            (0.0, 0.35, 1.0),
-            (0.0, 0.78, 1.0),
-            (0.0, 0.42, 1.0),
-            false,
-        ),
-        4 => (
-            (0.08, 0.47, 1.0),
-            (0.67, 0.14, 1.0),
-            (0.0, 1.0, 0.86),
-            (0.12, 0.40, 1.0),
-            true,
-        ),
-        5 => (
-            (1.0, 0.76, 0.08),
-            (0.12, 1.0, 0.43),
-            (1.0, 0.12, 0.55),
-            (1.0, 0.50, 0.08),
-            true,
-        ),
-        _ => (
-            (0.0, 1.0, 0.5),
-            (0.5, 0.0, 1.0),
-            (0.0, 0.8, 1.0),
-            (1.0, 0.2, 0.6),
-            true,
-        ),
-    }
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn club_zone_rgb(
-    mode: u32,
-    hour: i32,
-    station_vibe: u32,
-    zone: ClubZone,
-    moment: ClubMoment,
-    air: f32,
-    step: u32,
-    step_blend: f32,
-    elapsed_s: f32,
-) -> (f32, f32, f32) {
-    if mode == 6 {
-        let h = elapsed_s * 0.25 + zone.slot_index() as f32 * (1.0 / 8.0);
-        return hsv_to_rgb_f32(h, 1.0, 1.0);
-    }
-    let (left_c, right_c, stage_c, accent_c, _) =
-        club_scene_palette(mode, hour, station_vibe, moment);
-    let swap_now = match mode {
-        3 => moment == ClubMoment::Drop && (step % 2 == 1),
-        _ => moment != ClubMoment::Calm && (step % 2 == 1),
-    };
-    let (cur_l, cur_r) = if swap_now {
-        (
-            lerp_rgb_f32(left_c, right_c, step_blend),
-            lerp_rgb_f32(right_c, left_c, step_blend),
-        )
-    } else if moment != ClubMoment::Calm && mode != 3 {
-        (
-            lerp_rgb_f32(right_c, left_c, step_blend),
-            lerp_rgb_f32(left_c, right_c, step_blend),
-        )
-    } else {
-        (left_c, right_c)
-    };
-    match zone {
-        ClubZone::LeftBeams => cur_l,
-        ClubZone::RightBeams => cur_r,
-        ClubZone::StageOverhead => {
-            if moment == ClubMoment::Drop {
-                lerp_rgb_f32(stage_c, accent_c, (air * 0.55).clamp(0.0, 0.55))
-            } else {
-                stage_c
-            }
-        }
-        ClubZone::StairsMezzanine | ClubZone::VipLeds => {
-            if mode == 3 {
-                right_c
-            } else {
-                lerp_rgb_f32(accent_c, cur_r, 0.35)
-            }
-        }
-        ClubZone::DancefloorFill => lerp_rgb_f32(cur_l, cur_r, 0.5),
-        ClubZone::BarLeds => accent_c,
-        ClubZone::BarSignAndLobby => {
-            if mode == 3 {
-                left_c
-            } else {
-                cur_l
-            }
-        }
-    }
-}
-
-#[inline]
 fn club_light_elapsed_ms() -> u64 {
     CLUB_LIGHT_START
         .get_or_init(Instant::now)
@@ -583,30 +845,14 @@ fn club_light_elapsed_ms() -> u64 {
         .as_millis() as u64
 }
 
-#[inline]
-fn hsv_to_rgb_f32(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
-    let hh = h.rem_euclid(1.0) * 6.0;
-    let i = hh.floor() as i32;
-    let f = hh - i as f32;
-    let p = v * (1.0 - s);
-    let q = v * (1.0 - f * s);
-    let t = v * (1.0 - (1.0 - f) * s);
-    match i {
-        0 => (v, t, p),
-        1 => (q, v, p),
-        2 => (p, v, t),
-        3 => (p, q, v),
-        4 => (t, p, v),
-        _ => (v, p, q),
-    }
-}
-
-/// Pure-Rust NINE1NINE volumetric/scene light override driven by mode, game hour, station vibe, and beat moment.
+/// Pure-Rust NINE1NINE volumetric/scene light override using the Architectural Lighting Director.
 #[allow(clippy::too_many_arguments)]
 fn compute_club_light_override(
     mode: u32,
     hour: i32,
-    station_vibe: u32,
+    prev_look: ClubLook,
+    cur_look: ClubLook,
+    look_blend: f32,
     x: f32,
     y: f32,
     z: f32,
@@ -616,11 +862,8 @@ fn compute_club_light_override(
     orig_int: f32,
     ltype: u32,
     bass: f32,
-    air: f32,
     beat: f32,
     avg_energy: f32,
-    step: u32,
-    step_blend: f32,
     elapsed_s: f32,
 ) -> Option<(f32, f32, f32, f32)> {
     if mode == 0 {
@@ -637,36 +880,17 @@ fn compute_club_light_override(
         return None;
     }
     let moment = club_moment(avg_energy, beat);
-    let (_, _, _, _, preserve_warm) = club_scene_palette(mode, hour, station_vibe, moment);
-    if preserve_warm {
-        let is_club_beam = (ltype != 1) || (orig_b >= orig_r * 0.55 && orig_b > 0.08);
-        if !is_club_beam {
-            return None;
-        }
-    }
     let zone = classify_nine1nine_zone(x, y, z, ltype);
-    let (nr, ng, nb) = club_zone_rgb(
-        mode,
-        hour,
-        station_vibe,
-        zone,
-        moment,
-        air,
-        step,
-        step_blend,
-        elapsed_s,
-    );
-    let peak = if !preserve_warm {
-        orig_r.max(orig_g).max(orig_b).clamp(0.4, 1.0)
-    } else {
-        orig_r.max(orig_g).max(orig_b).clamp(0.25, 1.0)
-    };
+    let (nr, ng, nb) = club_zone_rgb_for_looks(prev_look, cur_look, look_blend, hour, zone, elapsed_s);
+    let peak = orig_r.max(orig_g).max(orig_b).clamp(0.45, 1.0);
+    let (time_scale, _) = club_time_depth(hour);
     let new_int = if orig_int > 0.0 {
-        match moment {
-            ClubMoment::Calm => orig_int * (0.90 + 0.08 * (elapsed_s * 1.2).sin()),
-            ClubMoment::Groove => orig_int * (0.94 + 0.20 * bass + 0.16 * beat),
-            ClubMoment::Drop => orig_int * (0.94 + 0.28 * bass + 0.26 * beat),
-        }
+        let breath = match moment {
+            ClubMoment::Calm => 0.94 + 0.05 * (elapsed_s * 1.1).sin(),
+            ClubMoment::Groove => 0.95 + 0.12 * bass + 0.06 * beat,
+            ClubMoment::Drop => 0.97 + 0.16 * bass + 0.10 * beat,
+        };
+        orig_int * breath * time_scale
     } else {
         orig_int
     };
@@ -685,42 +909,22 @@ fn pack_color32_abgr(r: f32, g: f32, b: f32, alpha: u8) -> u32 {
 fn compute_club_corona_color32(
     mode: u32,
     hour: i32,
-    station_vibe: u32,
+    prev_look: ClubLook,
+    cur_look: ClubLook,
+    look_blend: f32,
     x: f32,
     y: f32,
     z: f32,
     color32: u32,
-    air: f32,
-    beat: f32,
-    avg_energy: f32,
-    step: u32,
-    step_blend: f32,
     elapsed_s: f32,
 ) -> Option<u32> {
     if mode == 0 || !in_nine1nine_bounds(x, y, z) {
         return None;
     }
     let alpha = ((color32 >> 24) & 0xFF) as u8;
-    let moment = club_moment(avg_energy, beat);
-    let (_, _, _, _, preserve_warm) = club_scene_palette(mode, hour, station_vibe, moment);
-    let orig_r = (color32 & 0xFF) as f32 / 255.0;
-    let orig_b = ((color32 >> 16) & 0xFF) as f32 / 255.0;
-    if preserve_warm && !(orig_b >= orig_r * 0.45 && orig_b > 0.12) {
-        return None;
-    }
     let corona_ltype = if y >= 486.0 && z >= 4.8 { 2 } else { 1 };
     let zone = classify_nine1nine_zone(x, y, z, corona_ltype);
-    let (nr, ng, nb) = club_zone_rgb(
-        mode,
-        hour,
-        station_vibe,
-        zone,
-        moment,
-        air,
-        step,
-        step_blend,
-        elapsed_s,
-    );
+    let (nr, ng, nb) = club_zone_rgb_for_looks(prev_look, cur_look, look_blend, hour, zone, elapsed_s);
     Some(pack_color32_abgr(nr, ng, nb, alpha))
 }
 
@@ -735,6 +939,245 @@ pub fn set_club_game_hour(hour: i32) {
 
 pub fn set_club_station_vibe(vibe: u32) {
     CLUB_STATION_VIBE.store(vibe.min(4), Ordering::Release);
+}
+
+pub fn set_club_video_cue(cue: u32) {
+    CLUB_VIDEO_CUE.store(cue.min(6), Ordering::Release);
+}
+
+fn push_club_video_log(msg: String) {
+    if let Ok(mut q) = CLUB_VIDEO_LOG_QUEUE.try_lock() {
+        if q.len() < CLUB_VIDEO_LOG_CAP {
+            q.push(msg);
+        }
+    }
+}
+
+pub fn drain_club_video_logs() -> Vec<String> {
+    if let Ok(mut q) = CLUB_VIDEO_LOG_QUEUE.try_lock() {
+        if q.is_empty() {
+            return Vec::new();
+        }
+        std::mem::take(&mut *q)
+    } else {
+        Vec::new()
+    }
+}
+
+fn classify_club_screen_name(name: &str) -> Option<usize> {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("dn03b_clb_1_main") || lower == "main" {
+        Some(0)
+    } else if lower.contains("dn03b_clb_1_dj") || lower == "dj" {
+        Some(1)
+    } else if lower.contains("dn03b_clb_1_small") || lower == "small" {
+        Some(2)
+    } else if lower.contains("dn03b_clb_1_outside") || lower == "outside" {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+fn classify_club_theme_key(key: &str) -> Option<usize> {
+    match key.to_ascii_lowercase().as_str() {
+        "stock_club" | "stock" | "default" | "full" => Some(0),
+        "anime_miku" | "miku" => Some(1),
+        "anime_mesmerizer" | "mesmerizer" => Some(2),
+        "anime_beam" | "beam" => Some(3),
+        "vip_neon" | "vip" | "verde_azul" => Some(4),
+        "afterhours" | "after" => Some(5),
+        "baile_funk" | "funk" => Some(6),
+        _ => None,
+    }
+}
+
+fn club_theme_name(theme: usize) -> &'static str {
+    match theme {
+        1 => "anime_miku",
+        2 => "anime_mesmerizer",
+        3 => "anime_beam",
+        4 => "vip_neon",
+        5 => "afterhours",
+        6 => "baile_funk",
+        _ => "stock_club",
+    }
+}
+
+#[inline]
+fn resolve_active_club_video_theme(
+    lights_mode: u32,
+    track_cue: u32,
+    track_seq: u32,
+    is_calm: bool,
+    look: ClubLook,
+) -> usize {
+    match lights_mode {
+        0 => 0,
+        2 => {
+            if (1..=3).contains(&track_cue) {
+                track_cue as usize
+            } else {
+                1
+            }
+        }
+        3 => 4,
+        5 => {
+            if track_seq % 2 == 0 {
+                5
+            } else {
+                0
+            }
+        }
+        6 => 6,
+        _ => {
+            // Strict Miku-only rule: Miku clips ONLY play on genuine Miku/Vocaloid tracks.
+            if lights_mode == 1 && (1..=3).contains(&track_cue) {
+                return track_cue as usize;
+            }
+            match look {
+                ClubLook::AllCrimson => 0,
+                ClubLook::AllTurquoise => {
+                    if track_seq % 2 == 0 {
+                        0
+                    } else {
+                        4
+                    }
+                }
+                ClubLook::AllEmerald | ClubLook::EmeraldIceSplit => 4,
+                ClubLook::SapphireVioletSplit | ClubLook::CyanMagentaSplit => {
+                    if is_calm || track_seq % 3 == 0 {
+                        0
+                    } else {
+                        5
+                    }
+                }
+                ClubLook::GoldCrimsonVip => {
+                    if is_calm {
+                        0
+                    } else {
+                        6
+                    }
+                }
+                ClubLook::MikuSignature => 1,
+            }
+        }
+    }
+}
+
+#[inline]
+fn pack_chapter_range(start_frame: u32, end_frame: u32) -> u64 {
+    ((start_frame as u64) << 32) | (end_frame as u64)
+}
+
+#[inline]
+fn unpack_chapter_range(packed: u64) -> (u32, u32) {
+    ((packed >> 32) as u32, (packed & 0xFFFF_FFFF) as u32)
+}
+
+fn resolve_club_chapter_range(slot: usize, theme: usize, total_frames: u32) -> (u32, u32) {
+    if slot >= CLUB_SCREEN_COUNT || total_frames == 0 {
+        return (1, total_frames);
+    }
+    let read_slot = |t: usize| -> Option<(u32, u32)> {
+        let packed = CLUB_VIDEO_CHAPTERS[slot][t].load(Ordering::Relaxed);
+        if packed == 0 {
+            return None;
+        }
+        let (s, e) = unpack_chapter_range(packed);
+        let cs = s.max(1);
+        let ce = e.min(total_frames);
+        if ce >= cs.saturating_add(5) {
+            Some((cs, ce))
+        } else {
+            None
+        }
+    };
+    if let Some(r) = read_slot(theme.min(CLUB_THEME_COUNT - 1)) {
+        return r;
+    }
+    if matches!(theme, 2 | 3) {
+        if let Some(r) = read_slot(1) {
+            return r;
+        }
+    }
+    if let Some(r) = read_slot(0) {
+        return r;
+    }
+    (1, total_frames)
+}
+
+#[inline]
+fn should_seek_club_chapter(
+    cur_frame: u32,
+    start_frame: u32,
+    end_frame: u32,
+    total_frames: u32,
+    pending_goto: u32,
+) -> Option<u32> {
+    if pending_goto != 0 || total_frames < 5 || cur_frame == 0 || cur_frame == u32::MAX {
+        return None;
+    }
+    if start_frame <= 1 && end_frame >= total_frames {
+        if cur_frame >= total_frames {
+            return Some(1);
+        }
+        return None;
+    }
+    if cur_frame < start_frame || cur_frame >= end_frame {
+        Some(start_frame.max(1))
+    } else {
+        None
+    }
+}
+
+pub fn load_club_video_manifest(path: &std::path::Path) -> Result<usize, String> {
+    for row in &CLUB_VIDEO_CHAPTERS {
+        for cell in row {
+            cell.store(0, Ordering::Release);
+        }
+    }
+    if !path.is_file() {
+        return Ok(0);
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("leitura falhou: {e}"))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("JSON invalido: {e}"))?;
+    let Some(screens) = val.get("screens").and_then(|s| s.as_object()) else {
+        return Err("campo 'screens' ausente".into());
+    };
+    let mut loaded = 0usize;
+    for (scr_name, themes_val) in screens {
+        let Some(slot) = classify_club_screen_name(scr_name) else {
+            continue;
+        };
+        let Some(themes) = themes_val.as_object() else {
+            continue;
+        };
+        for (theme_key, range_val) in themes {
+            let Some(theme_idx) = classify_club_theme_key(theme_key) else {
+                continue;
+            };
+            let Some(arr) = range_val.as_array() else {
+                continue;
+            };
+            if arr.len() < 2 {
+                continue;
+            }
+            let (Some(start), Some(end)) = (arr[0].as_u64(), arr[1].as_u64()) else {
+                continue;
+            };
+            if start >= 1 && end >= start + 5 && end <= u32::MAX as u64 {
+                CLUB_VIDEO_CHAPTERS[slot][theme_idx]
+                    .store(pack_chapter_range(start as u32, end as u32), Ordering::Release);
+                loaded += 1;
+            }
+        }
+    }
+    for last in &CLUB_MOVIE_LAST_THEME {
+        last.store(u32::MAX, Ordering::Release);
+    }
+    Ok(loaded)
 }
 
 pub fn club_light_diag_line() -> Option<String> {
@@ -2436,6 +2879,189 @@ mod win64 {
 
     static ADD_SCENE_LIGHT_CORE_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
     static ORIG_ADD_SCENE_LIGHT_CORE_TRAMP: AtomicU64 = AtomicU64::new(0);
+    static BINK_OPEN_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+    static ORIG_BINK_OPEN_TRAMP: AtomicU64 = AtomicU64::new(0);
+    static BW_MOVIE_UPDATE_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+    static ORIG_BW_MOVIE_UPDATE_TRAMP: AtomicU64 = AtomicU64::new(0);
+    static BW_MOVIE_DECODE_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+    static ORIG_BW_MOVIE_DECODE_TRAMP: AtomicU64 = AtomicU64::new(0);
+
+    type BinkOpenWrapperFn =
+        unsafe extern "C" fn(*mut u8, *const u8, *const u8, *const u8, u32);
+    type BwMovieFn = unsafe extern "C" fn(*mut u8);
+
+    unsafe fn match_club_screen_from_cstr(ptr: *const u8) -> Option<usize> {
+        if ptr.is_null() {
+            return None;
+        }
+        let mut buf = [0u8; 255];
+        let mut len = 0usize;
+        while len < buf.len() {
+            let b = *ptr.add(len);
+            if b == 0 {
+                break;
+            }
+            buf[len] = b;
+            len += 1;
+        }
+        if len == 0 {
+            return None;
+        }
+        let s = std::str::from_utf8(&buf[..len]).ok()?;
+        classify_club_screen_name(s)
+    }
+
+    unsafe fn find_tracked_club_movie_slot(bw_movie: *mut u8) -> Option<(usize, usize)> {
+        if bw_movie.is_null() {
+            return None;
+        }
+        let addr = bw_movie as u64;
+        for slot in 0..CLUB_SCREEN_COUNT {
+            if CLUB_MOVIE_PTRS[slot].load(Ordering::Relaxed) == addr {
+                if *bw_movie.add(0x1C4) != 9 {
+                    return None;
+                }
+                let bink = *(bw_movie.add(0x50) as *const usize);
+                let tracked_bink = CLUB_MOVIE_BINKS[slot].load(Ordering::Relaxed) as usize;
+                if bink != 0 && bink == tracked_bink {
+                    return Some((slot, bink));
+                }
+                return None;
+            }
+        }
+        None
+    }
+
+    unsafe extern "C" fn hook_bink_open_wrapper(
+        bw_movie: *mut u8,
+        params: *const u8,
+        file_arg: *const u8,
+        opts: *const u8,
+        flags: u32,
+    ) {
+        let matched_slot = if !params.is_null() {
+            match_club_screen_from_cstr(params)
+                .or_else(|| match_club_screen_from_cstr(params.add(0x100)))
+        } else {
+            None
+        };
+        let orig_ptr = ORIG_BINK_OPEN_TRAMP.load(Ordering::Acquire);
+        if orig_ptr != 0 {
+            let orig: BinkOpenWrapperFn = std::mem::transmute(orig_ptr as usize);
+            orig(bw_movie, params, file_arg, opts, flags);
+        }
+        if let Some(slot) = matched_slot {
+            if !bw_movie.is_null() {
+                let bink = *(bw_movie.add(0x50) as *const usize);
+                if bink != 0 {
+                    let total_frames = *((bink as *const u8).add(0x08) as *const u32);
+                    CLUB_MOVIE_PTRS[slot].store(bw_movie as u64, Ordering::Release);
+                    CLUB_MOVIE_BINKS[slot].store(bink as u64, Ordering::Release);
+                    CLUB_MOVIE_TOTAL_FRAMES[slot].store(total_frames, Ordering::Release);
+                    CLUB_MOVIE_RECOVERY_LOGS[slot].store(0, Ordering::Release);
+                    CLUB_MOVIE_LAST_THEME[slot].store(u32::MAX, Ordering::Release);
+                    push_club_video_log(format!(
+                        "ViceWaves club_video: tela {} aberta (frames={total_frames}, bink=0x{bink:X}, flags=0x{flags:X})",
+                        CLUB_SCREEN_NAMES[slot]
+                    ));
+                }
+            }
+        }
+    }
+
+    unsafe extern "C" fn hook_bw_movie_update(bw_movie: *mut u8) {
+        if let Some((slot, bink)) = find_tracked_club_movie_slot(bw_movie) {
+            let is_playing = *bw_movie.add(0x1C7);
+            let want_loop = *bw_movie.add(0x1C9);
+            let reached_end = *bw_movie.add(0x1E4);
+            let is_looping = *bw_movie.add(0x1E5);
+            let bink_paused = *((bink as *const u8).add(0x11C) as *const u32);
+            if is_playing == 0
+                || want_loop == 0
+                || is_looping == 0
+                || reached_end != 0
+                || bink_paused != 0
+            {
+                let cur_frame = *((bink as *const u8).add(0x10) as *const u32);
+                let total_frames = *((bink as *const u8).add(0x08) as *const u32);
+                *bw_movie.add(0x1C7) = 1;
+                *bw_movie.add(0x1C9) = 1;
+                // Leave m_isLooping stale (0) so bwMovie::Update natively calls BinkSetWillLoop(bink, 1).
+                *bw_movie.add(0x1E5) = 0;
+                *bw_movie.add(0x1E4) = 0;
+                if CLUB_MOVIE_RECOVERY_LOGS[slot].fetch_add(1, Ordering::Relaxed) < 3 {
+                    push_club_video_log(format!(
+                        "ViceWaves club_video: destravou {} em {cur_frame}/{total_frames} (play={is_playing} want_loop={want_loop} loop={is_looping} end={reached_end} paused={bink_paused})",
+                        CLUB_SCREEN_NAMES[slot]
+                    ));
+                }
+            }
+        }
+        let orig_ptr = ORIG_BW_MOVIE_UPDATE_TRAMP.load(Ordering::Acquire);
+        if orig_ptr != 0 {
+            let orig: BwMovieFn = std::mem::transmute(orig_ptr as usize);
+            orig(bw_movie);
+        }
+    }
+
+    unsafe extern "C" fn hook_bw_movie_decode(bw_movie: *mut u8) {
+        if let Some((slot, bink)) = find_tracked_club_movie_slot(bw_movie) {
+            *bw_movie.add(0x1C9) = 1;
+            *bw_movie.add(0x1E5) = 1;
+            *bw_movie.add(0x1E4) = 0;
+            let cur_frame = *((bink as *const u8).add(0x10) as *const u32);
+            let total_frames = *((bink as *const u8).add(0x08) as *const u32);
+            let pending_goto = *(bw_movie.add(0x1E8) as *const u32);
+            let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
+            let cue = CLUB_VIDEO_CUE.load(Ordering::Relaxed);
+            let track_seq = CLUB_TRACK_SEQ.load(Ordering::Relaxed);
+            let is_calm = CLUB_SNAP_MOMENT.load(Ordering::Relaxed) == 0;
+            let cur_look = ClubLook::from_u32(CLUB_SNAP_CUR_LOOK.load(Ordering::Acquire));
+            let theme = resolve_active_club_video_theme(mode, cue, track_seq, is_calm, cur_look);
+            let (start_f, end_f) = resolve_club_chapter_range(slot, theme, total_frames);
+            if let Some(target) =
+                should_seek_club_chapter(cur_frame, start_f, end_f, total_frames, pending_goto)
+            {
+                *(bw_movie.add(0x1E8) as *mut u32) = target;
+            }
+            let prev = CLUB_MOVIE_LAST_THEME[slot].swap(theme as u32, Ordering::Relaxed);
+            if prev != u32::MAX && prev != theme as u32 {
+                push_club_video_log(format!(
+                    "ViceWaves club_video: {} trocou tema {} -> {} (cap=[{start_f}..={end_f}]/{total_frames})",
+                    CLUB_SCREEN_NAMES[slot],
+                    club_theme_name(prev as usize),
+                    club_theme_name(theme)
+                ));
+            }
+        }
+        let orig_ptr = ORIG_BW_MOVIE_DECODE_TRAMP.load(Ordering::Acquire);
+        if orig_ptr != 0 {
+            let orig: BwMovieFn = std::mem::transmute(orig_ptr as usize);
+            orig(bw_movie);
+        }
+    }
+
+    unsafe fn patch_14_bytes(target_addr: usize, hook_addr: usize, tramp_slot: *mut u8) -> bool {
+        // Generic 14-byte copy + abs jmp back; preserves RFLAGS (required for cmp al, 9 in bwMovie::Update).
+        std::ptr::copy_nonoverlapping(target_addr as *const u8, tramp_slot, 14);
+        write_abs_jmp(tramp_slot.add(14), target_addr + 14);
+
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(
+            target_addr as *mut c_void,
+            14,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) == 0
+        {
+            return false;
+        }
+        write_abs_jmp(target_addr as *mut u8, hook_addr);
+        let mut dummy: u32 = 0;
+        let _ = VirtualProtect(target_addr as *mut c_void, 14, old_prot, &mut dummy);
+        let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 14);
+        true
+    }
     static ADD_RENDER_LIGHT_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
     static ORIG_ADD_RENDER_LIGHT_TRAMP: AtomicU64 = AtomicU64::new(0);
     static PACK_GPU_LIGHT_80_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
@@ -2472,37 +3098,16 @@ mod win64 {
 
     const SEC_COLOR_OFFSETS: [usize; 8] = [0x1D0, 0x1E0, 0x1F0, 0x200, 0x90, 0xA0, 0xB0, 0xC0];
 
-    fn current_club_beat_state() -> (f32, f32, f32, f32, u32, f32, f32) {
-        let now_ms = club_light_elapsed_ms();
-        let elapsed_s = now_ms as f32 * 0.001;
-        let (mut bass, mut air, mut beat) = crate::player::latest_live_beat();
-        let last_ms = CLUB_BEAT_LAST_MS.load(Ordering::Relaxed);
-        let avg_energy = if bass > 0.005 || air > 0.005 || beat > 0.005 {
-            let prev = f32::from_bits(CLUB_AVG_ENERGY_BITS.load(Ordering::Relaxed));
-            let prev = if prev.is_finite() { prev.clamp(0.0, 1.0) } else { 0.0 };
-            let next = (prev * 0.92 + (bass * 0.65 + air * 0.35) * 0.08).clamp(0.0, 1.0);
-            CLUB_AVG_ENERGY_BITS.store(next.to_bits(), Ordering::Relaxed);
-            if beat > 0.54 && now_ms.saturating_sub(last_ms) >= 320 {
-                CLUB_BEAT_LAST_MS.store(now_ms, Ordering::Relaxed);
-                CLUB_BEAT_STEP.fetch_add(1, Ordering::Relaxed);
-            }
-            next
-        } else {
-            // Smooth 126 BPM fallback when no live audio beat is active yet.
-            let phase = (elapsed_s * 2.1).fract();
-            beat = (-phase * 4.8).exp();
-            bass = 0.40 + 0.60 * beat;
-            air = 0.35 + 0.25 * (elapsed_s * 3.1).sin().abs();
-            if now_ms.saturating_sub(last_ms) >= 476 {
-                CLUB_BEAT_LAST_MS.store(now_ms, Ordering::Relaxed);
-                CLUB_BEAT_STEP.fetch_add(1, Ordering::Relaxed);
-            }
-            0.35
-        };
-        let updated_last_ms = CLUB_BEAT_LAST_MS.load(Ordering::Relaxed);
-        let step_blend = smoothstep((now_ms.saturating_sub(updated_last_ms) as f32) / 360.0);
-        let step = CLUB_BEAT_STEP.load(Ordering::Relaxed);
-        (bass, air, beat, avg_energy, step, step_blend, elapsed_s)
+    fn current_club_beat_state() -> (f32, f32, f32, ClubLook, ClubLook, f32, f32) {
+        // Pure lock-free read of the single main-thread snapshot written by `tick_club_light_clock`.
+        let bass = f32::from_bits(CLUB_SNAP_BASS_BITS.load(Ordering::Acquire));
+        let beat = f32::from_bits(CLUB_SNAP_BEAT_BITS.load(Ordering::Acquire));
+        let avg_energy = f32::from_bits(CLUB_SNAP_AVG_BITS.load(Ordering::Acquire));
+        let prev_look = ClubLook::from_u32(CLUB_SNAP_PREV_LOOK.load(Ordering::Acquire));
+        let cur_look = ClubLook::from_u32(CLUB_SNAP_CUR_LOOK.load(Ordering::Acquire));
+        let look_blend = f32::from_bits(CLUB_SNAP_LOOK_BLEND_BITS.load(Ordering::Acquire));
+        let elapsed_s = f32::from_bits(CLUB_SNAP_ELAPSED_BITS.load(Ordering::Acquire));
+        (bass, beat, avg_energy, prev_look, cur_look, look_blend, elapsed_s)
     }
 
     unsafe fn apply_and_call_club_light<R, F: FnOnce() -> R>(
@@ -2572,13 +3177,15 @@ mod win64 {
         };
 
         let hour = CLUB_GAME_HOUR.load(Ordering::Relaxed);
-        let station_vibe = CLUB_STATION_VIBE.load(Ordering::Relaxed);
-        let (bass, air, beat, avg_energy, step, step_blend, elapsed_s) = current_club_beat_state();
+        let (bass, beat, avg_energy, prev_look, cur_look, look_blend, elapsed_s) =
+            current_club_beat_state();
 
         if let Some((nr, ng, nb, new_int)) = compute_club_light_override(
             mode,
             hour,
-            station_vibe,
+            prev_look,
+            cur_look,
+            look_blend,
             x,
             y,
             z,
@@ -2588,11 +3195,8 @@ mod win64 {
             orig_int,
             ltype,
             bass,
-            air,
             beat,
             avg_energy,
-            step,
-            step_blend,
             elapsed_s,
         ) {
             let recolored = CLUB_LIGHT_RECOLORED.fetch_add(1, Ordering::Relaxed) + 1;
@@ -2786,22 +3390,18 @@ mod win64 {
                 }
                 if mode != 0 {
                     let hour = CLUB_GAME_HOUR.load(Ordering::Relaxed);
-                    let station_vibe = CLUB_STATION_VIBE.load(Ordering::Relaxed);
-                    let (_bass, air, beat, avg_energy, step, step_blend, elapsed_s) =
+                    let (_bass, _beat, _avg, prev_look, cur_look, look_blend, elapsed_s) =
                         current_club_beat_state();
                     if let Some(new_col) = compute_club_corona_color32(
                         mode,
                         hour,
-                        station_vibe,
+                        prev_look,
+                        cur_look,
+                        look_blend,
                         x,
                         y,
                         z,
                         color32,
-                        air,
-                        beat,
-                        avg_energy,
-                        step,
-                        step_blend,
                         elapsed_s,
                     ) {
                         final_col = new_col;
@@ -2995,6 +3595,7 @@ mod win64 {
         let mut emitter_voice_patched: usize = 0;
         let mut genre_patched: usize = 0;
         let mut club_lights_patched: usize = 0;
+        let mut club_video_patched: usize = 0;
         let mut voice_patched: usize = 0;
 
         unsafe {
@@ -3495,19 +4096,70 @@ mod win64 {
                     }
                 }
             }
+            {
+                let target_addr = base + RVA_BINK_OPEN_WRAPPER;
+                let tramp_bink_open = tramp_song.add(2496);
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 16);
+                if cur == EXPECTED_BINK_OPEN_WRAPPER_PROLOGUE {
+                    ORIG_BINK_OPEN_TRAMP.store(tramp_bink_open as u64, Ordering::Release);
+                    if patch_16_bytes(
+                        target_addr,
+                        hook_bink_open_wrapper as *const () as usize,
+                        tramp_bink_open,
+                    ) {
+                        BINK_OPEN_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        club_video_patched += 1;
+                    }
+                }
+            }
+            {
+                let target_addr = base + RVA_BW_MOVIE_UPDATE;
+                let tramp_bw_movie_update = tramp_song.add(2560);
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 14);
+                if cur == EXPECTED_BW_MOVIE_UPDATE_PROLOGUE {
+                    ORIG_BW_MOVIE_UPDATE_TRAMP
+                        .store(tramp_bw_movie_update as u64, Ordering::Release);
+                    if patch_14_bytes(
+                        target_addr,
+                        hook_bw_movie_update as *const () as usize,
+                        tramp_bw_movie_update,
+                    ) {
+                        BW_MOVIE_UPDATE_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        club_video_patched += 1;
+                    }
+                }
+            }
+            {
+                let target_addr = base + RVA_BW_MOVIE_DECODE;
+                let tramp_bw_movie_decode = tramp_song.add(2624);
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 19);
+                if cur == EXPECTED_BW_MOVIE_DECODE_PROLOGUE {
+                    ORIG_BW_MOVIE_DECODE_TRAMP
+                        .store(tramp_bw_movie_decode as u64, Ordering::Release);
+                    if patch_19_bytes(
+                        target_addr,
+                        hook_bw_movie_decode as *const () as usize,
+                        tramp_bw_movie_decode,
+                    ) {
+                        BW_MOVIE_DECODE_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        club_video_patched += 1;
+                    }
+                }
+            }
 
             let _ = FlushInstructionCache(GetCurrentProcess(), page, 4096);
             INSTALLED.store(true, Ordering::Release);
         }
         Ok(format!(
-            "vol_db={}, emitter_mute={}/{}, radio_voices={}/{}, dance_hooks={}/21, club_lights={}/7",
+            "vol_db={}, emitter_mute={}/{}, radio_voices={}/{}, dance_hooks={}/21, club_lights={}/7, club_video={}/3",
             vol_patched,
             if emitter_update_patched { emitter_voice_patched } else { 0 },
             EMITTER_VOICE_SITES.len(),
             voice_patched,
             RADIO_VOICE_SITES.len(),
             genre_patched,
-            club_lights_patched
+            club_lights_patched,
+            club_video_patched
         ))
     }
 
@@ -3637,6 +4289,23 @@ mod win64 {
                 CORONAS_REGISTER_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
                 &EXPECTED_CORONAS_REGISTER_PROLOGUE,
             );
+            restore_16_bytes(
+                BINK_OPEN_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_BINK_OPEN_WRAPPER_PROLOGUE,
+            );
+            restore_14_bytes(
+                BW_MOVIE_UPDATE_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_BW_MOVIE_UPDATE_PROLOGUE,
+            );
+            restore_19_bytes(
+                BW_MOVIE_DECODE_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_BW_MOVIE_DECODE_PROLOGUE,
+            );
+            for slot in 0..CLUB_SCREEN_COUNT {
+                CLUB_MOVIE_PTRS[slot].store(0, Ordering::Release);
+                CLUB_MOVIE_BINKS[slot].store(0, Ordering::Release);
+                CLUB_MOVIE_TOTAL_FRAMES[slot].store(0, Ordering::Release);
+            }
             let page = TRAMP_PAGE.swap(0, Ordering::AcqRel);
             if page != 0 {
                 let _ = VirtualFree(page as *mut c_void, 0, MEM_RELEASE);
@@ -3843,42 +4512,59 @@ mod tests {
         assert_eq!(club_moment(0.08, 0.10), ClubMoment::Calm);
         assert_eq!(club_moment(0.30, 0.25), ClubMoment::Groove);
         assert_eq!(club_moment(0.60, 0.30), ClubMoment::Drop);
-        assert_eq!(club_moment(0.20, 0.65), ClubMoment::Drop);
+        // Single kick spike must NOT trigger Drop flicker while average energy is low.
+        assert_eq!(club_moment(0.20, 0.90), ClubMoment::Groove);
     }
 
     #[test]
-    fn club_light_override_handles_auto_hour_station_and_verde_azul_split() {
+    fn club_light_override_handles_monochrome_splits_entrance_drift_and_strict_miku() {
         assert!(in_nine1nine_bounds(-686.5, 499.0, 6.0));
         assert!(!in_nine1nine_bounds(-661.1, 502.8, 2.8));
         // Mode 0 = OFF
-        assert!(compute_club_light_override(0, 23, 0, -680.0, 496.0, 7.0, 0.4, 0.1, 1.0, 10.0, 2, 0.5, 0.3, 0.5, 0.3, 0, 1.0, 1.0).is_none());
+        assert!(compute_club_light_override(0, 23, ClubLook::AllEmerald, ClubLook::AllEmerald, 1.0, -680.0, 496.0, 7.0, 0.4, 0.1, 1.0, 10.0, 2, 0.5, 0.3, 0.3, 1.0).is_none());
         // Outside NINE1NINE bounds (including alley cars at x ~ -661)
-        assert!(compute_club_light_override(3, 23, 0, -661.1, 502.8, 2.8, 1.0, 0.0, 0.0, 24.6, 2, 0.5, 0.3, 0.5, 0.3, 0, 1.0, 1.0).is_none());
-        // Warm amber sconce preserved in Mode 1 Calm/Groove
-        assert!(compute_club_light_override(1, 23, 1, -672.0, 498.0, 4.5, 1.0, 0.65, 0.2, 6.0, 1, 0.2, 0.1, 0.1, 0.25, 0, 1.0, 1.0).is_none());
-        // Mode 1 AUTO changes colors across game hours (Day 14h vs Sunset 19h vs Night 23h vs Afterhours 3h)
-        let day = compute_club_light_override(1, 14, 1, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
-        let sunset = compute_club_light_override(1, 19, 1, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
-        let night_anime = compute_club_light_override(1, 23, 1, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
-        let night_vip = compute_club_light_override(1, 23, 2, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
-        let night_funk = compute_club_light_override(1, 23, 4, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
-        let late = compute_club_light_override(1, 3, 1, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
-        assert_ne!((day.0, day.1, day.2), (sunset.0, sunset.1, sunset.2));
-        assert_ne!((sunset.0, sunset.1, sunset.2), (night_anime.0, night_anime.1, night_anime.2));
-        assert_ne!((night_anime.0, night_anime.1, night_anime.2), (late.0, late.1, late.2));
-        assert_ne!((night_anime.0, night_anime.1, night_anime.2), (night_vip.0, night_vip.1, night_vip.2));
-        assert_ne!((night_vip.0, night_vip.1, night_vip.2), (night_funk.0, night_funk.1, night_funk.2));
-        // Mode 3 (Verde + Azul Split): Left=GREEN, Right/Stairs/BarLED=BLUE, BarSign=GREEN
-        let (lr, lg, lb, _) = compute_club_light_override(3, 23, 0, -686.5, 499.0, 6.0, 0.41, 0.0, 1.0, 37381.6, 2, 0.3, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
+        assert!(compute_club_light_override(3, 23, ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, -661.1, 502.8, 2.8, 1.0, 0.0, 0.0, 24.6, 2, 0.5, 0.3, 0.3, 1.0).is_none());
+
+        // Strict Miku-only rule: 13_Anime (vibe=1) WITHOUT Miku cue (0) NEVER picks MikuSignature!
+        assert_ne!(select_club_look(1, 1, 0, 0, false, 5.0), ClubLook::MikuSignature);
+        assert_ne!(select_club_look(1, 1, 0, 1, false, 5.0), ClubLook::MikuSignature);
+        assert_ne!(select_club_look(1, 1, 0, 2, false, 5.0), ClubLook::MikuSignature);
+        // Genuine Miku track (cue=1/2/3) DOES pick MikuSignature!
+        assert_eq!(select_club_look(1, 1, 1, 0, false, 5.0), ClubLook::MikuSignature);
+        assert_eq!(select_club_look(1, 1, 2, 0, false, 5.0), ClubLook::MikuSignature);
+        assert_eq!(select_club_look(1, 1, 3, 0, false, 5.0), ClubLook::MikuSignature);
+        // Per-song track_seq rotates looks without repeating back-to-back
+        let l0 = select_club_look(1, 2, 0, 0, false, 5.0);
+        let l1 = select_club_look(1, 2, 0, 1, false, 5.0);
+        let l2 = select_club_look(1, 2, 0, 2, false, 5.0);
+        assert_ne!(l0, l1);
+        assert_ne!(l1, l2);
+
+        // Monochrome immersion: AllEmerald keeps left, right, and stage green
+        let em_l = compute_club_light_override(1, 23, ClubLook::AllEmerald, ClubLook::AllEmerald, 1.0, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.2, 0.0, 0.3, 1.0).unwrap();
+        let em_r = compute_club_light_override(1, 23, ClubLook::AllEmerald, ClubLook::AllEmerald, 1.0, -675.0, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.2, 0.0, 0.3, 1.0).unwrap();
+        assert!(em_l.1 > 0.8 && em_l.0 < 0.05 && em_r.1 > 0.8 && em_r.0 < 0.05);
+
+        // Monochrome immersion: AllCrimson keeps left and right red
+        let cr_l = compute_club_light_override(1, 23, ClubLook::AllCrimson, ClubLook::AllCrimson, 1.0, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.2, 0.0, 0.3, 1.0).unwrap();
+        let cr_r = compute_club_light_override(1, 23, ClubLook::AllCrimson, ClubLook::AllCrimson, 1.0, -675.0, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.2, 0.0, 0.3, 1.0).unwrap();
+        assert!(cr_l.0 > 0.8 && cr_l.1 < 0.1 && cr_r.0 > 0.8 && cr_r.1 < 0.1);
+
+        // Inside the club stays ROCK-STEADY over elapsed_s; entrance drifts smoothly!
+        let beam_t0 = club_zone_rgb_for_looks(ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, 23, ClubZone::LeftBeams, 0.0);
+        let beam_t5 = club_zone_rgb_for_looks(ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, 23, ClubZone::LeftBeams, 5.0);
+        assert_eq!(beam_t0, beam_t5);
+        let ent_t0 = club_zone_rgb_for_looks(ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, 23, ClubZone::BarSignAndLobby, 0.0);
+        let ent_t4 = club_zone_rgb_for_looks(ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, 23, ClubZone::BarSignAndLobby, 4.0);
+        assert_ne!(ent_t0, ent_t4);
+
+        // EmeraldIceSplit: Left=GREEN, Right/Stairs/VIP=BLUE
+        let (lr, lg, lb, _) = compute_club_light_override(3, 23, ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, -686.5, 499.0, 6.0, 0.41, 0.0, 1.0, 37381.6, 2, 0.3, 0.2, 0.3, 1.0).unwrap();
         assert!(lr < 0.01 && lg > 0.8 && lb < 0.4, "left got ({lr},{lg},{lb})");
-        let (rr, rg, rb, _) = compute_club_light_override(3, 23, 0, -675.0, 499.0, 6.0, 0.41, 0.0, 1.0, 37381.6, 2, 0.3, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
+        let (rr, rg, rb, _) = compute_club_light_override(3, 23, ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, -675.0, 499.0, 6.0, 0.41, 0.0, 1.0, 37381.6, 2, 0.3, 0.2, 0.3, 1.0).unwrap();
         assert!(rr < 0.01 && rb > 0.8 && rg < 0.5, "right got ({rr},{rg},{rb})");
-        let (sr, sg, sb, _) = compute_club_light_override(3, 23, 0, -674.0, 491.0, 6.2, 0.41, 0.0, 1.0, 10.0, 1, 0.3, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
+        let (sr, sg, sb, _) = compute_club_light_override(3, 23, ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, -674.0, 491.0, 6.2, 0.41, 0.0, 1.0, 10.0, 1, 0.3, 0.2, 0.3, 1.0).unwrap();
         assert!(sr < 0.01 && sb > 0.8 && sg < 0.5, "stairs got ({sr},{sg},{sb})");
-        let (br, bg, bb, _) = compute_club_light_override(3, 23, 0, -680.0, 485.0, 3.0, 1.0, 0.5, 0.1, 10.0, 4, 0.3, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
-        assert!(br < 0.01 && bb > 0.8 && bg < 0.5, "bar led got ({br},{bg},{bb})");
-        let (cr, cg, cb, _) = compute_club_light_override(3, 23, 0, -680.0, 485.0, 4.5, 1.0, 0.65, 0.2, 6.0, 1, 0.3, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
-        assert!(cr < 0.01 && cg > 0.8 && cb < 0.4, "bar sign got ({cr},{cg},{cb})");
     }
 
     #[test]
@@ -3890,19 +4576,120 @@ mod tests {
     }
 
     #[test]
-    fn club_corona_color32_recolors_club_flares_and_preserves_warm_sconces() {
+    fn club_corona_color32_recolors_club_flares_and_unifies_warm_sconces() {
         let purple_abgr = pack_color32_abgr(0.41, 0.0, 1.0, 0xC8);
         let warm_abgr = pack_color32_abgr(1.0, 0.65, 0.1, 0xAA);
         // Mode 0 = OFF
-        assert!(compute_club_corona_color32(0, 23, 0, -680.0, 496.0, 6.0, purple_abgr, 0.2, 0.5, 0.3, 0, 1.0, 1.0).is_none());
+        assert!(compute_club_corona_color32(0, 23, ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, -680.0, 496.0, 6.0, purple_abgr, 1.0).is_none());
         // Outside NINE1NINE bounds (including alley cars at x ~ -661)
-        assert!(compute_club_corona_color32(3, 23, 0, -661.3, 503.0, 2.9, purple_abgr, 0.2, 0.5, 0.3, 0, 1.0, 1.0).is_none());
-        // Warm amber sconce preserved in Mode 1 Calm/Groove
-        assert!(compute_club_corona_color32(1, 23, 1, -672.0, 498.0, 4.5, warm_abgr, 0.1, 0.1, 0.25, 0, 1.0, 1.0).is_none());
+        assert!(compute_club_corona_color32(3, 23, ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, -661.3, 503.0, 2.9, purple_abgr, 1.0).is_none());
+        // Warm amber sconce corona is unified with the zone color (no yellow lens clash!)
+        let warm_fixed = compute_club_corona_color32(1, 23, ClubLook::AllTurquoise, ClubLook::AllTurquoise, 1.0, -672.0, 498.0, 4.5, warm_abgr, 1.0).unwrap();
+        assert_eq!((warm_fixed >> 24) & 0xFF, 0xAA);
+        assert_ne!(warm_fixed, warm_abgr);
         // Mode 3 (Verde + Azul Split) matches beams: Left rail GREEN, Right rail BLUE
-        let c3_left = compute_club_corona_color32(3, 23, 0, -686.5, 499.0, 6.0, purple_abgr, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
-        assert_eq!(c3_left, pack_color32_abgr(0.0, 1.0, 0.25, 0xC8));
-        let c3_right = compute_club_corona_color32(3, 23, 0, -675.0, 499.0, 6.0, purple_abgr, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
-        assert_eq!(c3_right, pack_color32_abgr(0.0, 0.35, 1.0, 0xC8));
+        let c3_left = compute_club_corona_color32(3, 23, ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, -686.5, 499.0, 6.0, purple_abgr, 1.0).unwrap();
+        assert_eq!(c3_left, pack_color32_abgr(0.0, 1.0, 0.26, 0xC8));
+        let c3_right = compute_club_corona_color32(3, 23, ClubLook::EmeraldIceSplit, ClubLook::EmeraldIceSplit, 1.0, -675.0, 499.0, 6.0, purple_abgr, 1.0).unwrap();
+        assert_eq!(c3_right, pack_color32_abgr(0.0, 0.38, 1.0, 0xC8));
+    }
+
+    #[test]
+    fn tick_club_light_clock_produces_stable_smoothed_snapshot() {
+        crate::player::reset_live_beat();
+        CLUB_BEAT_LAST_MS.store(0, Ordering::Release);
+        CLUB_BEAT_STEP.store(0, Ordering::Release);
+        CLUB_LOOK_INIT.store(false, Ordering::Release);
+        tick_club_light_clock(0.016);
+        let b1 = f32::from_bits(CLUB_SNAP_BASS_BITS.load(Ordering::Acquire));
+        let avg1 = f32::from_bits(CLUB_SNAP_AVG_BITS.load(Ordering::Acquire));
+        let blend1 = f32::from_bits(CLUB_SNAP_LOOK_BLEND_BITS.load(Ordering::Acquire));
+        assert!(b1.is_finite() && (0.0..=1.0).contains(&b1));
+        assert!(avg1.is_finite() && (0.0..=1.0).contains(&avg1));
+        assert!(blend1.is_finite() && (0.0..=1.0).contains(&blend1));
+        assert_eq!(CLUB_SNAP_MOMENT.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn club_video_screen_names_and_theme_resolution_work() {
+        assert_eq!(classify_club_screen_name("common:/movies/set_dressing/DN03B_CLB_1_MAIN.bk2"), Some(0));
+        assert_eq!(classify_club_screen_name("DN03B_CLB_1_DJ.bk2"), Some(1));
+        assert_eq!(classify_club_screen_name("platform:/movies/dn03b_clb_1_small.bk2"), Some(2));
+        assert_eq!(classify_club_screen_name("DN03B_CLB_1_OUTSIDE"), Some(3));
+        assert_eq!(classify_club_screen_name("some_other_cutscene.bk2"), None);
+
+        // Mode 0 OFF -> stock_club (0) restores original GTA VI visuals
+        assert_eq!(resolve_active_club_video_theme(0, 2, 0, false, ClubLook::AllEmerald), 0);
+        // Mode 1 AUTO strict Miku rule: genuine Miku cues play Miku; non-Miku cues NEVER return 1/2/3!
+        assert_eq!(resolve_active_club_video_theme(1, 1, 0, false, ClubLook::MikuSignature), 1);
+        assert_eq!(resolve_active_club_video_theme(1, 2, 0, false, ClubLook::MikuSignature), 2);
+        assert_eq!(resolve_active_club_video_theme(1, 3, 0, false, ClubLook::MikuSignature), 3);
+        for look in [
+            ClubLook::AllEmerald,
+            ClubLook::AllCrimson,
+            ClubLook::AllTurquoise,
+            ClubLook::EmeraldIceSplit,
+            ClubLook::SapphireVioletSplit,
+            ClubLook::CyanMagentaSplit,
+            ClubLook::GoldCrimsonVip,
+        ] {
+            let t = resolve_active_club_video_theme(1, 0, 1, false, look);
+            assert!(!matches!(t, 1 | 2 | 3), "non-Miku look {look:?} must never pick Miku clip, got {t}");
+        }
+        // AllCrimson uses stock_club (0); calm GoldCrimsonVip downgrades to stock_club (0) instead of funk (6)
+        assert_eq!(resolve_active_club_video_theme(1, 0, 1, false, ClubLook::AllCrimson), 0);
+        assert_eq!(resolve_active_club_video_theme(1, 6, 1, true, ClubLook::GoldCrimsonVip), 0);
+        assert_eq!(resolve_active_club_video_theme(1, 6, 1, false, ClubLook::GoldCrimsonVip), 6);
+        // Manual modes
+        assert_eq!(resolve_active_club_video_theme(2, 0, 0, true, ClubLook::AllEmerald), 1);
+        assert_eq!(resolve_active_club_video_theme(3, 2, 0, true, ClubLook::AllEmerald), 4);
+        assert_eq!(resolve_active_club_video_theme(5, 2, 0, true, ClubLook::AllEmerald), 5);
+        assert_eq!(resolve_active_club_video_theme(5, 2, 1, true, ClubLook::AllEmerald), 0);
+        assert_eq!(resolve_active_club_video_theme(6, 2, 0, true, ClubLook::AllEmerald), 6);
+    }
+
+    #[test]
+    fn club_video_chapter_manifest_and_seek_logic_work() {
+        let tmp = std::env::temp_dir().join(format!("vw_clips_test_{}.json", std::process::id()));
+        let json = r#"{
+            "screens": {
+                "MAIN": { "anime_miku": [1, 240], "anime_mesmerizer": [243, 480], "vip_neon": [483, 720] },
+                "SMALL": { "anime_miku": [1, 240], "baile_funk": [723, 960] }
+            }
+        }"#;
+        std::fs::write(&tmp, json).unwrap();
+        let count = load_club_video_manifest(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(count, 5);
+
+        assert_eq!(resolve_club_chapter_range(0, 1, 960), (1, 240));
+        assert_eq!(resolve_club_chapter_range(0, 2, 960), (243, 480));
+        assert_eq!(resolve_club_chapter_range(0, 4, 960), (483, 720));
+        // Fallback chain: anime_beam (3) -> anime_miku (1)
+        assert_eq!(resolve_club_chapter_range(0, 3, 960), (1, 240));
+        // Unset theme falls back to full reel
+        assert_eq!(resolve_club_chapter_range(0, 5, 960), (1, 960));
+        // Clamp to total_frames
+        assert_eq!(resolve_club_chapter_range(2, 6, 900), (723, 900));
+
+        // Seek decisions
+        assert_eq!(should_seek_club_chapter(100, 1, 240, 960, 0), None);
+        assert_eq!(should_seek_club_chapter(240, 1, 240, 960, 0), Some(1));
+        assert_eq!(should_seek_club_chapter(100, 243, 480, 960, 0), Some(243));
+        assert_eq!(should_seek_club_chapter(500, 243, 480, 960, 0), Some(243));
+        // Full reel wraps only at final frame
+        assert_eq!(should_seek_club_chapter(100, 1, 960, 960, 0), None);
+        assert_eq!(should_seek_club_chapter(960, 1, 960, 960, 0), Some(1));
+        // Guards: pending goto & invalid frame
+        assert_eq!(should_seek_club_chapter(100, 243, 480, 960, 243), None);
+        assert_eq!(should_seek_club_chapter(0, 243, 480, 960, 0), None);
+        assert_eq!(should_seek_club_chapter(u32::MAX, 243, 480, 960, 0), None);
+
+        // Clean up global table so other tests start clean
+        for row in &CLUB_VIDEO_CHAPTERS {
+            for cell in row {
+                cell.store(0, Ordering::Release);
+            }
+        }
     }
 }
