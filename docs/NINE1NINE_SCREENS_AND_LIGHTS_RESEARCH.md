@@ -64,3 +64,51 @@ Replacing the club screens via **loose VFS overrides** (zero stock `.rpf` files 
 - Calling `TASK::CLEAR_PED_TASKS` or re-tasking nightclub peds caused dancers to abandon the dancefloor or remain displaced on stairs/ramps.
 - **Crowd density note:** empty or sparse crowds in NINE1NINE during daytime (e.g., `15:22–19:08`) are **vanilla GTA VI scheduling**, not a mod bug. Peak crowds populate naturally during night hours (`22:00–02:00`) after moving away/re-entering or reloading the save.
 - `native_meta.rs` (`dance_hooks = 21/21`) and `vicewaves.luau` never move or re-task NPCs.
+
+---
+
+## 5. Step-by-Step Playbook: Replace NINE1NINE Club Videos (ANY `.mp4` -> GTA VI 30 FPS `.bk2`)
+
+Use this exact checklist to swap all 4 club screens in minutes without modifying any stock `.rpf`:
+
+1. **Check `plugins/vise-vfs.ini`:** ensure:
+   ```ini
+   enabled = true
+   mods_dir = mods
+   allow_rpf_overrides = true
+   log_redirects = false
+   log_first_hits = true
+   ```
+2. **Use ONLY the proven VFS folder:**
+   `C:\Jogos_C\GTA_VI_Vodka\mods\common\movies\set_dressing\`
+   (Do **NOT** duplicate into `mods/movies/` or `mods/platform/movies/`.)
+3. **Prepare silent 30 FPS MJPEG `.avi` intermediates with `ffmpeg`** (`-an -r 30 -c:v mjpeg -q:v 2`) at the exact target dimensions:
+   - **`DN03B_CLB_1_MAIN.bk2` (`2048x1024` exact):** keep key visuals above the bottom ~15% (DJ silhouette covers it). When blending overlays or stage haze (`blend=all_mode=screen`), **ALWAYS convert both inputs to `format=gbrp` (true RGB) first**, then convert to `format=yuvj420p` at the end (blending in YUV shifts colors toward magenta!). Use subtle dark neon haze + `eq=brightness=-0.04:contrast=1.10:saturation=1.15`.
+   - **`DN03B_CLB_1_DJ.bk2` & `DN03B_CLB_1_OUTSIDE.bk2` (`2048x512` exact):** use **one single full-bleed video** (no split-screen/double videos and no black bars): composite a cosine-feathered `1366x512` sharp center (`edge = 180 px`, `x = 341`) over a `gblur=sigma=24` `2048x512` background taken from the same frame (`eq=brightness=-0.05`).
+   - **`DN03B_CLB_1_SMALL.bk2` (`512x384` exact):** wall TVs have aggressive HDR bloom — lower exposure with `eq=brightness=-0.10:gamma=0.82:contrast=1.10:saturation=1.12` over a dark neon haze.
+4. **Encode to native Bink 2 (`KB2n`, flags `0x1`) with RAD Video Tools** (`tools/radtools/unpacked/radvideo64.exe`, local only):
+   ```powershell
+   tools\radtools\unpacked\radvideo64.exe binkc <input>.avi <output>.bk2 /o /#
+   ```
+5. **Verify the 44-byte Bink 2 header** (`struct.unpack_from("<4sIIIIIIIII", data, 0)`):
+   - `magic == b"KB2n"`
+   - exact `w x h` matching the table in Section 1
+   - `fps_n / fps_d == 30 / 1`
+   - `flags == 0x1`
+6. **Deploy & restart GTA VI once:** copy all 4 `.bk2` files into `C:\Jogos_C\GTA_VI_Vodka\mods\common\movies\set_dressing\`, restart the game so Bink2 drops cached movies, and confirm in `vise.log`:
+   ```text
+   [vise-vfs] redirect common:/movies/set_dressing/DN03B_CLB_1_*.bk2
+   ```
+
+*(Local reference generator script: `tools/build_miku_bk2.py`, kept local outside GitHub.)*
+
+---
+
+## 6. Dead-Ends Already Ruled Out (Do NOT Retry)
+
+- **`rt_id = 35` + `GRAPHICS::_DRAW_SPRITE_WITH_UV("commonmenu", ...)`:** `_SKIP_DEFAULT_RENDER_TARGET_ON_ENTITY` only freezes the side wall TVs; RAGE9 requires `u64` texture hashes (not GTA V text names), and `MAIN` / `DJ` / `OUTSIDE` have `rt_num = 0` anyway.
+- **Floating 3D addon props (`mods/stream/addon/*.zdr` + `mods/textures/*.dgtex`):** clips NPCs and the VIP sofa, renders grey when `data/ttdb` is absent, and covers the native LED matrix shader instead of reusing it.
+- **Wrong VFS folders (`mods/movies/set_dressing/` and `mods/platform/movies/set_dressing/`):** ignored by the game; only `mods/common/movies/set_dressing/` redirects.
+- **Blending/screening in YUV instead of `format=gbrp`:** introduces a magenta color cast on overlays and stage haze.
+- **Non-exact dimensions (e.g. `2046x512`) or embedded audio tracks:** always output exact `2048x1024`, `2048x512`, `512x384` with `-an`.
+

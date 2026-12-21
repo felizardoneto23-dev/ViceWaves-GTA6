@@ -114,6 +114,16 @@ Download manual: <link do pack>
 No jogo: **F3** (ou **LB + D-Pad Cima**) abre a grade de radios.
 ```
 
+## Teloes e luzes da boate NINE1NINE (nota rapida)
+
+Guia completo (passo a passo, headers Bink 2, armadilhas ja descartadas e estado das luzes): **[docs/NINE1NINE_SCREENS_AND_LIGHTS_RESEARCH.md](docs/NINE1NINE_SCREENS_AND_LIGHTS_RESEARCH.md)**.
+
+- **Onde ficam os 4 videos reais (zero arquivo original modificado):** `C:\Jogos_C\GTA_VI_Vodka\mods\common\movies\set_dressing\` via `vise-vfs.asi` (`plugins\vise-vfs.ini`). **Nao** usar `mods\movies\` nem `mods\platform\movies\`.
+- **Arquivos e resolucoes exatas (30 FPS, `KB2n`, flags `0x1`, mudo `-an`):** `DN03B_CLB_1_MAIN.bk2` (`2048x1024`), `DN03B_CLB_1_DJ.bk2` (`2048x512`), `DN03B_CLB_1_SMALL.bk2` (`512x384`, reduzir brilho por causa do HDR/bloom), `DN03B_CLB_1_OUTSIDE.bk2` (`2048x512`).
+- **Receita rapida:** `ffmpeg` para `.avi` MJPEG (`-an -r 30 -c:v mjpeg -q:v 2`, usando `format=gbrp` ao misturar overlays/nevoa para nao puxar pro magenta) -> `tools\radtools\unpacked\radvideo64.exe binkc <in>.avi <out>.bk2 /o /#` -> reiniciar o jogo 1 vez.
+- **O que NAO repetir:** paineis 3D flutuantes (`mods/stream/addon/*.zdr` + `.dgtex`), sprites por nome de texto no `rt_id = 35` (`"commonmenu"`), ou misturas em YUV.
+- **Luzes e batida ao vivo:** `vicewaves_audio.asi` emite `vicewaves:beat` (~30 Hz, `bass`/`air`/`beat` no modo `ClubPA`); `luau/vicewaves_telao_scanner.luau` controla as 9 zonas RGB (`F8`, auto-ON Modo 1) e 2 holofotes de teto (`Shift+F8`, experimental). `luau/vicewaves_club_dancers.luau` fica neutralizado (stub de 6 linhas) preservando os NPCs originais.
+
 ## Historico rapido
 
 - v0.4.4: ultima release publicada em 16/12/2026.
