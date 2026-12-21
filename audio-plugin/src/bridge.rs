@@ -22,6 +22,11 @@ const HEADER_BYTES_WIRE: usize = 64;
 /// 12 tile canvases + 1 header + 1 footer + 1 toast = 15 active canvases (strictly <= VISE's 16 cap).
 pub const MAX_TILE_SLOTS: usize = 12;
 
+/// Up to 64 rendered wheel-station covers (`236x236` RGBA8 each, in `.bss`) so Luau can upload
+/// and swap the 16 fixed radio-wheel slots in-place via `vise.gameui.picture_rgba` without ever
+/// hitting VISE's 16-picture cap or `picture_release` refcount locks.
+pub const MAX_WHEEL_TILE_SLOTS: usize = 64;
+
 struct SyncBuffer<const N: usize>(UnsafeCell<[u8; N]>);
 unsafe impl<const N: usize> Sync for SyncBuffer<N> {}
 
@@ -95,6 +100,9 @@ static TILE_GENS: [AtomicU64; MAX_TILE_SLOTS] = [
     AtomicU64::new(0),
 ];
 
+static WHEEL_TILE_BANK: [SyncBuffer<TILE_BYTES>; MAX_WHEEL_TILE_SLOTS] =
+    [const { SyncBuffer::new() }; MAX_WHEEL_TILE_SLOTS];
+
 static HEADER_UI_SLOT: SyncBuffer<{ HEADER_BYTES * (UI_SS_MAX * UI_SS_MAX) as usize }> = SyncBuffer::new();
 static HEADER_UI_GEN: AtomicU64 = AtomicU64::new(0);
 
@@ -126,6 +134,16 @@ pub fn tile_surface_gen(slot: usize) -> u64 {
         return 0;
     }
     TILE_GENS[slot].load(Ordering::Acquire)
+}
+
+pub fn write_wheel_tile(idx: usize, rgba: &[u8]) {
+    if idx >= MAX_WHEEL_TILE_SLOTS || rgba.len() != TILE_BYTES {
+        return;
+    }
+    unsafe {
+        WHEEL_TILE_BANK[idx].write_raw(rgba);
+    }
+    fence(Ordering::Release);
 }
 
 pub fn write_header_surface(rgba: &[u8]) -> Option<u64> {
@@ -346,6 +364,11 @@ pub fn write_bridge_module(scripts_dir: &Path, uses_events: bool) -> std::io::Re
         .map(|slot| format!("\"{}\"", slot.addr_hex()))
         .collect();
 
+    let wheel_tile_addrs: Vec<String> = WHEEL_TILE_BANK
+        .iter()
+        .map(|slot| format!("\"{}\"", slot.addr_hex()))
+        .collect();
+
     let buf0_addrs: Vec<String> = BUF0.iter().map(|b| format!("\"{}\"", b.addr_hex())).collect();
     let buf1_addrs: Vec<String> = BUF1.iter().map(|b| format!("\"{}\"", b.addr_hex())).collect();
 
@@ -358,6 +381,7 @@ pub fn write_bridge_module(scripts_dir: &Path, uses_events: bool) -> std::io::Re
              buf1 = {{ {} }},\n\
              tile_dim = {},\n\
              tiles = {{ {} }},\n\
+             wheel_tiles = {{ {} }},\n\
              header_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
              footer_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
              toast_ui = {{ addr = \"{}\", w = {}, h = {} }},\n\
@@ -370,6 +394,7 @@ pub fn write_bridge_module(scripts_dir: &Path, uses_events: bool) -> std::io::Re
         buf1_addrs.join(", "),
         TILE_DIM,
         tile_addrs.join(", "),
+        wheel_tile_addrs.join(", "),
         HEADER_UI_SLOT.addr_hex(),
         HEADER_W,
         HEADER_H,
@@ -399,6 +424,7 @@ pub fn clear_bridge_module(scripts_dir: &Path) {
              buf1 = {} :: { string },\n\
              tile_dim = 236,\n\
              tiles = {} :: { string },\n\
+             wheel_tiles = {} :: { string },\n\
              header_ui = nil :: any,\n\
              footer_ui = nil :: any,\n\
              toast_ui = nil :: any,\n\
@@ -538,5 +564,47 @@ mod tests {
         assert!(wire.contains("WE=42|4660|10.00|20.00|3.00|0.750|1|7|1|8200|140|0.450|32|1200|-3.5|1.40|4500|-2.0|1.10\n"));
         assert!(wire.contains("ST|02_Treino_Academia|Treino Academia|Academia • BPM Alto & Hype|radio|#ff7a1a|1|"));
         publish_state(&snap);
+    }
+
+    #[test]
+    fn wheel_tile_bank_writes_and_exports_addresses() {
+        let mut rgba = vec![0x2Au8; TILE_BYTES];
+        rgba[0] = 0xDE;
+        rgba[1] = 0xAD;
+        rgba[2] = 0xBE;
+        rgba[3] = 0xEF;
+
+        write_wheel_tile(0, &rgba);
+        unsafe {
+            let buf = &*WHEEL_TILE_BANK[0].0.get();
+            assert_eq!(&buf[..4], &[0xDE, 0xAD, 0xBE, 0xEF]);
+            assert_eq!(buf[TILE_BYTES - 1], 0x2A);
+        }
+
+        // Wrong length and out-of-bounds must be harmless no-ops.
+        let bad = vec![0xFFu8; 16];
+        write_wheel_tile(0, &bad);
+        write_wheel_tile(MAX_WHEEL_TILE_SLOTS, &rgba);
+        unsafe {
+            let buf = &*WHEEL_TILE_BANK[0].0.get();
+            assert_eq!(&buf[..4], &[0xDE, 0xAD, 0xBE, 0xEF]);
+        }
+
+        let tmp = std::env::temp_dir().join(format!(
+            "vicewaves_bridge_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        write_bridge_module(&tmp, true).expect("write_bridge_module");
+        let generated = fs::read_to_string(tmp.join("lib").join("vicewaves_bridge.luau"))
+            .expect("read generated bridge");
+        let _ = fs::remove_dir_all(&tmp);
+
+        let line = generated
+            .lines()
+            .find(|l| l.trim_start().starts_with("wheel_tiles = {"))
+            .expect("wheel_tiles line present");
+        let count = line.matches("\"0x").count();
+        assert_eq!(count, MAX_WHEEL_TILE_SLOTS);
     }
 }

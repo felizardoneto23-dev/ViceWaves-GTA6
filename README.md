@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.7.1)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.7.2)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.7.1-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.7.2-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
@@ -20,7 +20,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.7.1-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.7.2-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
@@ -122,6 +122,16 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.7.2 — Correção Definitiva das Capas na Roda de Rádio
+
+- **Capas sempre visíveis em todos os modos da roda (`Q`):** corrigido o bug em que as capas das rádios modificadas desapareciam (mostrando capas originais do jogo / erro `out_of_memory`) ao alternar entre **4 Estações**, **Todas (Modificadas)**, **Original** e **Ao Vivo**.
+- **16 slots fixos atualizados *in-place* (`vw_slot_1..16`):** as capas da roda agora são atualizadas diretamente na mesma vaga via `vise.gameui.picture_rgba` lendo do banco RGBA em memória compartilhada (`wheel_tiles` no `vicewaves_audio.asi`), respeitando o limite de 16 imagens do VISE sem depender de `picture_release` (com fallback automático para `picture_load`).
+- **Troca limpa no `Q`, recarga no `F11` e ponte de memória:** cada troca no **`Q`** desvincula e limpa consistentemente todos os slots antes de montar o novo modo; o **`F11`** força a recarga das capas na roda; e `poll_memory_bridge` agora aceita até 6 chunks (`CHUNK_COUNT = 6`), igual ao plugin Rust.
+
+> O **Pack Completo v0.7.0** de músicas **não mudou** nesta atualização — não precisa baixar de novo!
 
 ---
 
@@ -311,7 +321,7 @@ cd audio-plugin
 cargo test
 cargo build --release
 cd ..
-.\tools\build-release.ps1 -Version 0.7.1
+.\tools\build-release.ps1 -Version 0.7.2
 ```
 
 ## Licença

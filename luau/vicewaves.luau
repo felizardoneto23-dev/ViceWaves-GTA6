@@ -147,6 +147,7 @@ type CanvasSlot = {
 
 type WheelSlotBinding = {
     slot: number,
+    wheel_pos: number,
     station_id: string,
     station_name: string,
     stock_hash: number,
@@ -1241,7 +1242,7 @@ local function poll_memory_bridge()
     end
     local active_buf = tonumber(parts[2])
     local chunks = tonumber(parts[3])
-    if active_buf == nil or chunks == nil or chunks < 1 or chunks > 4 then
+    if active_buf == nil or chunks == nil or chunks < 1 or chunks > 6 then
         return
     end
     local addrs = if active_buf == 0 then bridge_info.buf0 else bridge_info.buf1
@@ -1299,45 +1300,128 @@ local function ensure_stock_hash_table(): { [number]: string }
     return map
 end
 
-local function load_wheel_pic(g: any, tile_idx: number): string?
-    if loaded_wheel_pics[tile_idx] ~= nil then
-        return loaded_wheel_pics[tile_idx]
+-- Capas da roda: o VISE tem um limite fixo de 16 vagas de imagem e o picture_release falha quando
+-- a roda nativa ainda segura referencia da textura. Usando 16 nomes fixos ("vw_slot_1..16") com
+-- vise.gameui.picture_rgba, cada troca de radio ou de modo (Q) sobrescreve a textura da propria
+-- vaga no lugar (in-place) sem precisar liberar nem estourar o limite de 16 imagens.
+local function load_wheel_pic(g: any, wheel_pos: number, tile_idx: number): string?
+    if type(g) ~= "table" or wheel_pos < 1 or wheel_pos > #WHEEL_SLOT_ORDER then
+        return nil
     end
-    if type(g) ~= "table" or type(g.picture_load) ~= "function" then
+    if loaded_wheel_pics[wheel_pos] ~= nil
+        and type(Guard.wheel_slot_tile) == "table"
+        and Guard.wheel_slot_tile[wheel_pos] == tile_idx
+    then
+        return loaded_wheel_pics[wheel_pos]
+    end
+
+    -- Caminho principal: atualizacao in-place via vise.gameui.picture_rgba lendo do banco em memoria.
+    if type(g.picture_rgba) == "function"
+        and bridge_info ~= nil
+        and type(bridge_info.wheel_tiles) == "table"
+        and type(vise.memory) == "table"
+    then
+        local addr_hex = bridge_info.wheel_tiles[tile_idx + 1]
+        local base = if type(addr_hex) == "string" then tonumber(addr_hex) else nil
+        if base ~= nil then
+            local dim = if type(bridge_info.tile_dim) == "number" then math.floor(bridge_info.tile_dim) else 236
+            local total_bytes = dim * dim * 4
+            local ok_buf = pcall(function()
+                if scratch_buf == nil or buffer.len(scratch_buf :: buffer) ~= total_bytes then
+                    scratch_buf = nil
+                    scratch_buf = buffer.create(total_bytes)
+                end
+            end)
+            if not ok_buf or scratch_buf == nil then
+                if type(Guard.pic_err_logged) ~= "table" then
+                    Guard.pic_err_logged = {}
+                end
+                if not Guard.pic_err_logged[wheel_pos] then
+                    Guard.pic_err_logged[wheel_pos] = true
+                    vise.log(string.format("ViceWaves wheel: aviso buffer(%dx%d) para vaga %d falhou", dim, dim, wheel_pos))
+                end
+                return nil
+            end
+            local pixels = scratch_buf :: buffer
+            local off = 0
+            local read_ok = true
+            while off < total_bytes do
+                local n = math.min(4096, total_bytes - off)
+                local ok_read, chunk = pcall(vise.memory.read, base + off, n)
+                if not ok_read or chunk == nil or buffer.len(chunk) < n then
+                    read_ok = false
+                    break
+                end
+                buffer.copy(pixels, off, chunk, 0, n)
+                off += n
+            end
+            if not read_ok then
+                if type(Guard.pic_err_logged) ~= "table" then
+                    Guard.pic_err_logged = {}
+                end
+                if not Guard.pic_err_logged[wheel_pos] then
+                    Guard.pic_err_logged[wheel_pos] = true
+                    vise.log(string.format("ViceWaves wheel: aviso leitura RGBA da capa tile_%d para vw_slot_%d", tile_idx, wheel_pos))
+                end
+                return nil
+            end
+            local slot_name = string.format("vw_slot_%d", wheel_pos)
+            local ok_p, key_or_false, pic_err = pcall(g.picture_rgba, slot_name, dim, dim, pixels)
+            if ok_p and type(key_or_false) == "string" then
+                loaded_wheel_pics[wheel_pos] = key_or_false
+                if type(Guard.wheel_slot_tile) ~= "table" then
+                    Guard.wheel_slot_tile = {}
+                end
+                Guard.wheel_slot_tile[wheel_pos] = tile_idx
+                if type(Guard.pic_err_logged) == "table" then
+                    Guard.pic_err_logged[wheel_pos] = nil
+                end
+                return key_or_false
+            end
+            if type(Guard.pic_err_logged) ~= "table" then
+                Guard.pic_err_logged = {}
+            end
+            if not Guard.pic_err_logged[wheel_pos] then
+                Guard.pic_err_logged[wheel_pos] = true
+                vise.log(string.format(
+                    "ViceWaves wheel: aviso picture_rgba(%s, tile_%d): %s",
+                    slot_name,
+                    tile_idx,
+                    tostring(if ok_p then pic_err else key_or_false)
+                ))
+            end
+            return nil
+        end
+    end
+
+    -- Fallback para plugin .asi antigo sem `wheel_tiles`: carrega PNG pelo picture_load.
+    if type(g.picture_load) ~= "function" then
         return nil
     end
     local rel = string.format("vicewaves_tiles/tile_%d.png", tile_idx)
     local tex = string.format("vw_wheel_%d", tile_idx)
     local ok_p, key_or_false, pic_err = pcall(g.picture_load, rel, tex)
     if ok_p and type(key_or_false) == "string" then
-        loaded_wheel_pics[tile_idx] = key_or_false
+        loaded_wheel_pics[wheel_pos] = key_or_false
+        if type(Guard.wheel_slot_tile) ~= "table" then
+            Guard.wheel_slot_tile = {}
+        end
+        Guard.wheel_slot_tile[wheel_pos] = tile_idx
+        if type(Guard.pic_err_logged) == "table" then
+            Guard.pic_err_logged[wheel_pos] = nil
+        end
         return key_or_false
     end
-    if type(g.picture_release) == "function" then
-        local in_use: { [string]: boolean } = {}
-        for _, b in pairs(wheel_by_slot) do
-            if type(b.pic_key) == "string" then
-                in_use[b.pic_key] = true
-            end
-        end
-        local freed = false
-        for tidx, pk in pairs(loaded_wheel_pics) do
-            if not in_use[pk] then
-                pcall(g.picture_release, pk)
-                loaded_wheel_pics[tidx] = nil
-                freed = true
-            end
-        end
-        if freed then
-            ok_p, key_or_false, pic_err = pcall(g.picture_load, rel, tex)
-            if ok_p and type(key_or_false) == "string" then
-                loaded_wheel_pics[tile_idx] = key_or_false
-                return key_or_false
-            end
-        end
+    if type(Guard.pic_err_logged) ~= "table" then
+        Guard.pic_err_logged = {}
     end
-    if pic_err ~= nil then
-        vise.log(string.format("ViceWaves wheel: aviso picture_load(%s): %s", rel, tostring(pic_err)))
+    if not Guard.pic_err_logged[wheel_pos] then
+        Guard.pic_err_logged[wheel_pos] = true
+        vise.log(string.format(
+            "ViceWaves wheel: aviso picture_load(%s): %s",
+            rel,
+            tostring(if ok_p then pic_err else key_or_false)
+        ))
     end
     return nil
 end
@@ -1414,20 +1498,15 @@ local function try_setup_native_wheel(dt: number)
         return
     end
     if wheel_setup_done then
+        -- Fica de olho em capas que faltaram ou precisam ser atualizadas (ex.: apos F11).
         if (Guard.pic_retry_left or 0) > 0 then
             Guard.pic_retry_timer = (Guard.pic_retry_timer or 1.0) - dt
             if Guard.pic_retry_timer <= 0 then
                 Guard.pic_retry_timer = 1.0
                 Guard.pic_retry_left = (Guard.pic_retry_left or 1) - 1
                 local g_r: any = (vise :: any).gameui
-                if type(g_r) == "table" and type(g_r.picture_release) == "function" and type(Guard.pending_pic_releases) == "table" then
-                    for _, pk in ipairs(Guard.pending_pic_releases) do
-                        pcall(g_r.picture_release, pk)
-                    end
-                    Guard.pending_pic_releases = nil
-                end
                 local missing = 0
-                if type(g_r) == "table" and type(g_r.picture_load) == "function" then
+                if type(g_r) == "table" and (type(g_r.picture_rgba) == "function" or type(g_r.picture_load) == "function") then
                     for _, binding in pairs(wheel_by_slot) do
                         if binding.pic_key == nil and binding.stock_name ~= nil then
                             missing += 1
@@ -1439,7 +1518,7 @@ local function try_setup_native_wheel(dt: number)
                                 end
                             end
                             if tidx >= 0 then
-                                local pk = load_wheel_pic(g_r, tidx)
+                                local pk = load_wheel_pic(g_r, binding.wheel_pos, tidx)
                                 if pk ~= nil then
                                     binding.pic_key = pk
                                     if type(g_r.picture_bind) == "function" then
@@ -1453,6 +1532,10 @@ local function try_setup_native_wheel(dt: number)
                 end
                 if missing == 0 then
                     Guard.pic_retry_left = 0
+                    if type(Guard.pic_err_logged) == "table" and next(Guard.pic_err_logged) ~= nil then
+                        Guard.pic_err_logged = nil
+                        vise.log("ViceWaves wheel: todas as capas do mod de volta na roda")
+                    end
                 end
             end
         end
@@ -1578,12 +1661,6 @@ local function try_setup_native_wheel(dt: number)
     end
 
     local lookup = ensure_stock_hash_table()
-    if type(g.picture_release) == "function" and type(Guard.pending_pic_releases) == "table" then
-        for _, pk in ipairs(Guard.pending_pic_releases) do
-            pcall(g.picture_release, pk)
-        end
-        Guard.pending_pic_releases = nil
-    end
     local registered_any = false
     -- Uma estacao por vez, com intervalo: se uma vaga derrubar o jogo, o log mostra qual foi.
     local added_this_pass = false
@@ -1613,8 +1690,8 @@ local function try_setup_native_wheel(dt: number)
             local hash_num = if ok_h and type(stock_hash) == "number" then stock_hash else 0
             local stock_name = if hash_num ~= 0 then lookup[hash_num] else nil
 
-            -- Load 256x256 PNG exported by plugins/vicewaves_audio.asi (always <= 512px)
-            local pic_key = load_wheel_pic(g, tile_idx)
+            -- Update fixed wheel slot `vw_slot_<i>` in-place via `picture_rgba` (fallback: `picture_load`)
+            local pic_key = load_wheel_pic(g, i, tile_idx)
 
             local ok_add, id_or_false, add_err
             if slot >= WHEEL_PUBLISH_MIN_SLOT then
@@ -1645,6 +1722,7 @@ local function try_setup_native_wheel(dt: number)
 
                 local binding: WheelSlotBinding = {
                     slot = slot,
+                    wheel_pos = i,
                     station_id = st.id,
                     station_name = st.name,
                     stock_hash = hash_num,
@@ -1758,28 +1836,9 @@ end
 local function apply_binding_visuals(g: any, binding: WheelSlotBinding, st: StationSummary)
     binding.station_id = st.id
     binding.station_name = st.name
-
-    local old_pk = binding.pic_key
     binding.pic_key = nil
-    if old_pk ~= nil and type(g.picture_release) == "function" then
-        local still_used = false
-        for _, other in pairs(wheel_by_slot) do
-            if other.pic_key == old_pk then
-                still_used = true
-                break
-            end
-        end
-        if not still_used then
-            pcall(g.picture_release, old_pk)
-            for tidx, pk in pairs(loaded_wheel_pics) do
-                if pk == old_pk then
-                    loaded_wheel_pics[tidx] = nil
-                end
-            end
-        end
-    end
 
-    local pic_key = load_wheel_pic(g, station_index_zero_based(st.id))
+    local pic_key = load_wheel_pic(g, binding.wheel_pos, station_index_zero_based(st.id))
     if pic_key ~= nil then
         binding.pic_key = pic_key
         if binding.stock_name ~= nil and type(g.picture_bind) == "function" then
@@ -2905,8 +2964,8 @@ local function restore_native_wheel_labels()
     local g: any = (vise :: any).gameui
     local hashes: { number } = {}
     for _, binding in pairs(wheel_by_slot) do
-        if type(g) == "table" and type(g.picture_load) == "function" then
-            local pic_key = load_wheel_pic(g, station_index_zero_based(binding.station_id))
+        if type(g) == "table" and (type(g.picture_rgba) == "function" or type(g.picture_load) == "function") then
+            local pic_key = load_wheel_pic(g, binding.wheel_pos, station_index_zero_based(binding.station_id))
             if pic_key ~= nil then
                 binding.pic_key = pic_key
                 if binding.stock_name ~= nil and type(g.picture_bind) == "function" then
@@ -5257,59 +5316,35 @@ local function handle_input()
             else "quatro"
         state.wheel_mode = modo
         vise.storage.set("wheel_mode", modo)
-        local antes = MAX_WHEEL_STATIONS
         MAX_WHEEL_STATIONS = if modo == "todas" or modo == "mundo" then #WHEEL_SLOT_ORDER
             elseif modo == "quatro" then 4
             else 0
-        local switching_live = (prev_mode == "mundo") ~= (modo == "mundo")
         local g: any = (vise :: any).gameui
-        local clear_from = if switching_live then 1 else (MAX_WHEEL_STATIONS + 1)
-        if clear_from <= #WHEEL_SLOT_ORDER then
-            for i = clear_from, #WHEEL_SLOT_ORDER do
-                local sl = wheel_slot_at(i)
-                local b = wheel_by_slot[sl]
-                if b ~= nil then
-                    if b.stock_hash ~= 0 then
-                        pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "u32->b", b.stock_hash)
-                        wheel_by_hash[b.stock_hash] = nil
-                    end
-                    if b.stock_name ~= nil and type(g) == "table" and type(g.picture_bind) == "function" then
-                        pcall(g.picture_bind, vise.mm3_64(WHEEL_PICTURE_NAME_FIX[b.stock_name] or b.stock_name), nil)
-                    end
-                    wheel_by_slot[sl] = nil
-                end
-            end
-            if type(g) == "table" and type(g.picture_release) == "function" then
-                local in_use: { [string]: boolean } = {}
-                for _, b in pairs(wheel_by_slot) do
-                    if type(b.pic_key) == "string" then
-                        in_use[b.pic_key] = true
-                    end
-                end
-                for tidx, pk in pairs(loaded_wheel_pics) do
-                    if not in_use[pk] then
-                        pcall(g.picture_release, pk)
-                        if type(Guard.pending_pic_releases) ~= "table" then
-                            Guard.pending_pic_releases = {}
-                        end
-                        table.insert(Guard.pending_pic_releases, pk)
-                        loaded_wheel_pics[tidx] = nil
-                    end
-                end
-            end
-            local hashes: { number } = {}
-            for _, b in pairs(wheel_by_slot) do
+        -- Sempre desliga todos os slots antes de remontar o modo escolhido; as texturas
+        -- `vw_slot_1..16` ficam estacionadas na tabela de 16 vagas e sao sobrescritas in-place.
+        for i = 1, #WHEEL_SLOT_ORDER do
+            local sl = wheel_slot_at(i)
+            local b = wheel_by_slot[sl]
+            if b ~= nil then
                 if b.stock_hash ~= 0 then
-                    table.insert(hashes, b.stock_hash)
+                    pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "u32->b", b.stock_hash)
+                    wheel_by_hash[b.stock_hash] = nil
                 end
+                if b.stock_name ~= nil and type(g) == "table" and type(g.picture_bind) == "function" then
+                    pcall(g.picture_bind, vise.mm3_64(WHEEL_PICTURE_NAME_FIX[b.stock_name] or b.stock_name), nil)
+                end
+                wheel_by_slot[sl] = nil
             end
-            emit_cmd({ action = "set_wheel_meta", hashes = hashes })
         end
-        if MAX_WHEEL_STATIONS > 0 and (switching_live or MAX_WHEEL_STATIONS > antes) then
+        Guard.pic_err_logged = nil
+        emit_cmd({ action = "set_wheel_meta", hashes = {} })
+        if MAX_WHEEL_STATIONS > 0 then
             wheel_setup_done = false
-            wheel_retry_timer = if switching_live then 0.60 else 0.25
-            Guard.pic_retry_left = 4
+            wheel_retry_timer = 0.25
+            Guard.pic_retry_left = 15
             Guard.pic_retry_timer = 1.0
+        else
+            wheel_setup_done = true
         end
         emit_ui_state()
         emit_cmd({
@@ -5340,6 +5375,15 @@ local function handle_input()
             })
         end
     elseif key_pressed("F11") then
+        Guard.wheel_slot_tile = nil
+        Guard.pic_err_logged = nil
+        if MAX_WHEEL_STATIONS > 0 then
+            for _, b in pairs(wheel_by_slot) do
+                b.pic_key = nil
+            end
+            Guard.pic_retry_left = 10
+            Guard.pic_retry_timer = 1.5
+        end
         emit_cmd({ action = "rescan" })
     end
 end
@@ -5661,6 +5705,9 @@ vise.on_unload(function(reason: string)
             end
         end
         for _, binding in pairs(wheel_by_slot) do
+            if binding.stock_name ~= nil and type(g) == "table" and type(g.picture_bind) == "function" then
+                pcall(g.picture_bind, vise.mm3_64(WHEEL_PICTURE_NAME_FIX[binding.stock_name] or binding.stock_name), nil)
+            end
             if binding.vise_id > 0 and type(g) == "table" and type(g.radio) == "table" and type(g.radio.station_remove) == "function" then
                 pcall(g.radio.station_remove, binding.vise_id)
             end
@@ -5674,6 +5721,7 @@ vise.on_unload(function(reason: string)
             end
         end
         loaded_wheel_pics = {}
+        Guard.wheel_slot_tile = nil
     end
     if reason == "removed" or reason == "shutdown" then
         emit_cmd({ action = "stop" })

@@ -4109,6 +4109,7 @@ impl EngineState {
                 &st.accent,
                 st.is_live,
             );
+            crate::bridge::write_wheel_tile(idx, tile.as_raw());
             let _ = tile.save(out_dir.join(format!("tile_{idx}.png")));
         }
     }

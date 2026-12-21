@@ -6,6 +6,7 @@ return {
     buf1 = {} :: { string },
     tile_dim = 256,
     tiles = {} :: { string },
+    wheel_tiles = {} :: { string },
     header_ui = nil :: any,
     footer_ui = nil :: any,
     toast_ui = nil :: any,
