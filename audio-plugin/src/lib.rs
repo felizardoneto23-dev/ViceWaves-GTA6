@@ -25,7 +25,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use vise_abi::{
@@ -35,11 +35,15 @@ use vise_abi::{
 };
 
 const PLUGIN_NAME: &[u8] = b"ViceWaves Audio";
-const PLUGIN_VERSION: &[u8] = b"0.6.0";
+const PLUGIN_VERSION: &[u8] = b"0.6.2";
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
 const EVENT_STATE: &str = "vicewaves:state";
+const EVENT_BEAT: &str = "vicewaves:beat";
+
+static BEAT_TICK: AtomicU32 = AtomicU32::new(0);
+static BEAT_WAS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Max automatic engine restarts inside [`RESTART_WINDOW`] before giving up (until reload).
 const MAX_RESTARTS: usize = 3;
@@ -368,6 +372,27 @@ extern "C" fn on_tick(_user: *mut c_void, _dt_seconds: f64) {
                             ViseStrView::from_str_borrowed(&json),
                             VISE_EVENT_EMIT_DEFERRED | VISE_EVENT_EMIT_EXCLUDE_SELF,
                         );
+                    }
+                }
+            }
+            if BEAT_TICK.fetch_add(1, Ordering::Relaxed) % 2 == 0 {
+                let (bass, air, beat) = player::latest_live_beat();
+                let active = bass > 0.005 || air > 0.005 || beat > 0.005;
+                let was_active = BEAT_WAS_ACTIVE.swap(active, Ordering::Relaxed);
+                if active || was_active {
+                    let bjson = format!(
+                        "{{\"bass\":{bass:.3},\"air\":{air:.3},\"beat\":{beat:.3}}}"
+                    );
+                    unsafe {
+                        let host13 = &*(host_ptr as *const ViseHostApiV13);
+                        if let Some(emit) = host13.emit_event {
+                            emit(
+                                host13.v11.ctx,
+                                ViseStrView::from_str_borrowed(EVENT_BEAT),
+                                ViseStrView::from_str_borrowed(&bjson),
+                                VISE_EVENT_EMIT_DEFERRED | VISE_EVENT_EMIT_EXCLUDE_SELF,
+                            );
+                        }
                     }
                 }
             }

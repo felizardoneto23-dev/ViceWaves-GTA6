@@ -32,6 +32,27 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+/// Lock-free real-time nightclub beat telemetry (`0.0..1.0` packed as `f32::to_bits`).
+static LIVE_CLUB_BASS: AtomicU32 = AtomicU32::new(0);
+static LIVE_CLUB_AIR: AtomicU32 = AtomicU32::new(0);
+static LIVE_CLUB_BEAT: AtomicU32 = AtomicU32::new(0);
+
+#[inline]
+pub fn latest_live_beat() -> (f32, f32, f32) {
+    (
+        f32::from_bits(LIVE_CLUB_BASS.load(Ordering::Relaxed)).clamp(0.0, 1.0),
+        f32::from_bits(LIVE_CLUB_AIR.load(Ordering::Relaxed)).clamp(0.0, 1.0),
+        f32::from_bits(LIVE_CLUB_BEAT.load(Ordering::Relaxed)).clamp(0.0, 1.0),
+    )
+}
+
+#[inline]
+pub fn reset_live_beat() {
+    LIVE_CLUB_BASS.store(0, Ordering::Relaxed);
+    LIVE_CLUB_AIR.store(0, Ordering::Relaxed);
+    LIVE_CLUB_BEAT.store(0, Ordering::Relaxed);
+}
+
 /// Lock-free real-time 3D spatial audio parameters (`pan` in `-1..+1`, `muffle` in `0..1`, `gain` in `0..1.25`,
 /// `acoustic_mode`: `0 = CarCabin`, `1 = ClubPA`, `2 = SmallSpeaker`, `reverb` in `0..0.45`)
 /// shared between the engine command handler and the active `rodio` playback stream.
@@ -1989,6 +2010,12 @@ struct SpatialSource<S> {
     short_rms_sq: f32,
     body_rms_sq: f32,
     dip_frames: u32,
+    beat_fast_sub: f32,
+    beat_slow_sub: f32,
+    beat_air_env: f32,
+    beat_pulse: f32,
+    beat_decim: u16,
+    beat_was_club: bool,
 }
 
 impl<S: Source<Item = f32>> SpatialSource<S> {
@@ -2083,6 +2110,20 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             short_rms_sq: AGC_TARGET_KMS,
             body_rms_sq: AGC_TARGET_KMS,
             dip_frames: 0,
+            beat_fast_sub: 0.0,
+            beat_slow_sub: 0.0,
+            beat_air_env: 0.0,
+            beat_pulse: 0.0,
+            beat_decim: 0,
+            beat_was_club: false,
+        }
+    }
+}
+
+impl<S> Drop for SpatialSource<S> {
+    fn drop(&mut self) {
+        if self.beat_was_club {
+            reset_live_beat();
         }
     }
 }
@@ -2773,6 +2814,31 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                 norm_l = soft_limit(norm_l * (1.0 - rev_mix * 0.22) + wet_l * rev_mix);
                 norm_r = soft_limit(norm_r * (1.0 - rev_mix * 0.22) + wet_r * rev_mix);
             }
+
+            // Lock-free real-time club beat & sub-bass telemetry for lighting sync.
+            let sub_abs = norm_sub_mono.abs();
+            let air_abs = 0.5 * (club_air_hi_l.abs() + club_air_hi_r.abs());
+            self.beat_fast_sub += (sub_abs - self.beat_fast_sub) * 0.0025;
+            self.beat_slow_sub += (sub_abs - self.beat_slow_sub) * 0.00018;
+            self.beat_air_env += (air_abs - self.beat_air_env) * 0.0018;
+            self.beat_pulse *= 0.99975;
+            if self.beat_fast_sub > self.beat_slow_sub * 1.26 && self.beat_fast_sub > 0.045 {
+                let ratio = self.beat_fast_sub / self.beat_slow_sub.max(0.02);
+                let kick = ((ratio - 1.0) * 1.4).clamp(0.0, 1.0);
+                if kick > self.beat_pulse {
+                    self.beat_pulse = kick;
+                }
+            }
+            self.beat_was_club = true;
+            self.beat_decim = self.beat_decim.wrapping_add(1);
+            if self.beat_decim >= 512 {
+                self.beat_decim = 0;
+                let bass_n = (self.beat_fast_sub * 2.8).clamp(0.0, 1.0);
+                let air_n = (self.beat_air_env * 4.5).clamp(0.0, 1.0);
+                LIVE_CLUB_BASS.store(bass_n.to_bits(), Ordering::Relaxed);
+                LIVE_CLUB_AIR.store(air_n.to_bits(), Ordering::Relaxed);
+                LIVE_CLUB_BEAT.store(self.beat_pulse.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+            }
         } else if target_mode == 2 {
             // Physical table-radio / portable speaker shaping: warm midrange presence + near-mono point source.
             let mid_scale = self.norm_gain * fade_gain * 0.22;
@@ -2835,6 +2901,16 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                 norm_l = soft_limit(norm_l * (1.0 - rev_mix * 0.08) + wet_l * rev_mix);
                 norm_r = soft_limit(norm_r * (1.0 - rev_mix * 0.08) + wet_r * rev_mix);
             }
+        }
+
+        if target_mode != 1 && self.beat_was_club {
+            self.beat_was_club = false;
+            self.beat_fast_sub = 0.0;
+            self.beat_slow_sub = 0.0;
+            self.beat_air_env = 0.0;
+            self.beat_pulse = 0.0;
+            self.beat_decim = 0;
+            reset_live_beat();
         }
 
         // Real-time Broadcast FM v2 voice-activity envelope + Vocal-Pocket EQ + radialista pause swell.
@@ -9541,6 +9617,40 @@ mod tests {
             wall_sub_r > wall_sub_l * 0.18 && wall_sub_r > 0.04 && wall_sub_l > 0.05,
             "expected strong mono sub bleed through wall (L={wall_sub_l:.4}, R={wall_sub_r:.4})"
         );
+    }
+
+    #[test]
+    fn club_pa_live_beat_detector_spikes_on_bass_kicks() {
+        reset_live_beat();
+        let sr = 48_000u32;
+        let frames = sr as usize; // 1.0s with repeating 60 Hz kick bursts
+        let mut data = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let phase = i % (sr as usize / 2); // 120 BPM kick every 0.5s
+            let env = if phase < 6_000 { 0.85 * (1.0 - phase as f32 / 6_000.0) } else { 0.0 };
+            let s = (std::f32::consts::TAU * 60.0 * i as f32 / sr as f32).sin() * env;
+            data.push(s);
+            data.push(s);
+        }
+        let ctrl = Arc::new(SpatialControl::new());
+        ctrl.set_full(0.0, 0.0, 1.0, 1, 0.0);
+        let mut src = SpatialSource::new(VecStereoSource::new(data, sr), ctrl, 0.0, 1.0, false);
+        src.static_gain = true;
+        let mut peak_bass = 0.0f32;
+        let mut peak_beat = 0.0f32;
+        for (idx, _sample) in src.by_ref().enumerate() {
+            if idx % 1024 == 0 {
+                let (b, _a, k) = latest_live_beat();
+                peak_bass = peak_bass.max(b);
+                peak_beat = peak_beat.max(k);
+            }
+        }
+        assert!(
+            peak_bass > 0.15 && peak_beat > 0.25,
+            "expected live club beat spike on 60Hz kicks (bass={peak_bass:.3}, beat={peak_beat:.3})"
+        );
+        drop(src);
+        assert_eq!(latest_live_beat(), (0.0, 0.0, 0.0));
     }
 
     #[test]
