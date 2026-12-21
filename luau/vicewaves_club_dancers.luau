@@ -344,6 +344,21 @@ local function emit_pose_rate(h: string, rate: number)
     end
 end
 
+-- Em vez de `CLEAR_PED_TASKS` (que apaga o cenario da balada e faz o NPC ir embora pela porta),
+-- devolvemos um groove calmo nativo de pista para manter o NPC dancando no local.
+local function return_to_calm_club_groove(h: string)
+    if not vise.native.handle_valid(h) then
+        return
+    end
+    local calm_hash = if math.random() < 0.5 then 0x431C74E2 else 0x24B4D1A8 -- techno_low / hiphop_low
+    pcall(
+        vise.native.call,
+        "TASK::TASK_START_SCENARIO_IN_PLACE_HASH",
+        "h,u32,i32,b,u32,f32,b->",
+        h, calm_hash, -1, true, 0, get_heading(h), false
+    )
+end
+
 local function stop_dancer(h: string, send_to_rest: boolean)
     local entry = active_dancers[h]
     if entry ~= nil then
@@ -356,8 +371,8 @@ local function stop_dancer(h: string, send_to_rest: boolean)
             if #h == 16 then
                 pcall(vise.events.emit, "vi_emotes:pose", { cmd = "stop", ped = hex_handle(h) })
             end
-        elseif vise.native.handle_valid(h) then
-            pcall(vise.native.call, "TASK::CLEAR_PED_TASKS", "h,b->", h, false)
+        else
+            return_to_calm_club_groove(h)
         end
     end
 end
@@ -371,8 +386,8 @@ local function stop_all_dancers(reason: string?)
             if #h == 16 then
                 pcall(vise.events.emit, "vi_emotes:pose", { cmd = "stop", ped = hex_handle(h) })
             end
-        elseif vise.native.handle_valid(h) then
-            pcall(vise.native.call, "TASK::CLEAR_PED_TASKS", "h,b->", h, false)
+        else
+            return_to_calm_club_groove(h)
         end
     end
     table.clear(active_dancers)
