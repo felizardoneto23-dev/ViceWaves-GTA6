@@ -172,6 +172,10 @@ function Update-Mod {
         if (Test-Path $NewClubDancers) {
             Copy-Item -LiteralPath $NewClubDancers -Destination (Join-Path $ScriptsDir "vicewaves_club_dancers.luau") -Force
         }
+        $NewTelaoScanner = Join-Path $PayloadRoot "luau\vicewaves_telao_scanner.luau"
+        if (Test-Path $NewTelaoScanner) {
+            Copy-Item -LiteralPath $NewTelaoScanner -Destination (Join-Path $ScriptsDir "vicewaves_telao_scanner.luau") -Force
+        }
         $NewBridge = Join-Path $PayloadRoot "luau\lib\vicewaves_bridge.luau"
         if (Test-Path $NewBridge) {
             Copy-Item -LiteralPath $NewBridge -Destination (Join-Path $LibDir "vicewaves_bridge.luau") -Force

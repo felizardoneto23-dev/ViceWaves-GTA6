@@ -47,14 +47,52 @@ Replacing the club screens via **loose VFS overrides** (zero stock `.rpf` files 
 - Leaving `ClubPA` (`target_mode != 1`) or dropping `SpatialSource` resets `LIVE_CLUB_*` to `0.0` so lights fall back cleanly.
 
 ### Prototype Controller (`luau/vicewaves_telao_scanner.luau`)
-- **`F8` (cycles 1 -> 2 -> 3 -> 4 -> 0 OFF):** 9-zone RGB beat-synced lighting inside NINE1NINE (`interior_id == 217089`), **AUTO-ON Mode 1** (`Miku / Anime`), using `GRAPHICS::DRAW_LIGHT_WITH_RANGE`.
-  - Palettes: `1` Miku/Anime (Turquoise/Pink/Cyan/Violet), `2` Balada VIP Neon, `3` Baile Funk, `4` RGB Disco, `0` OFF.
+- **`F8` (cycles 1 -> 2 -> 3 -> 4 -> 5 -> 0 OFF):** emits `vicewaves:club_lights` (`{"mode":N}`) to `vicewaves_audio.asi`, controlling both the **real volumetric club lighting + lens coronas** and 9-zone ambient fill inside NINE1NINE (`interior_id == 217089`).
+  - Palettes: `1` Miku/Anime (Turquoise/Pink/Cyan/Violet), `2` Balada VIP Neon, `3` Baile Funk, `4` RGB Disco, `5` Verde + Azul Split (Esquerda Verde, Direita/Bar Azul), `0` OFF.
   - Listens to `vicewaves:beat` and falls back to a smooth 126 BPM pulse when no recent audio beat event arrives (> 1.5 s).
-  - Covers: DJ upper stage, DJ booth front, left/right sweeping dancefloor, right/left VIP sofas, mezzanine stairs, left/right ceiling trusses.
-- **`Shift+F8` (experimental):** toggles 2 native managed ceiling spotlights (`GRAPHICS::_ACTIVATE_SCRIPT_LIGHTS`, `_ADD_MANAGED_LIGHT`, `_SET_LIGHT_TYPE(1)`, `_SET_LIGHT_POSITION`, `_SET_LIGHT_DIRECTION`, `_SET_LIGHT_COLOUR`, `_SET_LIGHT_INTENSITY`, `_SET_LIGHT_VISIBLE`). Cleanly removed on toggle OFF or `on_unload`.
-  - Scanner confirmed the club has **`managed_presets = 6`** native managed light presets in the engine.
 - **`Ctrl+F8`:** teleports player (or active vehicle via `PED::GET_VEHICLE_PED_IS_USING`) to `(-667.6, 471.5, 3.2)` outside NINE1NINE.
 - **`F9`:** Screen/Interior Scanner v2 (raycasts geometry & objects, logs `int_hash`, `room_key`, `managed_lights`, `managed_presets`, and entity RT metadata).
+
+### Verified 7-Hook Native Lighting & Corona Pipeline (`club_lights=7/7`, `audio-plugin/src/native_meta.rs`)
+> **Confirmed live in-game (`game_scarlett_master.exe` `1.0.2.1`, `COFF 0x6AF783D4`):** recolored all moving-head volumetric beams, overhead stage lights, bar/sofa LED strips, chandeliers, and fixture lens star flares simultaneously!
+
+**Why hooking only `Lights::AddSceneLight (0x002264D0)` failed:**
+1. Two multi-threaded workers bypass `AddSceneLight`:
+   - `0x050B2770` -> `0x025F6020` calls **`AddSceneLightCore (0x00228860)`** directly (`0x025F606F`).
+   - `0x051E6E10` calls **`AddRenderLight (0x00329A70)`** directly (`0x051E6E6C`) into `g_renderLights (0x088CE130)`, uploaded by `0x051A69B0`.
+2. Volumetric fog cone outer color is stored in **`[CLightSource + 0x308]`** (`VolumeOuterColour`, `u32` little-endian `0xAABBGGRR`, read by `PackGpuLight_0x200` at `0x002E80CF` / `0x002E8274` when `flags2 & 0x40000000`) — mutating only `+0x10` left beams purple.
+3. Moving-head lens star flares are rendered separately by **`Coronas::Register (0x050E9100)`** (`r8d` = `0xAABBGGRR`, verified via `vpshufb` mask `[0x00, 0x04, 0x08, 0x0C]` at `0x05FC6410`).
+
+| Hook | RVA | Patch Len | Arg / Key Notes |
+| --- | --- | --- | --- |
+| `AddSceneLightCore` | `0x00228860` | 17 B | `rcx = CLightSource*`, `xmm1 = sort_dist`; scales intensity |
+| `AddVolLight` (call site) | `0x02123442` -> `0x050EB040` | 5 B (`E8`) | `rcx = CLightSource*`, `rdx = key`; scales intensity |
+| `LightVfx` (call site) | `0x01061C11` -> `0x02123450` | 5 B (`E8`) | `r8 = CLightSource*`; scales intensity |
+| `AddRenderLight` | `0x00329A70` | 15 B | `rcx = CLightSource*`; scales intensity |
+| `PackGpuLight_0x80` | `0x002E72C0` | 16 B | `rcx = CLightSource*`, `rdx = out_gpu`; **`scale_intensity = false`** (avoids double-scaling) |
+| `PackGpuLight_0x200` | `0x002E7620` | 19 B | **`rdx = CLightSource*`** (2nd arg, NOT `rcx`!), `rcx = out_gpu`; **`scale_intensity = false`** |
+| `Coronas::Register` | `0x050E9100` | 17 B | `rcx = pos*`, `r8d = color32 (0xAABBGGRR)`; forwards all **14 args** (`[caller_rsp+0x20..+0x68]`) |
+
+**Verified `CLightSource` (`0x3D0` bytes) field map:**
+- `+0x00`: position (`vec4` `f32`)
+- `+0x10`: primary RGB color (`vec3` `f32`, `0.0..1.0`)
+- `+0x44`: intensity (`f32`, moving heads ~ `37381.6` lm)
+- `+0x7C`: `flags` (`u32`, moving heads `0x4001161`)
+- `+0x80`: `flags2` (`u32`, `0x81024000` / `0x1004000` / `0x200000`)
+- `+0x84`: `ltype` (`u32`: `1` = Point/chandelier, `2` = Spot/moving head, `4` = Capsule/LED strip)
+- `+0x308`: `VolumeOuterColour` (`u32` `0xAABBGGRR` — always preserve alpha `(orig >> 24) & 0xFF`)
+
+**Verified NINE1NINE architectural zone map (live from `vise.log`):**
+- **Interior bounding box:** `x in -705.0..=-664.0` (excludes outside alley vehicles at `x ~ -661..-659`), `y in 470.0..=522.0`, `z in 0.5..=16.0`.
+- **Centerline `x = -680.5`:**
+  - Zone `0`: Left Truss Front (`x < -680.5`, `486.0 <= y < 498.0`, `z < 7.8`).
+  - Zone `1`: Right Truss Front (`x >= -680.5`, `486.0 <= y < 498.0`, `z < 7.8`).
+  - Zone `2`: Left Truss Back / DJ Left (`x < -680.5`, `y >= 498.0`, `z < 7.8`).
+  - Zone `3`: Right Truss Back / DJ Right (`x >= -680.5`, `y >= 498.0`, `z < 7.8`).
+  - Zone `4`: Overhead Dancer Stage / Ceiling (`z >= 7.8`, `y >= 486.0`, e.g., `(-683.6, 503.8, 9.3)`, `(-677.2, 504.3, 9.3)`).
+  - Zone `5`: Lobby / Bar / Entrance (`y < 486.0`, splitting `ltype == 4` LED strips from chandeliers/spots `ltype != 4`).
+- **Light types inside the club:** moving-head volumetric beams (`ltype == 2`, `x ~ -686.9..-686.0` left / `-675.2..-674.5` right, `z = 6.0`, `int ~ 37381.6`), LED strips on bar/sofas/stairs (`ltype == 4`), warm chandeliers/wall sconces (`ltype == 1`, `orig_r > 0.7`, `orig_b < 0.35`).
+- Note: `restore_17_bytes_with(addr, expected)` restores the exact 17-byte prologue of `AddSceneLightCore` and `Coronas::Register` on `uninstall()` (never reuse `EXPECTED_QUERY_PROLOGUE`).
 
 ---
 
@@ -111,4 +149,7 @@ Use this exact checklist to swap all 4 club screens in minutes without modifying
 - **Wrong VFS folders (`mods/movies/set_dressing/` and `mods/platform/movies/set_dressing/`):** ignored by the game; only `mods/common/movies/set_dressing/` redirects.
 - **Blending/screening in YUV instead of `format=gbrp`:** introduces a magenta color cast on overlays and stage haze.
 - **Non-exact dimensions (e.g. `2046x512`) or embedded audio tracks:** always output exact `2048x1024`, `2048x512`, `512x384` with `-an`.
+- **Hooking only `Lights::AddSceneLight (0x002264D0)`:** misses the `AddSceneLightCore (0x00228860)` and `AddRenderLight (0x00329A70)` worker paths, leaves `[CLightSource + 0x308]` volumetric outer color untouched, and leaves `Coronas::Register (0x050E9100)` lens star flares unchanged. Use the full 7-hook pipeline (`club_lights=7/7`).
+- **`Shift+F8` Photo-Mode managed lights (`_ACTIVATE_SCRIPT_LIGHTS` / `_ADD_MANAGED_LIGHT`):** freezes/hangs `vodka.exe` immediately during live gameplay. Do NOT re-add.
+- **`ITEMSETS` + `GRAPHICS::_SET_LIGHTS_COLOR_FOR_ENTITY` on 256 club objects:** finds `objs=256 lit=185` but does NOT recolor the volumetric moving-head beams; adds unnecessary 15 Hz overhead.
 

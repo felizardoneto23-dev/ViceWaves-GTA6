@@ -1,7 +1,7 @@
 --!strict
--- ViceWaves — NINE1NINE Luzes RGB Beat-Synced 9 zonas (`F8`, AUTO-ON no Modo 1!)
--- + Holofotes Gerenciados no Teto (`Shift+F8`, experimental)
--- + Teletransporte (`Ctrl+F8`) + Screen Scanner (`F9`).
+-- ViceWaves — NINE1NINE Luzes Nativas Beat-Synced (`F8`, AUTO-ON Modo 5 Verde + Azul Split!)
+-- Controla os feixes volumetricos e coronas REAIS via `vicewaves_audio.asi` (7 hooks)
+-- + preenchimento ambiente 9 zonas + Teletransporte (`Ctrl+F8`) + Screen Scanner (`F9`).
 --
 -- Sincronizacao real: escuta `vicewaves:beat` emitido a ~30 Hz pelo `vicewaves_audio.asi`.
 -- Quando nao houver evento recente (ex.: musica pausada ou .asi antigo), usa um pulso
@@ -13,9 +13,9 @@ local RAY_FLAGS_ALL = 17 -- map geometry (1) + objects (16)
 local RAY_FLAGS_OBJ = 16 -- objects only (catches props hidden behind static wall collision)
 local NINE1NINE_INTERIOR_ID = 217089
 
--- AUTO-ON no Modo 1 (Miku / Anime) assim que entrar na NINE1NINE.
--- F8 alterna: 1 -> 2 -> 3 -> 4 -> 0 (OFF).
-local light_mode = 1
+-- AUTO-ON no Modo 5 (Verde + Azul Split) assim que entrar na NINE1NINE.
+-- F8 alterna: 1 -> 2 -> 3 -> 4 -> 5 -> 0 (OFF).
+local light_mode = 5
 local light_t = 0.0
 local light_int_timer = 0.0
 local cached_interior_id = 0
@@ -30,14 +30,11 @@ local beat_step = 0
 local beat_cooldown = 0.0
 local fallback_beat_acc = 0.0
 
--- Teste experimental: 2 holofotes nativos gerenciados no teto (`Shift+F8`)
-local spots_active = false
-local spot_ids: { number } = {}
-local spot_script_lights_on = false
-local SPOT_POSITIONS = {
-    { x = -682.5, y = 496.0, z = 9.2 },
-    { x = -678.5, y = 496.0, z = 9.2 },
-}
+local function sync_native_club_light_mode(mode: number)
+    if type(vise.events) == "table" and type(vise.events.emit) == "function" then
+        pcall(vise.events.emit, "vicewaves:club_lights", string.format('{"mode":%d}', mode))
+    end
+end
 
 local LIGHT_MODE_NAMES = {
     [0] = "OFF (original)",
@@ -45,6 +42,7 @@ local LIGHT_MODE_NAMES = {
     [2] = "Balada VIP Neon (Azul + Roxo + Aqua, no grave!)",
     [3] = "Baile Funk (Dourado + Verde Neon + Magenta, no grave!)",
     [4] = "RGB Disco (ciclo vivo nas 9 zonas!)",
+    [5] = "Verde + Azul (Esquerda Verde, Direita/Bar Azul!)",
 }
 
 local MIKU_PALETTE = {
@@ -176,18 +174,24 @@ local function zone_colors(mode: number, step: number, t: number): { { number } 
             local r, g, b = pal_color(FUNK_PALETTE, step + z)
             out[z] = { r, g, b }
         end
-    else
+    elseif mode == 4 then
         local base_h = t * 0.28 + (step % 8) * 0.08
         for z = 1, 9 do
             local r, g, b = hsv_to_rgb(base_h + (z - 1) * 0.11, 1.0, 1.0)
             out[z] = { r, g, b }
+        end
+    else
+        -- Modo 5: TESTE AMARELO OURO puro em todas as 9 zonas
+        for z = 1, 9 do
+            out[z] = { 255, 215, 0 }
         end
     end
     return out
 end
 
 local function tick_club_lights(dt: number)
-    if light_mode == 0 and not spots_active then
+    if light_mode == 0 or light_mode == 5 then
+        -- Modo 5 isola 100% as luzes nativas do motor (zero DRAW_LIGHT_WITH_RANGE artificial).
         return
     end
     if type(vise.native) ~= "table" or not vise.native.available() then
@@ -199,122 +203,42 @@ local function tick_club_lights(dt: number)
     end
 
     local bass, air, kick, _real = update_beat_state(dt)
-    local cols = zone_colors(if light_mode == 0 then 1 else light_mode, beat_step, light_t)
+    local cols = zone_colors(light_mode, beat_step, light_t)
 
-    if light_mode > 0 then
-        local sweep = light_t * (1.1 + bass * 1.1)
-        local stage_int = 11.0 + 18.0 * bass + 12.0 * kick   -- palco/pista/teto (bem vivo!)
-        local truss_int = 10.0 + 14.0 * air + 10.0 * kick    -- trelicas/paredes superiores
-        local vip_int = 4.5 + 5.5 * bass + 3.5 * kick        -- sofas VIP / frente DJ (sem estourar rosto)
-        local mez_int = 9.0 + 12.0 * bass + 8.0 * kick       -- escada / mezanino
+    local sweep = light_t * (1.1 + bass * 1.1)
+    local stage_int = 7.0 + 11.0 * bass + 8.0 * kick     -- palco/pista/teto (complementa os feixes nativos!)
+    local truss_int = 6.5 + 9.0 * air + 6.5 * kick       -- trelicas/paredes superiores
+    local vip_int = 3.0 + 3.5 * bass + 2.5 * kick        -- sofas VIP / frente DJ (sem estourar rosto)
+    local mez_int = 5.5 + 8.0 * bass + 5.0 * kick        -- escada / mezanino
 
-        -- 1. Palco / DJ superior
-        draw_club_light(-680.5, 505.0, 6.8, cols[1][1], cols[1][2], cols[1][3], 22.0, stage_int)
-        -- 2. Frente da cabine DJ
-        draw_club_light(-680.5, 501.2, 3.6, cols[2][1], cols[2][2], cols[2][3], 12.0, vip_int)
-        -- 3. Pista esquerda (varrendo no ritmo)
-        draw_club_light(
-            -683.0 + math.sin(sweep) * 3.4,
-            495.5 + math.cos(sweep * 0.85) * 3.0,
-            6.2,
-            cols[3][1], cols[3][2], cols[3][3], 20.0, stage_int
-        )
-        -- 4. Pista direita (varrendo no ritmo)
-        draw_club_light(
-            -677.5 + math.cos(sweep * 0.92) * 3.4,
-            495.5 + math.sin(sweep * 0.88) * 3.0,
-            6.2,
-            cols[4][1], cols[4][2], cols[4][3], 20.0, stage_int
-        )
-        -- 5. Sofas VIP direita
-        draw_club_light(-672.5, 499.0, 4.9, cols[5][1], cols[5][2], cols[5][3], 12.0, vip_int)
-        -- 6. Sofas VIP esquerda
-        draw_club_light(-688.0, 499.0, 4.9, cols[6][1], cols[6][2], cols[6][3], 12.0, vip_int)
-        -- 7. Escada / mezanino
-        draw_club_light(-674.0, 491.0, 7.2, cols[7][1], cols[7][2], cols[7][3], 19.0, mez_int)
-        -- 8. Trelica teto esquerda (lavagem aerea forte)
-        draw_club_light(-685.5, 498.5, 8.6, cols[8][1], cols[8][2], cols[8][3], 21.0, truss_int)
-        -- 9. Trelica teto direita (lavagem aerea forte)
-        draw_club_light(-675.0, 498.5, 8.6, cols[9][1], cols[9][2], cols[9][3], 21.0, truss_int)
-    end
-
-    -- Atualiza cores dos holofotes nativos gerenciados (quando ligados via Shift+F8).
-    if spots_active and #spot_ids > 0 then
-        local sp_int = 22.0 + 30.0 * bass + 24.0 * kick
-        for i, id in ipairs(spot_ids) do
-            local c = cols[((i - 1) % #cols) + 1]
-            pcall(vise.native.call, "GRAPHICS::_SET_LIGHT_COLOUR", "i32,i32,i32,i32->", id, c[1], c[2], c[3])
-            pcall(vise.native.call, "GRAPHICS::_SET_LIGHT_INTENSITY", "i32,f32->", id, sp_int)
-        end
-    end
-end
-
-local function cleanup_managed_spots(reason: string)
-    if type(vise.native) == "table" and vise.native.available() then
-        for _, id in ipairs(spot_ids) do
-            pcall(vise.native.call, "GRAPHICS::_SET_LIGHT_VISIBLE", "i32,b->", id, false)
-            pcall(vise.native.call, "GRAPHICS::_REMOVE_POSITIONED_LIGHT", "i32->u32", id)
-        end
-        if spot_script_lights_on then
-            pcall(vise.native.call, "GRAPHICS::_DEACTIVATE_SCRIPT_LIGHTS", "->")
-            spot_script_lights_on = false
-        end
-    end
-    if #spot_ids > 0 then
-        vise.log(string.format("[CLUB_SPOTS] removidos %d holofotes gerenciados (%s)", #spot_ids, reason))
-    end
-    table.clear(spot_ids)
-    spots_active = false
-end
-
-local function toggle_managed_spots()
-    if type(vise.native) ~= "table" or not vise.native.available() then
-        return
-    end
-    if spots_active then
-        cleanup_managed_spots("Shift+F8 OFF")
-        if type(vise.gameui) == "table" and vise.gameui.available() == true then
-            pcall(vise.gameui.notice, "tip", "Holofotes Teto [Shift+F8]", "Desligado — holofotes removidos", nil, 3)
-        end
-        return
-    end
-
-    spots_active = true
-    table.clear(spot_ids)
-    local ok_act, res_act = pcall(vise.native.call, "GRAPHICS::_ACTIVATE_SCRIPT_LIGHTS", "->")
-    spot_script_lights_on = ok_act
-    vise.log(string.format("[CLUB_SPOTS] ACTIVATE_SCRIPT_LIGHTS ok=%s res=%s", tostring(ok_act), tostring(res_act)))
-
-    for i, pos in ipairs(SPOT_POSITIONS) do
-        local ok_add, id = pcall(vise.native.call, "GRAPHICS::_ADD_MANAGED_LIGHT", "->u32")
-        if ok_add and type(id) == "number" then
-            local ok_t = pcall(vise.native.call, "GRAPHICS::_SET_LIGHT_TYPE", "i32,i32->", id, 1)
-            local ok_p = pcall(vise.native.call, "GRAPHICS::_SET_LIGHT_POSITION", "i32,v3->", id, pos.x, pos.y, pos.z)
-            local ok_d = pcall(vise.native.call, "GRAPHICS::_SET_LIGHT_DIRECTION", "i32,v3->", id, 0.0, 0.0, -1.0)
-            local ok_c = pcall(vise.native.call, "GRAPHICS::_SET_LIGHT_COLOUR", "i32,i32,i32,i32->", id, 0, 255, 213)
-            local ok_i = pcall(vise.native.call, "GRAPHICS::_SET_LIGHT_INTENSITY", "i32,f32->", id, 35.0)
-            local ok_v = pcall(vise.native.call, "GRAPHICS::_SET_LIGHT_VISIBLE", "i32,b->", id, true)
-            table.insert(spot_ids, id)
-            vise.log(string.format(
-                "[CLUB_SPOTS] spot[%d] id=%d pos=(%.1f,%.1f,%.1f) type=%s pos_ok=%s dir=%s col=%s int=%s vis=%s",
-                i, id, pos.x, pos.y, pos.z,
-                tostring(ok_t), tostring(ok_p), tostring(ok_d), tostring(ok_c), tostring(ok_i), tostring(ok_v)
-            ))
-        else
-            vise.log(string.format("[CLUB_SPOTS] spot[%d] ADD_MANAGED_LIGHT falhou ok=%s res=%s", i, tostring(ok_add), tostring(id)))
-        end
-    end
-
-    if type(vise.gameui) == "table" and vise.gameui.available() == true then
-        pcall(
-            vise.gameui.notice,
-            "tip",
-            "Holofotes Teto [Shift+F8]",
-            string.format("%d holofotes gerenciados ligados!", #spot_ids),
-            nil,
-            3
-        )
-    end
+    -- 1. Palco / DJ superior
+    draw_club_light(-680.5, 505.0, 6.8, cols[1][1], cols[1][2], cols[1][3], 22.0, stage_int)
+    -- 2. Frente da cabine DJ
+    draw_club_light(-680.5, 501.2, 3.6, cols[2][1], cols[2][2], cols[2][3], 12.0, vip_int)
+    -- 3. Pista esquerda (varrendo no ritmo)
+    draw_club_light(
+        -683.0 + math.sin(sweep) * 3.4,
+        495.5 + math.cos(sweep * 0.85) * 3.0,
+        6.2,
+        cols[3][1], cols[3][2], cols[3][3], 20.0, stage_int
+    )
+    -- 4. Pista direita (varrendo no ritmo)
+    draw_club_light(
+        -677.5 + math.cos(sweep * 0.92) * 3.4,
+        495.5 + math.sin(sweep * 0.88) * 3.0,
+        6.2,
+        cols[4][1], cols[4][2], cols[4][3], 20.0, stage_int
+    )
+    -- 5. Sofas VIP direita
+    draw_club_light(-672.5, 499.0, 4.9, cols[5][1], cols[5][2], cols[5][3], 12.0, vip_int)
+    -- 6. Sofas VIP esquerda
+    draw_club_light(-688.0, 499.0, 4.9, cols[6][1], cols[6][2], cols[6][3], 12.0, vip_int)
+    -- 7. Escada / mezanino
+    draw_club_light(-674.0, 491.0, 7.2, cols[7][1], cols[7][2], cols[7][3], 19.0, mez_int)
+    -- 8. Trelica teto esquerda (lavagem aerea)
+    draw_club_light(-685.5, 498.5, 8.6, cols[8][1], cols[8][2], cols[8][3], 21.0, truss_int)
+    -- 9. Trelica teto direita (lavagem aerea)
+    draw_club_light(-675.0, 498.5, 8.6, cols[9][1], cols[9][2], cols[9][3], 21.0, truss_int)
 end
 
 local function log_msg(msg: string)
@@ -516,9 +440,10 @@ local function run_scan()
 end
 
 local function cycle_club_lights()
-    -- Ordem: 1 -> 2 -> 3 -> 4 -> 0 (OFF) -> 1
-    light_mode = (light_mode + 1) % 5
+    -- Ordem: 1 -> 2 -> 3 -> 4 -> 5 -> 0 (OFF) -> 1
+    light_mode = (light_mode + 1) % 6
     light_int_timer = 0.0
+    sync_native_club_light_mode(light_mode)
     local name = LIGHT_MODE_NAMES[light_mode] or tostring(light_mode)
     vise.log("[CLUB_LIGHTS] mode=" .. tostring(light_mode) .. " " .. name)
     if type(vise.gameui) == "table" and vise.gameui.available() == true then
@@ -600,21 +525,22 @@ vise.on_tick(function(dt)
             if down_fn and vise.input.is_down("CTRL") then
                 pcall(teleport_to_nine1nine)
             elseif down_fn and vise.input.is_down("SHIFT") then
-                pcall(toggle_managed_spots)
+                if type(vise.gameui) == "table" and vise.gameui.available() == true then
+                    pcall(vise.gameui.notice, "tip", "Holofotes NINE1NINE", "Holofotes nativos agora mudam direto no F8!", nil, 3)
+                end
             else
                 pcall(cycle_club_lights)
             end
         end
     end
-    if light_mode > 0 or spots_active then
+    if light_mode > 0 then
         pcall(tick_club_lights, dt)
     end
 end)
 
 vise.on_unload(function(_reason)
-    if spots_active or #spot_ids > 0 then
-        cleanup_managed_spots("unload")
-    end
+    sync_native_club_light_mode(0)
 end)
 
-log_msg("Luzes RGB 9 zonas AUTO-ON Modo 1 Miku (F8) + Holofotes Teto (Shift+F8) + TP NINE1NINE (Ctrl+F8) + Scanner (F9) carregados")
+sync_native_club_light_mode(light_mode)
+log_msg("Luzes Nativas + Ambiente 9 zonas AUTO-ON Modo 5 Verde + Azul Split (F8) + TP NINE1NINE (Ctrl+F8) + Scanner (F9) carregados")

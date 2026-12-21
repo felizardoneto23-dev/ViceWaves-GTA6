@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.6.0)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.7.0)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.6.0-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.7.0-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
@@ -20,7 +20,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.6.0-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.7.0-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
@@ -63,7 +63,7 @@ Cada pasta dentro dela vira um quadradinho no painel **`F3`**:
 3. Ao abrir o jogo (ou apertar **`F11`** dentro do `F3`), o ViceWaves extrai com segurança e move o arquivo instalado para `.packs_installed\`.
 
 ### Jeito 3 — Pack Completo de músicas (distribuído à parte, fora do GitHub)
-O Pack Completo (19 estações, 1.027 faixas, 119 vinhetas, 4,7 GB — Pack v0.4.9) **não fica neste repositório** por causa dos direitos autorais das músicas — o link é divulgado só no Discord do projeto, junto com o arquivo `pack-manifest.json`.
+O Pack Completo (19 estações, 1.039 faixas, 153 vinhetas, 4,76 GB — Pack v0.7.0) **não fica neste repositório** por causa dos direitos autorais das músicas — o link é divulgado só no Discord do projeto, junto com o arquivo `pack-manifest.json`.
 1. Instale/atualize o mod normalmente (passos acima).
 2. Coloque o `pack-manifest.json` do Discord na pasta do VODKA (onde fica `vodka.exe`).
 3. Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`. Depois do mod, ele pergunta se quer baixar o pack: baixa com retomada automática, confere o **SHA-256** e instala **sem apagar nada seu** (o seu `clubs.json` é preservado).
@@ -122,6 +122,20 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.7.0 — Holofotes Volumétricos da Balada, Telemetria de Batida & Pack v0.7.0
+
+- **Holofotes volumétricos & coronas REAIS na NINE1NINE (`club_lights=7/7`, tecla `F8`):** 7 hooks nativos no motor de iluminação RAGE9 (`AddSceneLightCore`, `AddVolLight`, `LightVfx`, `AddRenderLight`, `PackGpuLight_0x80`, `PackGpuLight_0x200` e `Coronas::Register`) recolorindo simultaneamente os feixes volumétricos dos *moving heads*, as estrelas de lente, as faixas de LED e os lustres em **6 zonas arquiteturais**. Aperte **`F8`** para alternar: `1` **Miku / Anime**, `2` **Balada VIP Neon**, `3` **Baile Funk**, `4` **RGB Disco**, `5` **Verde + Azul Split** *(padrão ao entrar)* e `0` **OFF (original)**.
+- **Telemetria real de batida (`vicewaves:beat`, ~30 Hz):** extração *lock-free* de sub-grave (`< 102 Hz`), agudos/pratos e pico de bumbo direto do DSP `ClubPA` para pulsar as luzes da balada no ritmo real da música (com fallback suave de 126 BPM quando pausado).
+- **Atalhos da NINE1NINE empacotados:** `vicewaves_telao_scanner.luau` agora vem incluído no instalador e no atualizador com **`F8`** (luzes da balada), **`Ctrl + F8`** (teleporte até a entrada da NINE1NINE) e **`F9`** (scanner de telas/interior).
+- **NPCs da balada 100% originais:** `vicewaves_club_dancers.luau` foi permanentemente neutralizado (zero `CLEAR_PED_TASKS` / re-tasking), preservando a pista, fila e seguranças originais do jogo.
+- **Documentação dos telões 30 FPS (`KB2n` `.bk2`):** playbook completo e becos sem saída já testados documentados em `docs/NINE1NINE_SCREENS_AND_LIGHTS_RESEARCH.md`.
+- **Novo Pack Completo v0.7.0 (distribuído à parte, fora do GitHub):** **19 estações, 1.039 faixas, 153 vinhetas (4,76 GB)** — inclui **16 músicas novas** (`13_Anime` +9, `09_Balada_VIP` +4, `03_SubZero_140` +1, `04_Afterhours` +1, `18_Sinfonia_do_Abismo` +1), **29 faixas da `02_Rewind_80_90` editadas** (sem cenas faladas de videoclipe), **112 novas vinhetas Broadcast FM v2** em 14 estações (`0` vinhetas em `09_Balada_VIP`; `12_MPBrazil` e `16_Samba_e_Pagode` intactas) e remoção automática de **82 arquivos antigos** via `_removidos.txt`.
+- **Estabilidade de testes:** serialização dos testes `ClubPA` no `audio-plugin` (`cargo test` 100% determinístico).
+
+> Também inclui todas as correções de **v0.6.1** (recuperação rápida de áudio após batida de carro, *ducking* imediato em ligações, capas ao vivo na roda e Auto-DJ de balada) e **v0.6.2** (preservação dos dançarinos na pista).
 
 ---
 
@@ -276,6 +290,8 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 | Modo Só no Carro vs. Fone Portátil *(F3 aberto)* | **`F12`** | — |
 | Trocar categoria *(F3 aberto)* | **`Q` / `E` / `Tab`** | **`LB` / `RB`** (`L1` / `R1`) |
 | Recarregar músicas / packs / `clubs.json` *(F3 aberto)* | **`F11`** | — |
+| Trocar paleta dos holofotes volumétricos na NINE1NINE | **`F8`** | — |
+| Teleporte até a entrada da NINE1NINE | **`Ctrl + F8`** | — |
 
 ---
 
@@ -288,7 +304,7 @@ cd audio-plugin
 cargo test
 cargo build --release
 cd ..
-.\tools\build-release.ps1 -Version 0.5.1
+.\tools\build-release.ps1 -Version 0.7.0
 ```
 
 ## Licença

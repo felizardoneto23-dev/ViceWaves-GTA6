@@ -9436,8 +9436,11 @@ mod tests {
         assert!(!should_start_club_crossfade(false, false, true, false, 360.0, 182.0, 162.0, true));
     }
 
+    static LIVE_BEAT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn club_dj_bass_swap_trades_sub_cleanly_and_terminates_outgoing() {
+        let _live_beat_guard = LIVE_BEAT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let sr = 48_000u32;
         let frames = (sr as usize) * 3; // 3 seconds of 60 Hz sub-bass tone
         let make_sub = || -> Vec<f32> {
@@ -9569,6 +9572,7 @@ mod tests {
 
     #[test]
     fn club_pa_v2_mono_sub_air_and_wall_bleed() {
+        let _live_beat_guard = LIVE_BEAT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let sr = 48_000u32;
         let frames = sr as usize / 2;
 
@@ -9621,6 +9625,7 @@ mod tests {
 
     #[test]
     fn club_pa_live_beat_detector_spikes_on_bass_kicks() {
+        let _live_beat_guard = LIVE_BEAT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_live_beat();
         let sr = 48_000u32;
         let frames = sr as usize; // 1.0s with repeating 60 Hz kick bursts

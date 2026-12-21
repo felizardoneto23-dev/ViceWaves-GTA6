@@ -116,7 +116,11 @@ No jogo: **F3** (ou **LB + D-Pad Cima**) abre a grade de radios.
 
 ## Teloes e luzes da boate NINE1NINE (nota rapida)
 
-Guia completo (passo a passo, headers Bink 2, armadilhas ja descartadas e estado das luzes): **[docs/NINE1NINE_SCREENS_AND_LIGHTS_RESEARCH.md](docs/NINE1NINE_SCREENS_AND_LIGHTS_RESEARCH.md)**.
+Guia completo (passo a passo, headers Bink 2, mapa de zonas, armadilhas ja descartadas e offsets): **[docs/NINE1NINE_SCREENS_AND_LIGHTS_RESEARCH.md](docs/NINE1NINE_SCREENS_AND_LIGHTS_RESEARCH.md)**.
+
+- **Luzes volumetricas e coronas reais (`club_lights=7/7`, `audio-plugin/src/native_meta.rs`):** confirmado ao vivo na NINE1NINE (`x in -705..-664, y in 470..522, z in 0.5..16`). Hooks: `AddSceneLightCore (0x00228860)`, `AddVolLight (0x02123442)`, `LightVfx (0x01061C11)`, `AddRenderLight (0x00329A70)`, `PackGpuLight_0x80 (0x002E72C0)`, `PackGpuLight_0x200 (0x002E7620, light em rdx!)`, e `Coronas::Register (0x050E9100, 14 args)`.
+- **Offsets `CLightSource` (`0x3D0` B):** `+0x00` pos, `+0x10` RGB vec3, `+0x44` intensity (`scale_intensity=false` nos packers GPU!), `+0x7C` flags, `+0x80` flags2, `+0x84` ltype (`1`=Point, `2`=Spot/beam, `4`=LED strip), `+0x308` `VolumeOuterColour` (`u32 0xAABBGGRR`, preservar alpha).
+- **Nao tentar de novo:** hookar so `AddSceneLight (0x002264D0)`, luzes gerenciadas de Photo Mode (`_ADD_MANAGED_LIGHT`, trava o `vodka.exe`), ou `_SET_LIGHTS_COLOR_FOR_ENTITY` em 256 objetos.
 
 - **Onde ficam os 4 videos reais (zero arquivo original modificado):** `C:\Jogos_C\GTA_VI_Vodka\mods\common\movies\set_dressing\` via `vise-vfs.asi` (`plugins\vise-vfs.ini`). **Nao** usar `mods\movies\` nem `mods\platform\movies\`.
 - **Arquivos e resolucoes exatas (30 FPS, `KB2n`, flags `0x1`, mudo `-an`):** `DN03B_CLB_1_MAIN.bk2` (`2048x1024`), `DN03B_CLB_1_DJ.bk2` (`2048x512`), `DN03B_CLB_1_SMALL.bk2` (`512x384`, reduzir brilho por causa do HDR/bloom), `DN03B_CLB_1_OUTSIDE.bk2` (`2048x512`).

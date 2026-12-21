@@ -35,12 +35,13 @@ use vise_abi::{
 };
 
 const PLUGIN_NAME: &[u8] = b"ViceWaves Audio";
-const PLUGIN_VERSION: &[u8] = b"0.6.2";
+const PLUGIN_VERSION: &[u8] = b"0.7.0";
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
 const EVENT_STATE: &str = "vicewaves:state";
 const EVENT_BEAT: &str = "vicewaves:beat";
+const EVENT_CLUB_LIGHTS: &str = "vicewaves:club_lights";
 
 static BEAT_TICK: AtomicU32 = AtomicU32::new(0);
 static BEAT_WAS_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -85,6 +86,7 @@ struct PluginState {
     poll_storage: bool,
     tick_handle: ViseHandle,
     event_handle: ViseHandle,
+    club_lights_event_handle: ViseHandle,
     scripts_dir: PathBuf,
     stations_dir: PathBuf,
     engine: AudioEngine,
@@ -330,6 +332,24 @@ extern "C" fn on_cmd_event(_user: *mut c_void, _name: ViseStrView, payload_json:
     })
 }
 
+extern "C" fn on_club_lights_event(
+    _user: *mut c_void,
+    _name: ViseStrView,
+    payload_json: ViseStrView,
+) {
+    ffi_guard("on_club_lights_event", (), || {
+        let raw = unsafe { payload_json.as_str() };
+        if raw.is_empty() {
+            return;
+        }
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
+            if let Some(mode) = val.get("mode").and_then(|m| m.as_u64()) {
+                native_meta::set_club_light_mode(mode as u32);
+            }
+        }
+    })
+}
+
 extern "C" fn on_tick(_user: *mut c_void, _dt_seconds: f64) {
     ffi_guard("on_tick", (), || {
         record_game_tick();
@@ -358,6 +378,9 @@ extern "C" fn on_tick(_user: *mut c_void, _dt_seconds: f64) {
             unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
         }
         if let Some(line) = world_emitter_diag_line() {
+            unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
+        }
+        if let Some(line) = native_meta::club_light_diag_line() {
             unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
         }
 
@@ -456,6 +479,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
 
     let mut tick_handle = ViseHandle::default();
     let mut event_handle = ViseHandle::default();
+    let mut club_lights_event_handle = ViseHandle::default();
 
     if let Some(reg_tick) = host_ref.register_tick {
         let rc = reg_tick(host_ref.ctx, on_tick, std::ptr::null_mut(), &mut tick_handle);
@@ -480,6 +504,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
             poll_storage,
             tick_handle,
             event_handle,
+            club_lights_event_handle,
             scripts_dir,
             stations_dir: stations_dir.clone(),
             engine,
@@ -507,6 +532,18 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
             if let Some(st) = lock_state().as_mut() {
                 st.event_handle = event_handle;
             }
+            let rc_cl = sub_ev(
+                host_ref.ctx,
+                ViseStrView::from_str_borrowed(EVENT_CLUB_LIGHTS),
+                on_club_lights_event,
+                std::ptr::null_mut(),
+                &mut club_lights_event_handle,
+            );
+            if rc_cl == VISE_OK {
+                if let Some(st) = lock_state().as_mut() {
+                    st.club_lights_event_handle = club_lights_event_handle;
+                }
+            }
         }
     }
 
@@ -528,7 +565,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
     host_ref.log_msg(
         VISE_LOG_INFO,
         &format!(
-            "ViceWaves Audio v0.6.0 inicializado (ABI {}.{}, events={}) | pastas: {}",
+            "ViceWaves Audio v0.7.0 inicializado (ABI {}.{}, events={}) | pastas: {}",
             host_ref.abi_major,
             host_ref.abi_minor,
             has_events,
@@ -548,10 +585,15 @@ pub extern "C" fn vise_plugin_shutdown(host: *const ViseHostApiV11) {
                 unsafe {
                     let h = &*host;
                     // Unhook callbacks FIRST so the host never calls into a half-torn-down plugin.
-                    if st.has_events && st.event_handle.is_valid() {
+                    if st.has_events {
                         let h13 = &*(host as *const ViseHostApiV13);
                         if let Some(unsub) = h13.unsubscribe_event {
-                            let _ = unsub(h.ctx, st.event_handle);
+                            if st.event_handle.is_valid() {
+                                let _ = unsub(h.ctx, st.event_handle);
+                            }
+                            if st.club_lights_event_handle.is_valid() {
+                                let _ = unsub(h.ctx, st.club_lights_event_handle);
+                            }
                         }
                     }
                     if let Some(unreg) = h.unregister_tick {

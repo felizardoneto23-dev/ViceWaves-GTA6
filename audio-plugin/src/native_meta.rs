@@ -88,7 +88,298 @@ const RVA_GET_CLOSEST_STATION: usize = 0x0510_3010;
 const RVA_QUERY_CLOSEST_ST_CALL: usize = 0x0433_1568;
 const RVA_PED_DANCE_REASON: usize = 0x008D_C170;
 const RVA_COND_BEAT_TRACK: usize = 0x043E_2CE0;
+const RVA_ADD_SCENE_LIGHT_CORE: usize = 0x0022_8860;
+const RVA_ADD_RENDER_LIGHT: usize = 0x0032_9A70;
+const RVA_PACK_GPU_LIGHT_80: usize = 0x002E_72C0;
+const RVA_PACK_GPU_LIGHT_200: usize = 0x002E_7620;
+const RVA_CORONAS_REGISTER: usize = 0x050E_9100;
+const RVA_ADD_VOL_LIGHT_IMPL: usize = 0x050E_B040;
+const RVA_ADD_VOL_LIGHT_CALL: usize = 0x0212_3442;
+const RVA_LIGHT_VFX_IMPL: usize = 0x0212_3450;
+const RVA_LIGHT_VFX_CALL: usize = 0x0106_1C11;
 const RVA_G_MISSION_FLAG: usize = 0x09E4_0E38;
+const EXPECTED_ADD_SCENE_LIGHT_CORE_PROLOGUE: [u8; 17] = [
+    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24,
+    0x20,
+];
+const EXPECTED_ADD_RENDER_LIGHT_PROLOGUE: [u8; 15] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40,
+];
+const EXPECTED_PACK_GPU_LIGHT_80_PROLOGUE: [u8; 16] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x58,
+];
+const EXPECTED_PACK_GPU_LIGHT_200_PROLOGUE: [u8; 19] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x18,
+    0x03, 0x00, 0x00,
+];
+const EXPECTED_CORONAS_REGISTER_PROLOGUE: [u8; 17] = [
+    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x50, 0xC5, 0x78, 0x29, 0x54, 0x24,
+    0x40,
+];
+const EXPECTED_ADD_VOL_LIGHT_CALL: [u8; 5] = [0xE8, 0xF9, 0x7B, 0xFC, 0x02];
+const EXPECTED_LIGHT_VFX_CALL: [u8; 5] = [0xE8, 0x3A, 0x18, 0x0C, 0x01];
+
+/// Active NINE1NINE native scene-light override mode (`0=OFF, 1=Miku, 2=VIP, 3=Funk, 4=RGB, 5=Verde+Azul Split`).
+static CLUB_LIGHT_MODE: AtomicU32 = AtomicU32::new(5);
+static CLUB_BEAT_STEP: AtomicU32 = AtomicU32::new(0);
+static CLUB_BEAT_LAST_MS: AtomicU64 = AtomicU64::new(0);
+static CLUB_LIGHT_SEEN: AtomicU64 = AtomicU64::new(0);
+static CLUB_LIGHT_RECOLORED: AtomicU64 = AtomicU64::new(0);
+static CLUB_VOL_HITS: AtomicU64 = AtomicU64::new(0);
+static CLUB_VFX_HITS: AtomicU64 = AtomicU64::new(0);
+static CLUB_LIGHT_DIAG_CAPTURED: AtomicBool = AtomicBool::new(false);
+static CLUB_LIGHT_DIAG_LOGGED: AtomicBool = AtomicBool::new(false);
+static CLUB_LIGHT_DIAG_TEXT: Mutex<Option<String>> = Mutex::new(None);
+static CLUB_VOL_DIAG_CAPTURED: AtomicBool = AtomicBool::new(false);
+static CLUB_VOL_DIAG_LOGGED: AtomicBool = AtomicBool::new(false);
+static CLUB_VOL_DIAG_TEXT: Mutex<Option<String>> = Mutex::new(None);
+static CLUB_VFX_DIAG_CAPTURED: AtomicBool = AtomicBool::new(false);
+static CLUB_VFX_DIAG_LOGGED: AtomicBool = AtomicBool::new(false);
+static CLUB_VFX_DIAG_TEXT: Mutex<Option<String>> = Mutex::new(None);
+static CLUB_LIGHT_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+#[inline]
+fn in_nine1nine_bounds(x: f32, y: f32, z: f32) -> bool {
+    x.is_finite()
+        && y.is_finite()
+        && z.is_finite()
+        && (-705.0..=-664.0).contains(&x)
+        && (470.0..=522.0).contains(&y)
+        && (0.5..=16.0).contains(&z)
+}
+
+/// Deterministic architectural zone inside NINE1NINE (shared by beams and fixture coronas).
+/// - `0`: Left Truss Front (`x < -680.5, 486 <= y < 498, z < 7.8`)
+/// - `1`: Right Truss Front (`x >= -680.5, 486 <= y < 498, z < 7.8`)
+/// - `2`: Left Truss Back / DJ Left (`x < -680.5, y >= 498, z < 7.8`)
+/// - `3`: Right Truss Back / DJ Right (`x >= -680.5, y >= 498, z < 7.8`)
+/// - `4`: Overhead Dancer Stage / Ceiling (`z >= 7.8, y >= 486`)
+/// - `5`: Lobby / Bar / Entrance (`y < 486`)
+#[inline]
+fn nine1nine_zone(x: f32, y: f32, z: f32, _ltype: u32) -> u32 {
+    if y < 486.0 {
+        5
+    } else if z >= 7.8 {
+        4
+    } else if y < 498.0 {
+        if x < -680.5 { 0 } else { 1 }
+    } else if x < -680.5 {
+        2
+    } else {
+        3
+    }
+}
+
+#[inline]
+fn club_zone_rgb(
+    mode: u32,
+    zone: u32,
+    ltype: u32,
+    step: u32,
+    elapsed_s: f32,
+) -> (f32, f32, f32) {
+    match mode {
+        1 => {
+            const MIKU: [(f32, f32, f32); 4] = [
+                (0.0, 1.0, 0.835),
+                (1.0, 0.08, 0.58),
+                (0.0, 0.78, 1.0),
+                (0.62, 0.17, 1.0),
+            ];
+            MIKU[((step.wrapping_add(zone)) as usize) % MIKU.len()]
+        }
+        2 => {
+            const VIP: [(f32, f32, f32); 3] = [
+                (0.08, 0.47, 1.0),
+                (0.67, 0.14, 1.0),
+                (0.0, 1.0, 0.86),
+            ];
+            VIP[((step.wrapping_add(zone)) as usize) % VIP.len()]
+        }
+        3 => {
+            const FUNK: [(f32, f32, f32); 3] = [
+                (1.0, 0.76, 0.08),
+                (0.12, 1.0, 0.43),
+                (1.0, 0.12, 0.55),
+            ];
+            FUNK[((step.wrapping_add(zone)) as usize) % FUNK.len()]
+        }
+        4 => {
+            let h = elapsed_s * 0.25 + (zone % 6) as f32 * (1.0 / 6.0);
+            hsv_to_rgb_f32(h, 1.0, 1.0)
+        }
+        _ => match zone {
+            0 | 2 => (0.0, 1.0, 0.25), // Esquerda da pista: Verde Neon
+            1 | 3 => (0.0, 0.35, 1.0), // Direita da pista: Azul Eletrico
+            4 => (0.0, 0.78, 1.0),     // Palco suspenso / teto: Azul Ciano
+            _ => {
+                if ltype == 4 {
+                    (0.0, 0.42, 1.0)   // Fitas LED do bar / letreiro: Azul Eletrico
+                } else {
+                    (0.0, 1.0, 0.28)   // Lustres / spots do lobby e bar: Verde Neon
+                }
+            }
+        },
+    }
+}
+
+#[inline]
+fn club_light_elapsed_ms() -> u64 {
+    CLUB_LIGHT_START
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
+#[inline]
+fn hsv_to_rgb_f32(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let hh = h.rem_euclid(1.0) * 6.0;
+    let i = hh.floor() as i32;
+    let f = hh - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    match i {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    }
+}
+
+/// Pure-Rust NINE1NINE volumetric/scene light override.
+/// Preserves warm amber wall sconces and sofa LEDs while recoloring spotlights and cool club beams.
+fn compute_club_light_override(
+    mode: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+    orig_r: f32,
+    orig_g: f32,
+    orig_b: f32,
+    orig_int: f32,
+    ltype: u32,
+    bass: f32,
+    beat: f32,
+    step: u32,
+    elapsed_s: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    if mode == 0 {
+        return None;
+    }
+    if !(orig_r.is_finite()
+        && orig_g.is_finite()
+        && orig_b.is_finite()
+        && orig_int.is_finite())
+    {
+        return None;
+    }
+    if !in_nine1nine_bounds(x, y, z) {
+        return None;
+    }
+    if mode != 5 {
+        let is_club_beam = (ltype != 1) || (orig_b >= orig_r * 0.55 && orig_b > 0.08);
+        if !is_club_beam {
+            return None;
+        }
+    }
+    let zone = nine1nine_zone(x, y, z, ltype);
+    let (nr, ng, nb) = club_zone_rgb(mode, zone, ltype, step, elapsed_s);
+    let peak = if mode == 5 {
+        orig_r.max(orig_g).max(orig_b).clamp(0.4, 1.0)
+    } else {
+        orig_r.max(orig_g).max(orig_b).clamp(0.25, 1.0)
+    };
+    let new_int = if mode == 5 {
+        if orig_int > 0.0 {
+            orig_int * (0.94 + 0.24 * bass + 0.22 * beat)
+        } else {
+            orig_int
+        }
+    } else if orig_int > 0.0 {
+        orig_int * (0.92 + 0.32 * bass + 0.28 * beat)
+    } else {
+        orig_int
+    };
+    Some((nr * peak, ng * peak, nb * peak, new_int))
+}
+
+#[inline]
+fn pack_color32_abgr(r: f32, g: f32, b: f32, alpha: u8) -> u32 {
+    let r_u8 = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    let g_u8 = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    let b_u8 = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    r_u8 | (g_u8 << 8) | (b_u8 << 16) | ((alpha as u32) << 24)
+}
+
+fn compute_club_corona_color32(
+    mode: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+    color32: u32,
+    bass: f32,
+    beat: f32,
+    step: u32,
+    elapsed_s: f32,
+) -> Option<u32> {
+    if mode == 0 {
+        return None;
+    }
+    if !in_nine1nine_bounds(x, y, z) {
+        return None;
+    }
+    let alpha = ((color32 >> 24) & 0xFF) as u8;
+    if mode == 5 {
+        let zone = nine1nine_zone(x, y, z, 2);
+        let (nr, ng, nb) = club_zone_rgb(5, zone, 2, step, elapsed_s);
+        return Some(pack_color32_abgr(nr, ng, nb, alpha));
+    }
+    let orig_r = (color32 & 0xFF) as f32 / 255.0;
+    let orig_g = ((color32 >> 8) & 0xFF) as f32 / 255.0;
+    let orig_b = ((color32 >> 16) & 0xFF) as f32 / 255.0;
+    if !(orig_b >= orig_r * 0.45 && orig_b > 0.12) {
+        return None;
+    }
+    let (nr, ng, nb, _) = compute_club_light_override(
+        mode, x, y, z, orig_r, orig_g, orig_b, 1.0, 2, bass, beat, step, elapsed_s,
+    )?;
+    Some(pack_color32_abgr(nr, ng, nb, alpha))
+}
+
+pub fn set_club_light_mode(mode: u32) {
+    CLUB_LIGHT_MODE.store(mode.min(5), Ordering::Release);
+}
+
+pub fn club_light_diag_line() -> Option<String> {
+    if !CLUB_LIGHT_DIAG_LOGGED.load(Ordering::Acquire)
+        && CLUB_LIGHT_DIAG_CAPTURED.load(Ordering::Acquire)
+    {
+        if let Some(msg) = CLUB_LIGHT_DIAG_TEXT.try_lock().ok().and_then(|mut g| g.take()) {
+            CLUB_LIGHT_DIAG_LOGGED.store(true, Ordering::Release);
+            return Some(msg);
+        }
+    }
+    if !CLUB_VOL_DIAG_LOGGED.load(Ordering::Acquire)
+        && CLUB_VOL_DIAG_CAPTURED.load(Ordering::Acquire)
+    {
+        if let Some(msg) = CLUB_VOL_DIAG_TEXT.try_lock().ok().and_then(|mut g| g.take()) {
+            CLUB_VOL_DIAG_LOGGED.store(true, Ordering::Release);
+            return Some(msg);
+        }
+    }
+    if !CLUB_VFX_DIAG_LOGGED.load(Ordering::Acquire)
+        && CLUB_VFX_DIAG_CAPTURED.load(Ordering::Acquire)
+    {
+        if let Some(msg) = CLUB_VFX_DIAG_TEXT.try_lock().ok().and_then(|mut g| g.take()) {
+            CLUB_VFX_DIAG_LOGGED.store(true, Ordering::Release);
+            return Some(msg);
+        }
+    }
+    None
+}
 /// Global current ring-buffer frame index (`u32`, guarded `< 4`) for `voice + frame_idx * 0xA0`.
 const RVA_VOICE_FRAME_IDX: usize = 0x0764_E82C;
 const VOICE_RING_STRIDE: usize = 0xA0;
@@ -1691,7 +1982,7 @@ mod win64 {
         true
     }
 
-    unsafe fn restore_17_bytes(target_addr: usize) {
+    unsafe fn restore_17_bytes_with(target_addr: usize, orig: &[u8; 17]) {
         if target_addr == 0 {
             return;
         }
@@ -1703,15 +1994,15 @@ mod win64 {
             &mut old_prot,
         ) != 0
         {
-            std::ptr::copy_nonoverlapping(
-                EXPECTED_QUERY_PROLOGUE.as_ptr(),
-                target_addr as *mut u8,
-                17,
-            );
+            std::ptr::copy_nonoverlapping(orig.as_ptr(), target_addr as *mut u8, 17);
             let mut dummy: u32 = 0;
             let _ = VirtualProtect(target_addr as *mut c_void, 17, old_prot, &mut dummy);
             let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 17);
         }
+    }
+
+    unsafe fn restore_17_bytes(target_addr: usize) {
+        restore_17_bytes_with(target_addr, &EXPECTED_QUERY_PROLOGUE);
     }
 
     unsafe fn patch_vol_14_bytes(target_addr: usize, hook_addr: usize, tramp_slot: *mut u8) -> bool {
@@ -1757,6 +2048,303 @@ mod win64 {
             let _ = VirtualProtect(target_addr as *mut c_void, 14, old_prot, &mut dummy);
             let _ = FlushInstructionCache(GetCurrentProcess(), target_addr as *const c_void, 14);
         }
+    }
+
+    static ADD_SCENE_LIGHT_CORE_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+    static ORIG_ADD_SCENE_LIGHT_CORE_TRAMP: AtomicU64 = AtomicU64::new(0);
+    static ADD_RENDER_LIGHT_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+    static ORIG_ADD_RENDER_LIGHT_TRAMP: AtomicU64 = AtomicU64::new(0);
+    static PACK_GPU_LIGHT_80_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+    static ORIG_PACK_GPU_LIGHT_80_TRAMP: AtomicU64 = AtomicU64::new(0);
+    static PACK_GPU_LIGHT_200_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+    static ORIG_PACK_GPU_LIGHT_200_TRAMP: AtomicU64 = AtomicU64::new(0);
+    static CORONAS_REGISTER_TARGET_ADDR: AtomicU64 = AtomicU64::new(0);
+    static ORIG_CORONAS_REGISTER_TRAMP: AtomicU64 = AtomicU64::new(0);
+    static ADD_VOL_LIGHT_CALL_ADDR: AtomicU64 = AtomicU64::new(0);
+    static LIGHT_VFX_CALL_ADDR: AtomicU64 = AtomicU64::new(0);
+
+    type AddSceneLightCoreFn = unsafe extern "C" fn(*mut u8, f32) -> i32;
+    type AddRenderLightFn = unsafe extern "C" fn(*mut u8, f32, f32, u8);
+    type PackGpuLight80Fn = unsafe extern "C" fn(*mut u8, *mut u8);
+    type PackGpuLight200Fn = unsafe extern "C" fn(*mut u8, *mut u8, *const u8, *const u8);
+    type CoronasRegisterFn = unsafe extern "C" fn(
+        *const f32,
+        f32,
+        u32,
+        f32,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+    );
+    type AddVolLightFn = unsafe extern "C" fn(*mut u8, u64);
+    type LightVfxFn = unsafe extern "C" fn(usize, usize, *mut u8, usize);
+
+    const SEC_COLOR_OFFSETS: [usize; 8] = [0x1D0, 0x1E0, 0x1F0, 0x200, 0x90, 0xA0, 0xB0, 0xC0];
+
+    fn current_club_beat_state() -> (f32, f32, u32, f32) {
+        let now_ms = club_light_elapsed_ms();
+        let elapsed_s = now_ms as f32 * 0.001;
+        let (mut bass, _air, mut beat) = crate::player::latest_live_beat();
+        let last_ms = CLUB_BEAT_LAST_MS.load(Ordering::Relaxed);
+        if bass > 0.005 || beat > 0.005 {
+            if beat > 0.52 && now_ms.saturating_sub(last_ms) >= 250 {
+                CLUB_BEAT_LAST_MS.store(now_ms, Ordering::Relaxed);
+                CLUB_BEAT_STEP.fetch_add(1, Ordering::Relaxed);
+            }
+        } else {
+            // Smooth 126 BPM fallback when no live audio beat is active yet.
+            let phase = (elapsed_s * 2.1).fract();
+            beat = (-phase * 4.8).exp();
+            bass = 0.40 + 0.60 * beat;
+            if now_ms.saturating_sub(last_ms) >= 476 {
+                CLUB_BEAT_LAST_MS.store(now_ms, Ordering::Relaxed);
+                CLUB_BEAT_STEP.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let step = CLUB_BEAT_STEP.load(Ordering::Relaxed);
+        (bass, beat, step, elapsed_s)
+    }
+
+    unsafe fn apply_and_call_club_light<R, F: FnOnce() -> R>(
+        light: *mut u8,
+        pass_kind: u8,
+        scale_intensity: bool,
+        call_orig: F,
+    ) -> R {
+        let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
+        if light.is_null() || mode == 0 {
+            return call_orig();
+        }
+
+        let x = *(light as *const f32);
+        let y = *(light.add(0x04) as *const f32);
+        let z = *(light.add(0x08) as *const f32);
+        if !in_nine1nine_bounds(x, y, z) {
+            return call_orig();
+        }
+
+        let seen = CLUB_LIGHT_SEEN.fetch_add(1, Ordering::Relaxed) + 1;
+        let vol_hits = if pass_kind == 1 {
+            CLUB_VOL_HITS.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            CLUB_VOL_HITS.load(Ordering::Relaxed)
+        };
+        let vfx_hits = if pass_kind == 2 {
+            CLUB_VFX_HITS.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            CLUB_VFX_HITS.load(Ordering::Relaxed)
+        };
+        let orig_r = *(light.add(0x10) as *const f32);
+        let orig_g = *(light.add(0x14) as *const f32);
+        let orig_b = *(light.add(0x18) as *const f32);
+        let orig_int = *(light.add(0x44) as *const f32);
+        let flags = *(light.add(0x7C) as *const u32);
+        let flags2 = *(light.add(0x80) as *const u32);
+        let ltype = *(light.add(0x84) as *const u32);
+        let orig_vol_col = *(light.add(0x308) as *const u32);
+
+        let (bass, beat, step, elapsed_s) = current_club_beat_state();
+
+        if let Some((nr, ng, nb, new_int)) = compute_club_light_override(
+            mode, x, y, z, orig_r, orig_g, orig_b, orig_int, ltype, bass, beat, step, elapsed_s,
+        ) {
+            let recolored = CLUB_LIGHT_RECOLORED.fetch_add(1, Ordering::Relaxed) + 1;
+            let mut sec_saved: [(usize, f32, f32, f32); 4] = [(0, 0.0, 0.0, 0.0); 4];
+            let mut sec_count: usize = 0;
+            for &off in &SEC_COLOR_OFFSETS {
+                let sr = *(light.add(off) as *const f32);
+                let sg = *(light.add(off + 4) as *const f32);
+                let sb = *(light.add(off + 8) as *const f32);
+                if sr.is_finite()
+                    && sg.is_finite()
+                    && sb.is_finite()
+                    && (sr.abs() > 0.01 || sg.abs() > 0.01 || sb.abs() > 0.01)
+                    && (sr - orig_r).abs() <= 0.08
+                    && (sg - orig_g).abs() <= 0.08
+                    && (sb - orig_b).abs() <= 0.08
+                {
+                    if sec_count < 4 {
+                        sec_saved[sec_count] = (off, sr, sg, sb);
+                        sec_count += 1;
+                    }
+                }
+            }
+
+            let (diag_cap, diag_txt, tag) = match pass_kind {
+                1 => (&CLUB_VOL_DIAG_CAPTURED, &CLUB_VOL_DIAG_TEXT, "vol"),
+                2 => (&CLUB_VFX_DIAG_CAPTURED, &CLUB_VFX_DIAG_TEXT, "vfx"),
+                3 => (&CLUB_LIGHT_DIAG_CAPTURED, &CLUB_LIGHT_DIAG_TEXT, "render"),
+                4 => (&CLUB_LIGHT_DIAG_CAPTURED, &CLUB_LIGHT_DIAG_TEXT, "pack80"),
+                5 => (&CLUB_LIGHT_DIAG_CAPTURED, &CLUB_LIGHT_DIAG_TEXT, "pack200"),
+                _ => (&CLUB_LIGHT_DIAG_CAPTURED, &CLUB_LIGHT_DIAG_TEXT, "core"),
+            };
+            let should_log_diag = (pass_kind != 2) || orig_int > 1.0;
+            if should_log_diag && !diag_cap.load(Ordering::Acquire) {
+                if diag_cap
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    let v1d0 = (
+                        *(light.add(0x1D0) as *const f32),
+                        *(light.add(0x1D4) as *const f32),
+                        *(light.add(0x1D8) as *const f32),
+                    );
+                    let v1e0 = (
+                        *(light.add(0x1E0) as *const f32),
+                        *(light.add(0x1E4) as *const f32),
+                        *(light.add(0x1E8) as *const f32),
+                    );
+                    let first_sec = if sec_count > 0 { sec_saved[0].0 } else { 0 };
+                    if let Ok(mut slot) = diag_txt.try_lock() {
+                        *slot = Some(format!(
+                            "ViceWaves club_lights[{tag}]: mode={mode} seen={seen} recolored={recolored} vol_hits={vol_hits} vfx_hits={vfx_hits} first_type={ltype} flags=0x{flags:X} flags2=0x{flags2:X} vol_col=0x{orig_vol_col:08X} pos=({x:.1},{y:.1},{z:.1}) orig_rgb=({orig_r:.2},{orig_g:.2},{orig_b:.2}) int={orig_int:.2} sec_cnt={sec_count} sec_off=0x{first_sec:X} v1d0=({:.2},{:.2},{:.2}) v1e0=({:.2},{:.2},{:.2})",
+                            v1d0.0, v1d0.1, v1d0.2, v1e0.0, v1e0.1, v1e0.2
+                        ));
+                    }
+                }
+            }
+
+            let vol_a = ((orig_vol_col >> 24) & 0xFF) as u8;
+            let new_vol_col = pack_color32_abgr(nr, ng, nb, vol_a);
+            *(light.add(0x10) as *mut f32) = nr;
+            *(light.add(0x14) as *mut f32) = ng;
+            *(light.add(0x18) as *mut f32) = nb;
+            if scale_intensity {
+                *(light.add(0x44) as *mut f32) = new_int;
+            }
+            *(light.add(0x308) as *mut u32) = new_vol_col;
+            for i in 0..sec_count {
+                let off = sec_saved[i].0;
+                *(light.add(off) as *mut f32) = nr;
+                *(light.add(off + 4) as *mut f32) = ng;
+                *(light.add(off + 8) as *mut f32) = nb;
+            }
+            let ret = call_orig();
+            *(light.add(0x10) as *mut f32) = orig_r;
+            *(light.add(0x14) as *mut f32) = orig_g;
+            *(light.add(0x18) as *mut f32) = orig_b;
+            if scale_intensity {
+                *(light.add(0x44) as *mut f32) = orig_int;
+            }
+            *(light.add(0x308) as *mut u32) = orig_vol_col;
+            for i in 0..sec_count {
+                let (off, sr, sg, sb) = sec_saved[i];
+                *(light.add(off) as *mut f32) = sr;
+                *(light.add(off + 4) as *mut f32) = sg;
+                *(light.add(off + 8) as *mut f32) = sb;
+            }
+            ret
+        } else {
+            call_orig()
+        }
+    }
+
+    unsafe extern "C" fn hook_add_scene_light_core(light: *mut u8, sort_dist: f32) -> i32 {
+        let orig_ptr = ORIG_ADD_SCENE_LIGHT_CORE_TRAMP.load(Ordering::Acquire);
+        if orig_ptr == 0 {
+            return -1;
+        }
+        let orig: AddSceneLightCoreFn = std::mem::transmute(orig_ptr as usize);
+        apply_and_call_club_light(light, 0, true, || orig(light, sort_dist))
+    }
+
+    unsafe extern "C" fn hook_add_render_light(light: *mut u8, a2: f32, a3: f32, check_flag: u8) {
+        let orig_ptr = ORIG_ADD_RENDER_LIGHT_TRAMP.load(Ordering::Acquire);
+        if orig_ptr == 0 {
+            return;
+        }
+        let orig: AddRenderLightFn = std::mem::transmute(orig_ptr as usize);
+        apply_and_call_club_light(light, 3, true, || orig(light, a2, a3, check_flag));
+    }
+
+    unsafe extern "C" fn hook_pack_gpu_light_80(light: *mut u8, out_gpu: *mut u8) {
+        let orig_ptr = ORIG_PACK_GPU_LIGHT_80_TRAMP.load(Ordering::Acquire);
+        if orig_ptr == 0 {
+            return;
+        }
+        let orig: PackGpuLight80Fn = std::mem::transmute(orig_ptr as usize);
+        apply_and_call_club_light(light, 4, false, || orig(light, out_gpu));
+    }
+
+    unsafe extern "C" fn hook_pack_gpu_light_200(
+        out_gpu: *mut u8,
+        light: *mut u8,
+        cam_pos: *const u8,
+        extra: *const u8,
+    ) {
+        let orig_ptr = ORIG_PACK_GPU_LIGHT_200_TRAMP.load(Ordering::Acquire);
+        if orig_ptr == 0 {
+            return;
+        }
+        let orig: PackGpuLight200Fn = std::mem::transmute(orig_ptr as usize);
+        apply_and_call_club_light(light, 5, false, || orig(out_gpu, light, cam_pos, extra));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe extern "C" fn hook_coronas_register(
+        pos: *const f32,
+        size: f32,
+        color32: u32,
+        intensity: f32,
+        a5: u64,
+        a6: u64,
+        a7: u64,
+        a8: u64,
+        a9: u64,
+        a10: u64,
+        a11: u64,
+        a12: u64,
+        a13: u64,
+        a14: u64,
+    ) {
+        let orig_ptr = ORIG_CORONAS_REGISTER_TRAMP.load(Ordering::Acquire);
+        if orig_ptr == 0 {
+            return;
+        }
+        let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
+        let mut final_col = color32;
+        if mode != 0 && !pos.is_null() {
+            let x = *pos;
+            let y = *pos.add(1);
+            let z = *pos.add(2);
+            if in_nine1nine_bounds(x, y, z) {
+                let (bass, beat, step, elapsed_s) = current_club_beat_state();
+                if let Some(new_col) =
+                    compute_club_corona_color32(mode, x, y, z, color32, bass, beat, step, elapsed_s)
+                {
+                    final_col = new_col;
+                }
+            }
+        }
+        let orig: CoronasRegisterFn = std::mem::transmute(orig_ptr as usize);
+        orig(
+            pos, size, final_col, intensity, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14,
+        );
+    }
+
+    unsafe extern "C" fn hook_add_vol_light(light: *mut u8, key: u64) {
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        if base == 0 {
+            return;
+        }
+        let orig: AddVolLightFn = std::mem::transmute(base + RVA_ADD_VOL_LIGHT_IMPL);
+        apply_and_call_club_light(light, 1, true, || orig(light, key));
+    }
+
+    unsafe extern "C" fn hook_light_vfx(rcx: usize, rdx: usize, light: *mut u8, r9: usize) {
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        if base == 0 {
+            return;
+        }
+        let orig: LightVfxFn = std::mem::transmute(base + RVA_LIGHT_VFX_IMPL);
+        apply_and_call_club_light(light, 2, true, || orig(rcx, rdx, light, r9));
     }
 
     unsafe fn patch_16_bytes(target_addr: usize, hook_addr: usize, tramp_slot: *mut u8) -> bool {
@@ -1920,6 +2508,7 @@ mod win64 {
         let mut emitter_update_patched = false;
         let mut emitter_voice_patched: usize = 0;
         let mut genre_patched: usize = 0;
+        let mut club_lights_patched: usize = 0;
         let mut voice_patched: usize = 0;
 
         unsafe {
@@ -2309,17 +2898,130 @@ mod win64 {
                 }
             }
 
+            {
+                let target_addr = base + RVA_ADD_SCENE_LIGHT_CORE;
+                let tramp_add_scene_light_core = tramp_song.add(2112);
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 17);
+                if cur == EXPECTED_ADD_SCENE_LIGHT_CORE_PROLOGUE {
+                    ORIG_ADD_SCENE_LIGHT_CORE_TRAMP
+                        .store(tramp_add_scene_light_core as u64, Ordering::Release);
+                    if patch_17_bytes(
+                        target_addr,
+                        hook_add_scene_light_core as *const () as usize,
+                        tramp_add_scene_light_core,
+                    ) {
+                        ADD_SCENE_LIGHT_CORE_TARGET_ADDR
+                            .store(target_addr as u64, Ordering::Release);
+                        club_lights_patched += 1;
+                    }
+                }
+            }
+            {
+                let stub_add_vol_light = tramp_song.add(2176);
+                write_abs_jmp(stub_add_vol_light, hook_add_vol_light as *const () as usize);
+                let site_addr = base + RVA_ADD_VOL_LIGHT_CALL;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == EXPECTED_ADD_VOL_LIGHT_CALL
+                    && patch_rel32_branch(site_addr, stub_add_vol_light as usize, false)
+                {
+                    ADD_VOL_LIGHT_CALL_ADDR.store(site_addr as u64, Ordering::Release);
+                    club_lights_patched += 1;
+                }
+            }
+            {
+                let stub_light_vfx = tramp_song.add(2208);
+                write_abs_jmp(stub_light_vfx, hook_light_vfx as *const () as usize);
+                let site_addr = base + RVA_LIGHT_VFX_CALL;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == EXPECTED_LIGHT_VFX_CALL
+                    && patch_rel32_branch(site_addr, stub_light_vfx as usize, false)
+                {
+                    LIGHT_VFX_CALL_ADDR.store(site_addr as u64, Ordering::Release);
+                    club_lights_patched += 1;
+                }
+            }
+            {
+                let target_addr = base + RVA_ADD_RENDER_LIGHT;
+                let tramp_add_render_light = tramp_song.add(2240);
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 15);
+                if cur == EXPECTED_ADD_RENDER_LIGHT_PROLOGUE {
+                    ORIG_ADD_RENDER_LIGHT_TRAMP
+                        .store(tramp_add_render_light as u64, Ordering::Release);
+                    if patch_15_bytes(
+                        target_addr,
+                        hook_add_render_light as *const () as usize,
+                        tramp_add_render_light,
+                    ) {
+                        ADD_RENDER_LIGHT_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        club_lights_patched += 1;
+                    }
+                }
+            }
+            {
+                let target_addr = base + RVA_PACK_GPU_LIGHT_80;
+                let tramp_pack_gpu_light_80 = tramp_song.add(2304);
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 16);
+                if cur == EXPECTED_PACK_GPU_LIGHT_80_PROLOGUE {
+                    ORIG_PACK_GPU_LIGHT_80_TRAMP
+                        .store(tramp_pack_gpu_light_80 as u64, Ordering::Release);
+                    if patch_16_bytes(
+                        target_addr,
+                        hook_pack_gpu_light_80 as *const () as usize,
+                        tramp_pack_gpu_light_80,
+                    ) {
+                        PACK_GPU_LIGHT_80_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        club_lights_patched += 1;
+                    }
+                }
+            }
+            {
+                let target_addr = base + RVA_PACK_GPU_LIGHT_200;
+                let tramp_pack_gpu_light_200 = tramp_song.add(2368);
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 19);
+                if cur == EXPECTED_PACK_GPU_LIGHT_200_PROLOGUE {
+                    ORIG_PACK_GPU_LIGHT_200_TRAMP
+                        .store(tramp_pack_gpu_light_200 as u64, Ordering::Release);
+                    if patch_19_bytes(
+                        target_addr,
+                        hook_pack_gpu_light_200 as *const () as usize,
+                        tramp_pack_gpu_light_200,
+                    ) {
+                        PACK_GPU_LIGHT_200_TARGET_ADDR
+                            .store(target_addr as u64, Ordering::Release);
+                        club_lights_patched += 1;
+                    }
+                }
+            }
+            {
+                let target_addr = base + RVA_CORONAS_REGISTER;
+                let tramp_coronas_register = tramp_song.add(2432);
+                let cur = std::slice::from_raw_parts(target_addr as *const u8, 17);
+                if cur == EXPECTED_CORONAS_REGISTER_PROLOGUE {
+                    ORIG_CORONAS_REGISTER_TRAMP
+                        .store(tramp_coronas_register as u64, Ordering::Release);
+                    if patch_17_bytes(
+                        target_addr,
+                        hook_coronas_register as *const () as usize,
+                        tramp_coronas_register,
+                    ) {
+                        CORONAS_REGISTER_TARGET_ADDR.store(target_addr as u64, Ordering::Release);
+                        club_lights_patched += 1;
+                    }
+                }
+            }
+
             let _ = FlushInstructionCache(GetCurrentProcess(), page, 4096);
             INSTALLED.store(true, Ordering::Release);
         }
         Ok(format!(
-            "vol_db={}, emitter_mute={}/{}, radio_voices={}/{}, dance_hooks={}/21",
+            "vol_db={}, emitter_mute={}/{}, radio_voices={}/{}, dance_hooks={}/21, club_lights={}/7",
             vol_patched,
             if emitter_update_patched { emitter_voice_patched } else { 0 },
             EMITTER_VOICE_SITES.len(),
             voice_patched,
             RADIO_VOICE_SITES.len(),
-            genre_patched
+            genre_patched,
+            club_lights_patched
         ))
     }
 
@@ -2420,6 +3122,34 @@ mod win64 {
             restore_15_bytes(
                 COND_BEAT_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
                 &EXPECTED_COND_BEAT_TRACK_PROLOGUE,
+            );
+            restore_17_bytes_with(
+                ADD_SCENE_LIGHT_CORE_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_ADD_SCENE_LIGHT_CORE_PROLOGUE,
+            );
+            restore_5_bytes(
+                ADD_VOL_LIGHT_CALL_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_ADD_VOL_LIGHT_CALL,
+            );
+            restore_5_bytes(
+                LIGHT_VFX_CALL_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_LIGHT_VFX_CALL,
+            );
+            restore_15_bytes(
+                ADD_RENDER_LIGHT_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_ADD_RENDER_LIGHT_PROLOGUE,
+            );
+            restore_16_bytes(
+                PACK_GPU_LIGHT_80_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_PACK_GPU_LIGHT_80_PROLOGUE,
+            );
+            restore_19_bytes(
+                PACK_GPU_LIGHT_200_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_PACK_GPU_LIGHT_200_PROLOGUE,
+            );
+            restore_17_bytes_with(
+                CORONAS_REGISTER_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_CORONAS_REGISTER_PROLOGUE,
             );
             let page = TRAMP_PAGE.swap(0, Ordering::AcqRel);
             if page != 0 {
@@ -2601,5 +3331,65 @@ mod tests {
         assert_eq!(f16_to_f32(0xBC00), -1.0);
         assert!(f16_to_f32(0x0001) > 0.0 && f16_to_f32(0x0001) < 1e-6);
         assert!(f16_to_f32(0x7E00).is_nan());
+    }
+
+    #[test]
+    fn club_light_override_recolors_club_beams_and_preserves_warm_sconces() {
+        // Interior bounds accept club fixtures and reject alley cars at x ~ -661
+        assert!(in_nine1nine_bounds(-686.5, 499.0, 6.0));
+        assert!(!in_nine1nine_bounds(-661.1, 502.8, 2.8));
+        // Mode 0 = OFF
+        assert!(compute_club_light_override(0, -680.0, 496.0, 7.0, 0.4, 0.1, 1.0, 10.0, 2, 0.5, 0.5, 0, 1.0).is_none());
+        // Outside NINE1NINE bounds
+        assert!(compute_club_light_override(5, 0.0, 0.0, 10.0, 0.4, 0.1, 1.0, 10.0, 2, 0.5, 0.5, 0, 1.0).is_none());
+        assert!(compute_club_light_override(5, -661.1, 502.8, 2.8, 1.0, 0.0, 0.0, 24.6, 2, 0.5, 0.5, 0, 1.0).is_none());
+        // Warm amber wall sconce (point light, strong red, low blue) preserved in Mode 1
+        assert!(compute_club_light_override(1, -672.0, 498.0, 4.5, 1.0, 0.65, 0.2, 6.0, 1, 0.5, 0.5, 0, 1.0).is_none());
+        // Mode 5 (Verde + Azul Split): Left rail is GREEN, Right rail is BLUE
+        let (lr, lg, lb, li) = compute_club_light_override(5, -686.5, 499.0, 6.0, 0.41, 0.0, 1.0, 37381.6, 2, 0.5, 0.5, 0, 1.0).unwrap();
+        assert!(lr < 0.01 && lg > 0.8 && lb < 0.4 && li > 37381.6, "left got ({lr},{lg},{lb},{li})");
+        let (rr, rg, rb, ri) = compute_club_light_override(5, -675.0, 499.0, 6.0, 0.41, 0.0, 1.0, 37381.6, 2, 0.5, 0.5, 0, 1.0).unwrap();
+        assert!(rr < 0.01 && rb > 0.8 && rg < 0.5 && ri > 37381.6, "right got ({rr},{rg},{rb},{ri})");
+        // Mode 5 overhead dancer stage is Cyan-Blue
+        let (or, og, ob, _) = compute_club_light_override(5, -680.0, 504.0, 9.3, 0.54, 0.1, 1.0, 37381.6, 2, 0.5, 0.5, 0, 1.0).unwrap();
+        assert!(or < 0.01 && og > 0.6 && ob > 0.8, "overhead got ({or},{og},{ob})");
+        // Mode 5 bar LED strip (ltype == 4, y < 486) is BLUE while bar chandelier (ltype == 1) is GREEN
+        let (br, bg, bb, _) = compute_club_light_override(5, -680.0, 485.0, 3.0, 1.0, 0.5, 0.1, 10.0, 4, 0.5, 0.5, 0, 1.0).unwrap();
+        assert!(br < 0.01 && bb > 0.8 && bg < 0.5, "bar led got ({br},{bg},{bb})");
+        let (cr, cg, cb, _) = compute_club_light_override(5, -680.0, 485.0, 4.5, 1.0, 0.65, 0.2, 6.0, 1, 0.5, 0.5, 0, 1.0).unwrap();
+        assert!(cr < 0.01 && cg > 0.8 && cb < 0.4, "bar chandelier got ({cr},{cg},{cb})");
+        // Cool blue point light inside NINE1NINE -> recolored in Mode 1 (Miku)
+        let res = compute_club_light_override(1, -680.0, 496.0, 5.0, 0.1, 0.3, 0.95, 8.0, 1, 0.2, 0.0, 1, 2.0);
+        assert!(res.is_some());
+    }
+
+    #[test]
+    fn pack_color32_abgr_packs_little_endian_rgba_and_preserves_alpha() {
+        assert_eq!(pack_color32_abgr(1.0, 0.0, 0.0, 0xAB), 0xAB00_00FF);
+        assert_eq!(pack_color32_abgr(0.0, 1.0, 0.0, 0xCD), 0xCD00_FF00);
+        assert_eq!(pack_color32_abgr(0.0, 0.0, 1.0, 0xEF), 0xEFFF_0000);
+        assert_eq!(pack_color32_abgr(1.5, -0.5, 0.5, 0x42), 0x4280_00FF);
+    }
+
+    #[test]
+    fn club_corona_color32_recolors_club_flares_and_preserves_warm_sconces() {
+        let purple_abgr = pack_color32_abgr(0.41, 0.0, 1.0, 0xC8);
+        let warm_abgr = pack_color32_abgr(1.0, 0.65, 0.1, 0xAA);
+        // Mode 0 = OFF
+        assert!(compute_club_corona_color32(0, -680.0, 496.0, 6.0, purple_abgr, 0.5, 0.5, 0, 1.0).is_none());
+        // Outside NINE1NINE bounds (including alley cars at x ~ -661)
+        assert!(compute_club_corona_color32(5, 0.0, 0.0, 10.0, purple_abgr, 0.5, 0.5, 0, 1.0).is_none());
+        assert!(compute_club_corona_color32(5, -661.3, 503.0, 2.9, purple_abgr, 0.5, 0.5, 0, 1.0).is_none());
+        // Warm amber sconce preserved in Mode 1
+        assert!(compute_club_corona_color32(1, -672.0, 498.0, 4.5, warm_abgr, 0.5, 0.5, 0, 1.0).is_none());
+        // Purple fixture corona recolored in Mode 1 with alpha preserved
+        let c1 = compute_club_corona_color32(1, -680.0, 496.0, 6.0, purple_abgr, 0.5, 0.5, 0, 1.0).unwrap();
+        assert_eq!((c1 >> 24) & 0xFF, 0xC8);
+        assert_ne!(c1, purple_abgr);
+        // Mode 5 (Verde + Azul Split) matches beams: Left rail GREEN, Right rail BLUE
+        let c5_left = compute_club_corona_color32(5, -686.5, 499.0, 6.0, purple_abgr, 0.5, 0.5, 0, 1.0).unwrap();
+        assert_eq!(c5_left, pack_color32_abgr(0.0, 1.0, 0.25, 0xC8));
+        let c5_right = compute_club_corona_color32(5, -675.0, 499.0, 6.0, purple_abgr, 0.5, 0.5, 0, 1.0).unwrap();
+        assert_eq!(c5_right, pack_color32_abgr(0.0, 0.35, 1.0, 0xC8));
     }
 }
