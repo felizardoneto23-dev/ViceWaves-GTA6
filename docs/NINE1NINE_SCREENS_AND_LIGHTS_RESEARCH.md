@@ -47,11 +47,17 @@ Replacing the club screens via **loose VFS overrides** (zero stock `.rpf` files 
 - Leaving `ClubPA` (`target_mode != 1`) or dropping `SpatialSource` resets `LIVE_CLUB_*` to `0.0` so lights fall back cleanly.
 
 ### Prototype Controller (`luau/vicewaves_telao_scanner.luau`)
-- **`F8` (cycles 1 -> 2 -> 3 -> 4 -> 5 -> 0 OFF):** emits `vicewaves:club_lights` (`{"mode":N}`) to `vicewaves_audio.asi`, controlling both the **real volumetric club lighting + lens coronas** and 9-zone ambient fill inside NINE1NINE (`interior_id == 217089`).
-  - Palettes: `1` Miku/Anime (Turquoise/Pink/Cyan/Violet), `2` Balada VIP Neon, `3` Baile Funk, `4` RGB Disco, `5` Verde + Azul Split (Esquerda Verde, Direita/Bar Azul), `0` OFF.
-  - Listens to `vicewaves:beat` and falls back to a smooth 126 BPM pulse when no recent audio beat event arrives (> 1.5 s).
+- **`F8` (cycles 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 0 OFF):** emits `vicewaves:club_lights` (`{"mode":N,"hour":H}`) to `vicewaves_audio.asi`, controlling both the **real volumetric club lighting + lens coronas** (8 architectural zones) and ambient fill inside NINE1NINE (`interior_id == 217089`).
+  - **`1` AUTO (Hora + Momento + Estação — padrão):**
+    - `06–17h` (`DayLounge`): cyan/sky lounge, warm gold stage, preserves warm wall sconces.
+    - `18–21h` (`SunsetWarmup`): amber + electric blue + magenta sunset warmup.
+    - `22–01h` (`PrimeTime`): follows the active ViceWaves station vibe (`13_Anime`=Miku, `09_Balada_VIP`=Verde+Azul VIP, `04_Afterhours`=Violeta+Turquesa, `06_Baile_da_Rua`=Dourado+Verde+Magenta); warm sconces join the show during `Drop`!
+    - `02–05h` (`LateAfterhours`): deep violet + cool cyan.
+    - Moment dynamics from live `vicewaves:beat` energy: `Calm` (steady + gentle breathing), `Groove` (smooth DMX-512 crossfade swap on beat), `Drop` (bright stage accents + full pulse).
+  - **`2` Miku / Anime** · **`3` Verde + Azul Split** (esquerda Verde Neon, direita/escada/VIP LEDs/bar LEDs Azul Elétrico, palco Ciano, letreiro/lobby Verde — sem preenchimento artificial) · **`4` Balada VIP Neon** · **`5` Baile Funk** · **`6` RGB Disco** · **`0` OFF**.
+  - Syncs `CLOCK::GET_CLOCK_HOURS` every 1.0 s while inside NINE1NINE.
 - **`Ctrl+F8`:** teleports player (or active vehicle via `PED::GET_VEHICLE_PED_IS_USING`) to `(-667.6, 471.5, 3.2)` outside NINE1NINE.
-- **`F9`:** Screen/Interior Scanner v2 (raycasts geometry & objects, logs `int_hash`, `room_key`, `managed_lights`, `managed_presets`, and entity RT metadata).
+- **`F9`:** Screen/Interior Scanner v2 **+ JSON Light Map Dumper** — emits `{"dump_map":true}`, captures every distinct light & corona in NINE1NINE for 1.5 s (up to 256 deduplicated entries), and writes **`scripts/nine1nine_lights_map.json`** grouped across the 8 architectural zones!
 
 ### Verified 7-Hook Native Lighting & Corona Pipeline (`club_lights=7/7`, `audio-plugin/src/native_meta.rs`)
 > **Confirmed live in-game (`game_scarlett_master.exe` `1.0.2.1`, `COFF 0x6AF783D4`):** recolored all moving-head volumetric beams, overhead stage lights, bar/sofa LED strips, chandeliers, and fixture lens star flares simultaneously!
@@ -82,16 +88,18 @@ Replacing the club screens via **loose VFS overrides** (zero stock `.rpf` files 
 - `+0x84`: `ltype` (`u32`: `1` = Point/chandelier, `2` = Spot/moving head, `4` = Capsule/LED strip)
 - `+0x308`: `VolumeOuterColour` (`u32` `0xAABBGGRR` — always preserve alpha `(orig >> 24) & 0xFF`)
 
-**Verified NINE1NINE architectural zone map (live from `vise.log`):**
+**Verified NINE1NINE 8-zone architectural map (shared by beams, LEDs, and coronas):**
 - **Interior bounding box:** `x in -705.0..=-664.0` (excludes outside alley vehicles at `x ~ -661..-659`), `y in 470.0..=522.0`, `z in 0.5..=16.0`.
-- **Centerline `x = -680.5`:**
-  - Zone `0`: Left Truss Front (`x < -680.5`, `486.0 <= y < 498.0`, `z < 7.8`).
-  - Zone `1`: Right Truss Front (`x >= -680.5`, `486.0 <= y < 498.0`, `z < 7.8`).
-  - Zone `2`: Left Truss Back / DJ Left (`x < -680.5`, `y >= 498.0`, `z < 7.8`).
-  - Zone `3`: Right Truss Back / DJ Right (`x >= -680.5`, `y >= 498.0`, `z < 7.8`).
-  - Zone `4`: Overhead Dancer Stage / Ceiling (`z >= 7.8`, `y >= 486.0`, e.g., `(-683.6, 503.8, 9.3)`, `(-677.2, 504.3, 9.3)`).
-  - Zone `5`: Lobby / Bar / Entrance (`y < 486.0`, splitting `ltype == 4` LED strips from chandeliers/spots `ltype != 4`).
-- **Light types inside the club:** moving-head volumetric beams (`ltype == 2`, `x ~ -686.9..-686.0` left / `-675.2..-674.5` right, `z = 6.0`, `int ~ 37381.6`), LED strips on bar/sofas/stairs (`ltype == 4`), warm chandeliers/wall sconces (`ltype == 1`, `orig_r > 0.7`, `orig_b < 0.35`).
+- **8 zones (`classify_nine1nine_zone` in `native_meta.rs`):**
+  1. `left_beams`: `ltype == 2 && y >= 486.0 && z < 7.8 && x < -680.5` (left moving-head rail, `z = 6.0`, `int ~ 37381.6`)
+  2. `right_beams`: `ltype == 2 && y >= 486.0 && z < 7.8 && x >= -680.5` (right moving-head rail, `z = 6.0`, `int ~ 37381.6`)
+  3. `stage_overhead`: `y >= 486.0 && z >= 7.8` (overhead dancer stage, e.g., `(-683.6, 503.8, 9.3)`, `(-677.2, 504.3, 9.3)`)
+  4. `stairs_mezzanine`: `y >= 486.0 && 4.5 <= z < 7.8 && ltype != 2` (stairway LEDs & mezzanine fixtures)
+  5. `vip_leds`: `y >= 486.0 && z < 4.5 && ltype == 4` (VIP sofa & booth LED strips)
+  6. `dancefloor_fill`: `y >= 486.0 && z < 4.5 && ltype != 2 && ltype != 4` (lower wall sconces & floor fill)
+  7. `bar_leds`: `y < 486.0 && ltype == 4` (bar counter & bottle shelf LED strips)
+  8. `bar_sign_and_lobby`: `y < 486.0 && ltype != 4` (`NINE1NINE` sign, entrance chandeliers, lobby spots)
+- Coronas use `corona_ltype = 2` when `y >= 486.0 && z >= 4.8` (otherwise `1`) so every moving-head lens flare resolves to the exact same zone as its beam.
 - Note: `restore_17_bytes_with(addr, expected)` restores the exact 17-byte prologue of `AddSceneLightCore` and `Coronas::Register` on `uninstall()` (never reuse `EXPECTED_QUERY_PROLOGUE`).
 
 ---

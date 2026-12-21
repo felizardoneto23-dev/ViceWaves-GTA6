@@ -113,9 +113,10 @@ $ClubDancersSrc = Join-Path $RepoRoot "luau\vicewaves_club_dancers.luau"
 if (Test-Path $ClubDancersSrc) {
     Copy-Item -LiteralPath $ClubDancersSrc -Destination (Join-Path $ScriptsDir "vicewaves_club_dancers.luau") -Force
 }
-$TelaoScannerSrc = Join-Path $RepoRoot "luau\vicewaves_telao_scanner.luau"
-if (Test-Path $TelaoScannerSrc) {
-    Copy-Item -LiteralPath $TelaoScannerSrc -Destination (Join-Path $ScriptsDir "vicewaves_telao_scanner.luau") -Force
+# Remove eventual script local de testes/scanner para nao poluir a instalacao publica
+$OldTelaoScanner = Join-Path $ScriptsDir "vicewaves_telao_scanner.luau"
+if (Test-Path -LiteralPath $OldTelaoScanner) {
+    Remove-Item -LiteralPath $OldTelaoScanner -Force -ErrorAction SilentlyContinue
 }
 $BridgeSrc = Join-Path $RepoRoot "luau\lib\vicewaves_bridge.luau"
 if (Test-Path $BridgeSrc) {

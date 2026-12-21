@@ -346,6 +346,12 @@ extern "C" fn on_club_lights_event(
             if let Some(mode) = val.get("mode").and_then(|m| m.as_u64()) {
                 native_meta::set_club_light_mode(mode as u32);
             }
+            if let Some(hour) = val.get("hour").and_then(|h| h.as_i64()) {
+                native_meta::set_club_game_hour(hour as i32);
+            }
+            if val.get("dump_map").and_then(|v| v.as_bool()) == Some(true) {
+                native_meta::start_club_light_map_capture();
+            }
         }
     })
 }
@@ -353,12 +359,17 @@ extern "C" fn on_club_lights_event(
 extern "C" fn on_tick(_user: *mut c_void, _dt_seconds: f64) {
     ffi_guard("on_tick", (), || {
         record_game_tick();
-        let (host_ptr, has_events, latest_json) = {
+        let (host_ptr, has_events, latest_json, scripts_dir) = {
             let guard = lock_state();
             let Some(st) = guard.as_ref() else {
                 return;
             };
-            (st.host, st.has_events, st.engine.poll_latest_state())
+            (
+                st.host,
+                st.has_events,
+                st.engine.poll_latest_state(),
+                st.scripts_dir.clone(),
+            )
         };
 
         if host_ptr.is_null() {
@@ -382,6 +393,16 @@ extern "C" fn on_tick(_user: *mut c_void, _dt_seconds: f64) {
         }
         if let Some(line) = native_meta::club_light_diag_line() {
             unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
+        }
+        if let Some((map_json, summary)) = native_meta::take_completed_club_light_map_json() {
+            let out_path = scripts_dir.join("nine1nine_lights_map.json");
+            match std::fs::write(&out_path, map_json.as_bytes()) {
+                Ok(_) => unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &summary) },
+                Err(e) => {
+                    let msg = format!("ViceWaves club_light_map erro ao gravar {}: {e}", out_path.display());
+                    unsafe { (*host_ptr).log_msg(VISE_LOG_WARN, &msg) };
+                }
+            }
         }
 
         if has_events {

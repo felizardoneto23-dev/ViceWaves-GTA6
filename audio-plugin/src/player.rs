@@ -53,6 +53,23 @@ pub fn reset_live_beat() {
     LIVE_CLUB_BEAT.store(0, Ordering::Relaxed);
 }
 
+/// Maps a ViceWaves station ID to a NINE1NINE lighting vibe code:
+/// `1 = Anime/Miku`, `2 = VIP/Verde+Azul`, `3 = Afterhours`, `4 = Baile Funk`, `0 = Default`.
+fn classify_club_station_vibe(station_id: &str) -> u32 {
+    let id = station_id.to_ascii_lowercase();
+    if id.contains("anime") || id.contains("miku") {
+        1
+    } else if id.contains("vip") || id.contains("subzero") || id.contains("electro") {
+        2
+    } else if id.contains("after") || id.contains("chill") || id.contains("lofi") {
+        3
+    } else if id.contains("baile") || id.contains("funk") {
+        4
+    } else {
+        0
+    }
+}
+
 /// Lock-free real-time 3D spatial audio parameters (`pan` in `-1..+1`, `muffle` in `0..1`, `gain` in `0..1.25`,
 /// `acoustic_mode`: `0 = CarCabin`, `1 = ClubPA`, `2 = SmallSpeaker`, `reverb` in `0..0.45`)
 /// shared between the engine command handler and the active `rodio` playback stream.
@@ -6452,6 +6469,17 @@ impl EngineState {
         }
         if !ctx.in_vehicle {
             self.last_crash_pulse = ctx.crash_pulse;
+        }
+        if ctx.hour >= 0 {
+            native_meta::set_club_game_hour(ctx.hour);
+        }
+        if ctx.in_club {
+            let st_id = self
+                .active_station_idx
+                .and_then(|i| self.stations.get(i))
+                .map(|s| s.id.as_str())
+                .unwrap_or("");
+            native_meta::set_club_station_vibe(classify_club_station_vibe(st_id));
         }
         self.game_ctx = ctx;
         if self.is_in_club_playback() {

@@ -1,7 +1,7 @@
 --!strict
--- ViceWaves — NINE1NINE Luzes Nativas Beat-Synced (`F8`, AUTO-ON Modo 5 Verde + Azul Split!)
--- Controla os feixes volumetricos e coronas REAIS via `vicewaves_audio.asi` (7 hooks)
--- + preenchimento ambiente 9 zonas + Teletransporte (`Ctrl+F8`) + Screen Scanner (`F9`).
+-- ViceWaves — NINE1NINE Luzes Nativas Beat-Synced (`F8`, AUTO-ON Modo 1 Hora + Momento!)
+-- Controla os feixes volumetricos e coronas REAIS via `vicewaves_audio.asi` (7 hooks, 8 zonas)
+-- + preenchimento ambiente + Teletransporte (`Ctrl+F8`) + Mapeador JSON (`F9`).
 --
 -- Sincronizacao real: escuta `vicewaves:beat` emitido a ~30 Hz pelo `vicewaves_audio.asi`.
 -- Quando nao houver evento recente (ex.: musica pausada ou .asi antigo), usa um pulso
@@ -13,12 +13,14 @@ local RAY_FLAGS_ALL = 17 -- map geometry (1) + objects (16)
 local RAY_FLAGS_OBJ = 16 -- objects only (catches props hidden behind static wall collision)
 local NINE1NINE_INTERIOR_ID = 217089
 
--- AUTO-ON no Modo 5 (Verde + Azul Split) assim que entrar na NINE1NINE.
--- F8 alterna: 1 -> 2 -> 3 -> 4 -> 5 -> 0 (OFF).
-local light_mode = 5
+-- AUTO-ON no Modo 1 (AUTO: Hora + Momento + Estacao).
+-- F8 alterna: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 0 (OFF).
+local light_mode = 1
 local light_t = 0.0
 local light_int_timer = 0.0
 local cached_interior_id = 0
+local cached_hour = -1
+local hour_sync_timer = 0.0
 
 -- Telemetria real de grave/batida (vicewaves:beat)
 local audio_bass = 0.0
@@ -32,17 +34,27 @@ local fallback_beat_acc = 0.0
 
 local function sync_native_club_light_mode(mode: number)
     if type(vise.events) == "table" and type(vise.events.emit) == "function" then
-        pcall(vise.events.emit, "vicewaves:club_lights", string.format('{"mode":%d}', mode))
+        local payload = if cached_hour >= 0
+            then string.format('{"mode":%d,"hour":%d}', mode, cached_hour)
+            else string.format('{"mode":%d}', mode)
+        pcall(vise.events.emit, "vicewaves:club_lights", payload)
+    end
+end
+
+local function emit_club_light_map_dump()
+    if type(vise.events) == "table" and type(vise.events.emit) == "function" then
+        pcall(vise.events.emit, "vicewaves:club_lights", '{"dump_map":true}')
     end
 end
 
 local LIGHT_MODE_NAMES = {
     [0] = "OFF (original)",
-    [1] = "Miku / Anime (Turquesa + Rosa + Ciano + Violeta, no grave!)",
-    [2] = "Balada VIP Neon (Azul + Roxo + Aqua, no grave!)",
-    [3] = "Baile Funk (Dourado + Verde Neon + Magenta, no grave!)",
-    [4] = "RGB Disco (ciclo vivo nas 9 zonas!)",
-    [5] = "Verde + Azul (Esquerda Verde, Direita/Bar Azul!)",
+    [1] = "AUTO (Hora + Momento + Estacao!)",
+    [2] = "Miku / Anime (Turquesa + Rosa + Ciano + Violeta)",
+    [3] = "Verde + Azul Split (Esquerda Verde, Direita/Escada/Bar Azul!)",
+    [4] = "Balada VIP Neon (Azul + Roxo + Aqua)",
+    [5] = "Baile Funk (Dourado + Verde Neon + Magenta)",
+    [6] = "RGB Disco (ciclo vivo nas 8 zonas!)",
 }
 
 local MIKU_PALETTE = {
@@ -160,45 +172,80 @@ end
 local function zone_colors(mode: number, step: number, t: number): { { number } }
     local out: { { number } } = {}
     if mode == 1 then
+        if cached_hour >= 6 and cached_hour <= 17 then
+            for z = 1, 9 do
+                local c = if z % 2 == 0 then { 13, 184, 242 } else { 115, 209, 255 }
+                out[z] = c
+            end
+        elseif cached_hour >= 18 and cached_hour <= 21 then
+            for z = 1, 9 do
+                local c = if z % 2 == 0 then { 255, 158, 26 } else { 20, 97, 255 }
+                out[z] = c
+            end
+        elseif cached_hour >= 2 and cached_hour <= 5 then
+            for z = 1, 9 do
+                local c = if z % 2 == 0 then { 133, 20, 255 } else { 0, 209, 235 }
+                out[z] = c
+            end
+        else
+            for z = 1, 9 do
+                local r, g, b = pal_color(MIKU_PALETTE, step + z)
+                out[z] = { r, g, b }
+            end
+        end
+    elseif mode == 2 then
         for z = 1, 9 do
             local r, g, b = pal_color(MIKU_PALETTE, step + z)
             out[z] = { r, g, b }
         end
-    elseif mode == 2 then
+    elseif mode == 3 then
+        for z = 1, 9 do
+            local c = if z % 2 == 0 then { 0, 255, 64 } else { 0, 90, 255 }
+            out[z] = c
+        end
+    elseif mode == 4 then
         for z = 1, 9 do
             local r, g, b = pal_color(VIP_PALETTE, step + z)
             out[z] = { r, g, b }
         end
-    elseif mode == 3 then
+    elseif mode == 5 then
         for z = 1, 9 do
             local r, g, b = pal_color(FUNK_PALETTE, step + z)
             out[z] = { r, g, b }
         end
-    elseif mode == 4 then
+    else
         local base_h = t * 0.28 + (step % 8) * 0.08
         for z = 1, 9 do
             local r, g, b = hsv_to_rgb(base_h + (z - 1) * 0.11, 1.0, 1.0)
             out[z] = { r, g, b }
         end
-    else
-        -- Modo 5: TESTE AMARELO OURO puro em todas as 9 zonas
-        for z = 1, 9 do
-            out[z] = { 255, 215, 0 }
-        end
     end
     return out
 end
 
-local function tick_club_lights(dt: number)
-    if light_mode == 0 or light_mode == 5 then
-        -- Modo 5 isola 100% as luzes nativas do motor (zero DRAW_LIGHT_WITH_RANGE artificial).
-        return
+local function refresh_clock_hour(dt: number)
+    hour_sync_timer -= dt
+    if hour_sync_timer <= 0.0 then
+        hour_sync_timer = 1.0
+        local ok_h, h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+        if ok_h and type(h) == "number" and h >= 0 and h <= 23 and h ~= cached_hour then
+            cached_hour = h
+            sync_native_club_light_mode(light_mode)
+        end
     end
+end
+
+local function tick_club_lights(dt: number)
     if type(vise.native) ~= "table" or not vise.native.available() then
         return
     end
     refresh_cached_interior(dt)
     if cached_interior_id ~= NINE1NINE_INTERIOR_ID then
+        return
+    end
+    refresh_clock_hour(dt)
+    if light_mode == 0 or light_mode == 3 then
+        -- Modo 3 (Verde + Azul Split) usa 100% os feixes/LEDs nativos nitidos sem lavar o contraste.
         return
     end
 
@@ -434,14 +481,22 @@ local function run_scan()
         rays = rays,
     })
 
+    local is_club = interior_id == NINE1NINE_INTERIOR_ID
+    if is_club then
+        emit_club_light_map_dump()
+    end
+
     if gui_ok then
-        pcall(vise.gameui.notice, "tip", "", "Telao v2 escaneado! Pode voltar pro chat.", nil, 4)
+        local tip = if is_club
+            then "Mapeando luzes da NINE1NINE -> scripts/nine1nine_lights_map.json..."
+            else "Telao v2 escaneado! Pode voltar pro chat."
+        pcall(vise.gameui.notice, "tip", "", tip, nil, 4)
     end
 end
 
 local function cycle_club_lights()
-    -- Ordem: 1 -> 2 -> 3 -> 4 -> 5 -> 0 (OFF) -> 1
-    light_mode = (light_mode + 1) % 6
+    -- Ordem: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 0 (OFF) -> 1
+    light_mode = (light_mode + 1) % 7
     light_int_timer = 0.0
     sync_native_club_light_mode(light_mode)
     local name = LIGHT_MODE_NAMES[light_mode] or tostring(light_mode)
@@ -533,9 +588,7 @@ vise.on_tick(function(dt)
             end
         end
     end
-    if light_mode > 0 then
-        pcall(tick_club_lights, dt)
-    end
+    pcall(tick_club_lights, dt)
 end)
 
 vise.on_unload(function(_reason)
@@ -543,4 +596,4 @@ vise.on_unload(function(_reason)
 end)
 
 sync_native_club_light_mode(light_mode)
-log_msg("Luzes Nativas + Ambiente 9 zonas AUTO-ON Modo 5 Verde + Azul Split (F8) + TP NINE1NINE (Ctrl+F8) + Scanner (F9) carregados")
+log_msg("Luzes Nativas 8 zonas AUTO-ON Modo 1 (Hora + Momento, F8) + TP NINE1NINE (Ctrl+F8) + Mapa JSON (F9) carregados")

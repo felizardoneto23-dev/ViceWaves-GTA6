@@ -16,7 +16,7 @@
 //! is verified before writing a single instruction. On any mismatch or non-1.0.2.1 build, the
 //! hooks remain cleanly disabled and all original bytes are restored on plugin shutdown.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -119,8 +119,12 @@ const EXPECTED_CORONAS_REGISTER_PROLOGUE: [u8; 17] = [
 const EXPECTED_ADD_VOL_LIGHT_CALL: [u8; 5] = [0xE8, 0xF9, 0x7B, 0xFC, 0x02];
 const EXPECTED_LIGHT_VFX_CALL: [u8; 5] = [0xE8, 0x3A, 0x18, 0x0C, 0x01];
 
-/// Active NINE1NINE native scene-light override mode (`0=OFF, 1=Miku, 2=VIP, 3=Funk, 4=RGB, 5=Verde+Azul Split`).
-static CLUB_LIGHT_MODE: AtomicU32 = AtomicU32::new(5);
+/// Active NINE1NINE native scene-light override mode:
+/// `0=OFF, 1=AUTO (Hora + Momento + Estacao), 2=Miku, 3=Verde+Azul Split, 4=VIP, 5=Funk, 6=RGB`.
+static CLUB_LIGHT_MODE: AtomicU32 = AtomicU32::new(1);
+static CLUB_GAME_HOUR: AtomicI32 = AtomicI32::new(-1);
+static CLUB_STATION_VIBE: AtomicU32 = AtomicU32::new(0);
+static CLUB_AVG_ENERGY_BITS: AtomicU32 = AtomicU32::new(0);
 static CLUB_BEAT_STEP: AtomicU32 = AtomicU32::new(0);
 static CLUB_BEAT_LAST_MS: AtomicU64 = AtomicU64::new(0);
 static CLUB_LIGHT_SEEN: AtomicU64 = AtomicU64::new(0);
@@ -136,7 +140,106 @@ static CLUB_VOL_DIAG_TEXT: Mutex<Option<String>> = Mutex::new(None);
 static CLUB_VFX_DIAG_CAPTURED: AtomicBool = AtomicBool::new(false);
 static CLUB_VFX_DIAG_LOGGED: AtomicBool = AtomicBool::new(false);
 static CLUB_VFX_DIAG_TEXT: Mutex<Option<String>> = Mutex::new(None);
+static CLUB_MAP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static CLUB_MAP_READY: AtomicBool = AtomicBool::new(false);
+static CLUB_MAP_END_MS: AtomicU64 = AtomicU64::new(0);
+static CLUB_MAP_ENTRIES: Mutex<Vec<MappedClubLight>> = Mutex::new(Vec::new());
 static CLUB_LIGHT_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+const CLUB_MAP_MAX_ENTRIES: usize = 256;
+const CLUB_MAP_CAPTURE_MS: u64 = 1500;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ClubZone {
+    LeftBeams,
+    RightBeams,
+    StageOverhead,
+    StairsMezzanine,
+    VipLeds,
+    DancefloorFill,
+    BarLeds,
+    BarSignAndLobby,
+}
+
+impl ClubZone {
+    fn as_str(self) -> &'static str {
+        match self {
+            ClubZone::LeftBeams => "left_beams",
+            ClubZone::RightBeams => "right_beams",
+            ClubZone::StageOverhead => "stage_overhead",
+            ClubZone::StairsMezzanine => "stairs_mezzanine",
+            ClubZone::VipLeds => "vip_leds",
+            ClubZone::DancefloorFill => "dancefloor_fill",
+            ClubZone::BarLeds => "bar_leds",
+            ClubZone::BarSignAndLobby => "bar_sign_and_lobby",
+        }
+    }
+
+    fn slot_index(self) -> u32 {
+        match self {
+            ClubZone::LeftBeams => 0,
+            ClubZone::RightBeams => 1,
+            ClubZone::StageOverhead => 2,
+            ClubZone::StairsMezzanine => 3,
+            ClubZone::VipLeds => 4,
+            ClubZone::DancefloorFill => 5,
+            ClubZone::BarLeds => 6,
+            ClubZone::BarSignAndLobby => 7,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ClubTimePhase {
+    DayLounge,
+    SunsetWarmup,
+    PrimeTime,
+    LateAfterhours,
+}
+
+#[inline]
+fn club_time_phase(hour: i32) -> ClubTimePhase {
+    match hour {
+        6..=17 => ClubTimePhase::DayLounge,
+        18..=21 => ClubTimePhase::SunsetWarmup,
+        2..=5 => ClubTimePhase::LateAfterhours,
+        _ => ClubTimePhase::PrimeTime, // 22..=23, 0..=1, or unknown (-1)
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ClubMoment {
+    Calm,
+    Groove,
+    Drop,
+}
+
+#[inline]
+fn club_moment(avg_energy: f32, beat: f32) -> ClubMoment {
+    if beat >= 0.56 || avg_energy >= 0.52 {
+        ClubMoment::Drop
+    } else if avg_energy >= 0.18 {
+        ClubMoment::Groove
+    } else {
+        ClubMoment::Calm
+    }
+}
+
+#[derive(Clone, Debug)]
+struct MappedClubLight {
+    zone: &'static str,
+    ltype: u32,
+    is_corona: bool,
+    x: f32,
+    y: f32,
+    z: f32,
+    flags: u32,
+    flags2: u32,
+    vol_col: u32,
+    orig_rgb: [f32; 3],
+    orig_int: f32,
+    dedup_key: (i32, i32, i32, u32, bool, &'static str),
+}
 
 #[inline]
 fn in_nine1nine_bounds(x: f32, y: f32, z: f32) -> bool {
@@ -148,78 +251,327 @@ fn in_nine1nine_bounds(x: f32, y: f32, z: f32) -> bool {
         && (0.5..=16.0).contains(&z)
 }
 
-/// Deterministic architectural zone inside NINE1NINE (shared by beams and fixture coronas).
-/// - `0`: Left Truss Front (`x < -680.5, 486 <= y < 498, z < 7.8`)
-/// - `1`: Right Truss Front (`x >= -680.5, 486 <= y < 498, z < 7.8`)
-/// - `2`: Left Truss Back / DJ Left (`x < -680.5, y >= 498, z < 7.8`)
-/// - `3`: Right Truss Back / DJ Right (`x >= -680.5, y >= 498, z < 7.8`)
-/// - `4`: Overhead Dancer Stage / Ceiling (`z >= 7.8, y >= 486`)
-/// - `5`: Lobby / Bar / Entrance (`y < 486`)
+/// 8-zone architectural classifier inside NINE1NINE (shared between beams, LEDs, and coronas).
 #[inline]
-fn nine1nine_zone(x: f32, y: f32, z: f32, _ltype: u32) -> u32 {
+fn classify_nine1nine_zone(x: f32, y: f32, z: f32, ltype: u32) -> ClubZone {
     if y < 486.0 {
-        5
+        if ltype == 4 {
+            ClubZone::BarLeds
+        } else {
+            ClubZone::BarSignAndLobby
+        }
     } else if z >= 7.8 {
-        4
-    } else if y < 498.0 {
-        if x < -680.5 { 0 } else { 1 }
-    } else if x < -680.5 {
-        2
+        ClubZone::StageOverhead
+    } else if ltype == 2 {
+        if x < -680.5 {
+            ClubZone::LeftBeams
+        } else {
+            ClubZone::RightBeams
+        }
+    } else if z >= 4.5 {
+        ClubZone::StairsMezzanine
+    } else if ltype == 4 {
+        ClubZone::VipLeds
     } else {
-        3
+        ClubZone::DancefloorFill
     }
 }
 
 #[inline]
-fn club_zone_rgb(
+fn smoothstep(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+#[inline]
+fn lerp_rgb_f32(a: (f32, f32, f32), b: (f32, f32, f32), t: f32) -> (f32, f32, f32) {
+    let u = t.clamp(0.0, 1.0);
+    (
+        a.0 + (b.0 - a.0) * u,
+        a.1 + (b.1 - a.1) * u,
+        a.2 + (b.2 - a.2) * u,
+    )
+}
+
+fn record_club_map_entry(entry: MappedClubLight) {
+    if !CLUB_MAP_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    if club_light_elapsed_ms() >= CLUB_MAP_END_MS.load(Ordering::Relaxed) {
+        if CLUB_MAP_ACTIVE.swap(false, Ordering::AcqRel) {
+            CLUB_MAP_READY.store(true, Ordering::Release);
+        }
+        return;
+    }
+    if let Ok(mut list) = CLUB_MAP_ENTRIES.try_lock() {
+        if list.len() >= CLUB_MAP_MAX_ENTRIES {
+            return;
+        }
+        if !list.iter().any(|e| e.dedup_key == entry.dedup_key) {
+            list.push(entry);
+        }
+    }
+}
+
+pub fn start_club_light_map_capture() {
+    if let Ok(mut list) = CLUB_MAP_ENTRIES.lock() {
+        list.clear();
+    }
+    CLUB_MAP_READY.store(false, Ordering::Release);
+    CLUB_MAP_END_MS.store(
+        club_light_elapsed_ms().saturating_add(CLUB_MAP_CAPTURE_MS),
+        Ordering::Release,
+    );
+    CLUB_MAP_ACTIVE.store(true, Ordering::Release);
+}
+
+pub fn take_completed_club_light_map_json() -> Option<(String, String)> {
+    if CLUB_MAP_ACTIVE.load(Ordering::Relaxed)
+        && club_light_elapsed_ms() >= CLUB_MAP_END_MS.load(Ordering::Relaxed)
+    {
+        if CLUB_MAP_ACTIVE.swap(false, Ordering::AcqRel) {
+            CLUB_MAP_READY.store(true, Ordering::Release);
+        }
+    }
+    if !CLUB_MAP_READY.swap(false, Ordering::AcqRel) {
+        return None;
+    }
+    let mut entries = CLUB_MAP_ENTRIES.lock().ok()?;
+    entries.sort_by(|a, b| {
+        (
+            a.zone,
+            a.is_corona,
+            a.ltype,
+            (a.x * 10.0) as i32,
+            (a.y * 10.0) as i32,
+            (a.z * 10.0) as i32,
+        )
+            .cmp(&(
+                b.zone,
+                b.is_corona,
+                b.ltype,
+                (b.x * 10.0) as i32,
+                (b.y * 10.0) as i32,
+                (b.z * 10.0) as i32,
+            ))
+    });
+    let mut counts: std::collections::BTreeMap<&'static str, usize> =
+        std::collections::BTreeMap::new();
+    for e in entries.iter() {
+        *counts.entry(e.zone).or_insert(0) += 1;
+    }
+    let counts_json: String = counts
+        .iter()
+        .map(|(k, v)| format!("\"{k}\":{v}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let lights_json: String = entries
+        .iter()
+        .map(|e| {
+            format!(
+                "{{\"zone\":\"{}\",\"ltype\":{},\"is_corona\":{},\"pos\":[{:.2},{:.2},{:.2}],\"flags\":\"0x{:X}\",\"flags2\":\"0x{:X}\",\"vol_col\":\"0x{:08X}\",\"orig_rgb\":[{:.3},{:.3},{:.3}],\"orig_int\":{:.1}}}",
+                e.zone,
+                e.ltype,
+                e.is_corona,
+                e.x,
+                e.y,
+                e.z,
+                e.flags,
+                e.flags2,
+                e.vol_col,
+                e.orig_rgb[0],
+                e.orig_rgb[1],
+                e.orig_rgb[2],
+                e.orig_int
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let total = entries.len();
+    let json = format!(
+        "{{\"club\":\"NINE1NINE\",\"total\":{total},\"counts_by_zone\":{{{counts_json}}},\"lights\":[{lights_json}]}}\n"
+    );
+    let summary = format!(
+        "ViceWaves club_light_map: {total} luzes/coronas mapeadas ({}) -> scripts/nine1nine_lights_map.json",
+        counts
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Some((json, summary))
+}
+
+#[inline]
+fn club_scene_palette(
     mode: u32,
-    zone: u32,
-    ltype: u32,
-    step: u32,
-    elapsed_s: f32,
-) -> (f32, f32, f32) {
+    hour: i32,
+    station_vibe: u32,
+    moment: ClubMoment,
+) -> (
+    (f32, f32, f32),
+    (f32, f32, f32),
+    (f32, f32, f32),
+    (f32, f32, f32),
+    bool,
+) {
     match mode {
-        1 => {
-            const MIKU: [(f32, f32, f32); 4] = [
-                (0.0, 1.0, 0.835),
-                (1.0, 0.08, 0.58),
-                (0.0, 0.78, 1.0),
-                (0.62, 0.17, 1.0),
-            ];
-            MIKU[((step.wrapping_add(zone)) as usize) % MIKU.len()]
-        }
-        2 => {
-            const VIP: [(f32, f32, f32); 3] = [
-                (0.08, 0.47, 1.0),
-                (0.67, 0.14, 1.0),
-                (0.0, 1.0, 0.86),
-            ];
-            VIP[((step.wrapping_add(zone)) as usize) % VIP.len()]
-        }
-        3 => {
-            const FUNK: [(f32, f32, f32); 3] = [
-                (1.0, 0.76, 0.08),
-                (0.12, 1.0, 0.43),
-                (1.0, 0.12, 0.55),
-            ];
-            FUNK[((step.wrapping_add(zone)) as usize) % FUNK.len()]
-        }
-        4 => {
-            let h = elapsed_s * 0.25 + (zone % 6) as f32 * (1.0 / 6.0);
-            hsv_to_rgb_f32(h, 1.0, 1.0)
-        }
-        _ => match zone {
-            0 | 2 => (0.0, 1.0, 0.25), // Esquerda da pista: Verde Neon
-            1 | 3 => (0.0, 0.35, 1.0), // Direita da pista: Azul Eletrico
-            4 => (0.0, 0.78, 1.0),     // Palco suspenso / teto: Azul Ciano
-            _ => {
-                if ltype == 4 {
-                    (0.0, 0.42, 1.0)   // Fitas LED do bar / letreiro: Azul Eletrico
-                } else {
-                    (0.0, 1.0, 0.28)   // Lustres / spots do lobby e bar: Verde Neon
+        1 => match club_time_phase(hour) {
+            ClubTimePhase::DayLounge => (
+                (0.05, 0.72, 0.95),
+                (0.45, 0.82, 1.0),
+                (1.0, 0.78, 0.45),
+                (0.12, 0.60, 1.0),
+                true,
+            ),
+            ClubTimePhase::SunsetWarmup => (
+                (1.0, 0.62, 0.10),
+                (0.08, 0.38, 1.0),
+                (0.92, 0.20, 0.72),
+                (0.05, 0.45, 1.0),
+                true,
+            ),
+            ClubTimePhase::LateAfterhours => (
+                (0.52, 0.08, 1.0),
+                (0.0, 0.82, 0.92),
+                (0.12, 0.30, 1.0),
+                (0.32, 0.10, 0.95),
+                true,
+            ),
+            ClubTimePhase::PrimeTime => {
+                let preserve_warm = moment != ClubMoment::Drop;
+                match station_vibe {
+                    2 => (
+                        (0.0, 1.0, 0.25),
+                        (0.0, 0.35, 1.0),
+                        (0.0, 0.78, 1.0),
+                        (0.0, 0.42, 1.0),
+                        preserve_warm,
+                    ),
+                    3 => (
+                        (0.55, 0.10, 1.0),
+                        (0.0, 0.95, 0.78),
+                        (0.15, 0.28, 1.0),
+                        (0.35, 0.12, 1.0),
+                        preserve_warm,
+                    ),
+                    4 => (
+                        (1.0, 0.76, 0.08),
+                        (0.08, 1.0, 0.35),
+                        (1.0, 0.12, 0.55),
+                        (1.0, 0.55, 0.05),
+                        preserve_warm,
+                    ),
+                    _ => (
+                        (0.0, 1.0, 0.82),
+                        (1.0, 0.08, 0.58),
+                        (0.0, 0.78, 1.0),
+                        (0.62, 0.17, 1.0),
+                        preserve_warm,
+                    ),
                 }
             }
         },
+        2 => (
+            (0.0, 1.0, 0.82),
+            (1.0, 0.08, 0.58),
+            (0.0, 0.78, 1.0),
+            (0.62, 0.17, 1.0),
+            true,
+        ),
+        3 => (
+            (0.0, 1.0, 0.25),
+            (0.0, 0.35, 1.0),
+            (0.0, 0.78, 1.0),
+            (0.0, 0.42, 1.0),
+            false,
+        ),
+        4 => (
+            (0.08, 0.47, 1.0),
+            (0.67, 0.14, 1.0),
+            (0.0, 1.0, 0.86),
+            (0.12, 0.40, 1.0),
+            true,
+        ),
+        5 => (
+            (1.0, 0.76, 0.08),
+            (0.12, 1.0, 0.43),
+            (1.0, 0.12, 0.55),
+            (1.0, 0.50, 0.08),
+            true,
+        ),
+        _ => (
+            (0.0, 1.0, 0.5),
+            (0.5, 0.0, 1.0),
+            (0.0, 0.8, 1.0),
+            (1.0, 0.2, 0.6),
+            true,
+        ),
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn club_zone_rgb(
+    mode: u32,
+    hour: i32,
+    station_vibe: u32,
+    zone: ClubZone,
+    moment: ClubMoment,
+    air: f32,
+    step: u32,
+    step_blend: f32,
+    elapsed_s: f32,
+) -> (f32, f32, f32) {
+    if mode == 6 {
+        let h = elapsed_s * 0.25 + zone.slot_index() as f32 * (1.0 / 8.0);
+        return hsv_to_rgb_f32(h, 1.0, 1.0);
+    }
+    let (left_c, right_c, stage_c, accent_c, _) =
+        club_scene_palette(mode, hour, station_vibe, moment);
+    let swap_now = match mode {
+        3 => moment == ClubMoment::Drop && (step % 2 == 1),
+        _ => moment != ClubMoment::Calm && (step % 2 == 1),
+    };
+    let (cur_l, cur_r) = if swap_now {
+        (
+            lerp_rgb_f32(left_c, right_c, step_blend),
+            lerp_rgb_f32(right_c, left_c, step_blend),
+        )
+    } else if moment != ClubMoment::Calm && mode != 3 {
+        (
+            lerp_rgb_f32(right_c, left_c, step_blend),
+            lerp_rgb_f32(left_c, right_c, step_blend),
+        )
+    } else {
+        (left_c, right_c)
+    };
+    match zone {
+        ClubZone::LeftBeams => cur_l,
+        ClubZone::RightBeams => cur_r,
+        ClubZone::StageOverhead => {
+            if moment == ClubMoment::Drop {
+                lerp_rgb_f32(stage_c, accent_c, (air * 0.55).clamp(0.0, 0.55))
+            } else {
+                stage_c
+            }
+        }
+        ClubZone::StairsMezzanine | ClubZone::VipLeds => {
+            if mode == 3 {
+                right_c
+            } else {
+                lerp_rgb_f32(accent_c, cur_r, 0.35)
+            }
+        }
+        ClubZone::DancefloorFill => lerp_rgb_f32(cur_l, cur_r, 0.5),
+        ClubZone::BarLeds => accent_c,
+        ClubZone::BarSignAndLobby => {
+            if mode == 3 {
+                left_c
+            } else {
+                cur_l
+            }
+        }
     }
 }
 
@@ -249,10 +601,12 @@ fn hsv_to_rgb_f32(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     }
 }
 
-/// Pure-Rust NINE1NINE volumetric/scene light override.
-/// Preserves warm amber wall sconces and sofa LEDs while recoloring spotlights and cool club beams.
+/// Pure-Rust NINE1NINE volumetric/scene light override driven by mode, game hour, station vibe, and beat moment.
+#[allow(clippy::too_many_arguments)]
 fn compute_club_light_override(
     mode: u32,
+    hour: i32,
+    station_vibe: u32,
     x: f32,
     y: f32,
     z: f32,
@@ -262,8 +616,11 @@ fn compute_club_light_override(
     orig_int: f32,
     ltype: u32,
     bass: f32,
+    air: f32,
     beat: f32,
+    avg_energy: f32,
     step: u32,
+    step_blend: f32,
     elapsed_s: f32,
 ) -> Option<(f32, f32, f32, f32)> {
     if mode == 0 {
@@ -279,27 +636,37 @@ fn compute_club_light_override(
     if !in_nine1nine_bounds(x, y, z) {
         return None;
     }
-    if mode != 5 {
+    let moment = club_moment(avg_energy, beat);
+    let (_, _, _, _, preserve_warm) = club_scene_palette(mode, hour, station_vibe, moment);
+    if preserve_warm {
         let is_club_beam = (ltype != 1) || (orig_b >= orig_r * 0.55 && orig_b > 0.08);
         if !is_club_beam {
             return None;
         }
     }
-    let zone = nine1nine_zone(x, y, z, ltype);
-    let (nr, ng, nb) = club_zone_rgb(mode, zone, ltype, step, elapsed_s);
-    let peak = if mode == 5 {
+    let zone = classify_nine1nine_zone(x, y, z, ltype);
+    let (nr, ng, nb) = club_zone_rgb(
+        mode,
+        hour,
+        station_vibe,
+        zone,
+        moment,
+        air,
+        step,
+        step_blend,
+        elapsed_s,
+    );
+    let peak = if !preserve_warm {
         orig_r.max(orig_g).max(orig_b).clamp(0.4, 1.0)
     } else {
         orig_r.max(orig_g).max(orig_b).clamp(0.25, 1.0)
     };
-    let new_int = if mode == 5 {
-        if orig_int > 0.0 {
-            orig_int * (0.94 + 0.24 * bass + 0.22 * beat)
-        } else {
-            orig_int
+    let new_int = if orig_int > 0.0 {
+        match moment {
+            ClubMoment::Calm => orig_int * (0.90 + 0.08 * (elapsed_s * 1.2).sin()),
+            ClubMoment::Groove => orig_int * (0.94 + 0.20 * bass + 0.16 * beat),
+            ClubMoment::Drop => orig_int * (0.94 + 0.28 * bass + 0.26 * beat),
         }
-    } else if orig_int > 0.0 {
-        orig_int * (0.92 + 0.32 * bass + 0.28 * beat)
     } else {
         orig_int
     };
@@ -314,43 +681,60 @@ fn pack_color32_abgr(r: f32, g: f32, b: f32, alpha: u8) -> u32 {
     r_u8 | (g_u8 << 8) | (b_u8 << 16) | ((alpha as u32) << 24)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_club_corona_color32(
     mode: u32,
+    hour: i32,
+    station_vibe: u32,
     x: f32,
     y: f32,
     z: f32,
     color32: u32,
-    bass: f32,
+    air: f32,
     beat: f32,
+    avg_energy: f32,
     step: u32,
+    step_blend: f32,
     elapsed_s: f32,
 ) -> Option<u32> {
-    if mode == 0 {
-        return None;
-    }
-    if !in_nine1nine_bounds(x, y, z) {
+    if mode == 0 || !in_nine1nine_bounds(x, y, z) {
         return None;
     }
     let alpha = ((color32 >> 24) & 0xFF) as u8;
-    if mode == 5 {
-        let zone = nine1nine_zone(x, y, z, 2);
-        let (nr, ng, nb) = club_zone_rgb(5, zone, 2, step, elapsed_s);
-        return Some(pack_color32_abgr(nr, ng, nb, alpha));
-    }
+    let moment = club_moment(avg_energy, beat);
+    let (_, _, _, _, preserve_warm) = club_scene_palette(mode, hour, station_vibe, moment);
     let orig_r = (color32 & 0xFF) as f32 / 255.0;
-    let orig_g = ((color32 >> 8) & 0xFF) as f32 / 255.0;
     let orig_b = ((color32 >> 16) & 0xFF) as f32 / 255.0;
-    if !(orig_b >= orig_r * 0.45 && orig_b > 0.12) {
+    if preserve_warm && !(orig_b >= orig_r * 0.45 && orig_b > 0.12) {
         return None;
     }
-    let (nr, ng, nb, _) = compute_club_light_override(
-        mode, x, y, z, orig_r, orig_g, orig_b, 1.0, 2, bass, beat, step, elapsed_s,
-    )?;
+    let corona_ltype = if y >= 486.0 && z >= 4.8 { 2 } else { 1 };
+    let zone = classify_nine1nine_zone(x, y, z, corona_ltype);
+    let (nr, ng, nb) = club_zone_rgb(
+        mode,
+        hour,
+        station_vibe,
+        zone,
+        moment,
+        air,
+        step,
+        step_blend,
+        elapsed_s,
+    );
     Some(pack_color32_abgr(nr, ng, nb, alpha))
 }
 
 pub fn set_club_light_mode(mode: u32) {
-    CLUB_LIGHT_MODE.store(mode.min(5), Ordering::Release);
+    CLUB_LIGHT_MODE.store(mode.min(6), Ordering::Release);
+}
+
+pub fn set_club_game_hour(hour: i32) {
+    let clamped = if hour < 0 { -1 } else { hour.clamp(0, 23) };
+    CLUB_GAME_HOUR.store(clamped, Ordering::Release);
+}
+
+pub fn set_club_station_vibe(vibe: u32) {
+    CLUB_STATION_VIBE.store(vibe.min(4), Ordering::Release);
 }
 
 pub fn club_light_diag_line() -> Option<String> {
@@ -2088,28 +2472,37 @@ mod win64 {
 
     const SEC_COLOR_OFFSETS: [usize; 8] = [0x1D0, 0x1E0, 0x1F0, 0x200, 0x90, 0xA0, 0xB0, 0xC0];
 
-    fn current_club_beat_state() -> (f32, f32, u32, f32) {
+    fn current_club_beat_state() -> (f32, f32, f32, f32, u32, f32, f32) {
         let now_ms = club_light_elapsed_ms();
         let elapsed_s = now_ms as f32 * 0.001;
-        let (mut bass, _air, mut beat) = crate::player::latest_live_beat();
+        let (mut bass, mut air, mut beat) = crate::player::latest_live_beat();
         let last_ms = CLUB_BEAT_LAST_MS.load(Ordering::Relaxed);
-        if bass > 0.005 || beat > 0.005 {
-            if beat > 0.52 && now_ms.saturating_sub(last_ms) >= 250 {
+        let avg_energy = if bass > 0.005 || air > 0.005 || beat > 0.005 {
+            let prev = f32::from_bits(CLUB_AVG_ENERGY_BITS.load(Ordering::Relaxed));
+            let prev = if prev.is_finite() { prev.clamp(0.0, 1.0) } else { 0.0 };
+            let next = (prev * 0.92 + (bass * 0.65 + air * 0.35) * 0.08).clamp(0.0, 1.0);
+            CLUB_AVG_ENERGY_BITS.store(next.to_bits(), Ordering::Relaxed);
+            if beat > 0.54 && now_ms.saturating_sub(last_ms) >= 320 {
                 CLUB_BEAT_LAST_MS.store(now_ms, Ordering::Relaxed);
                 CLUB_BEAT_STEP.fetch_add(1, Ordering::Relaxed);
             }
+            next
         } else {
             // Smooth 126 BPM fallback when no live audio beat is active yet.
             let phase = (elapsed_s * 2.1).fract();
             beat = (-phase * 4.8).exp();
             bass = 0.40 + 0.60 * beat;
+            air = 0.35 + 0.25 * (elapsed_s * 3.1).sin().abs();
             if now_ms.saturating_sub(last_ms) >= 476 {
                 CLUB_BEAT_LAST_MS.store(now_ms, Ordering::Relaxed);
                 CLUB_BEAT_STEP.fetch_add(1, Ordering::Relaxed);
             }
-        }
+            0.35
+        };
+        let updated_last_ms = CLUB_BEAT_LAST_MS.load(Ordering::Relaxed);
+        let step_blend = smoothstep((now_ms.saturating_sub(updated_last_ms) as f32) / 360.0);
         let step = CLUB_BEAT_STEP.load(Ordering::Relaxed);
-        (bass, beat, step, elapsed_s)
+        (bass, air, beat, avg_energy, step, step_blend, elapsed_s)
     }
 
     unsafe fn apply_and_call_club_light<R, F: FnOnce() -> R>(
@@ -2118,15 +2511,51 @@ mod win64 {
         scale_intensity: bool,
         call_orig: F,
     ) -> R {
-        let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
-        if light.is_null() || mode == 0 {
+        if light.is_null() {
             return call_orig();
         }
-
         let x = *(light as *const f32);
         let y = *(light.add(0x04) as *const f32);
         let z = *(light.add(0x08) as *const f32);
         if !in_nine1nine_bounds(x, y, z) {
+            return call_orig();
+        }
+        let orig_r = *(light.add(0x10) as *const f32);
+        let orig_g = *(light.add(0x14) as *const f32);
+        let orig_b = *(light.add(0x18) as *const f32);
+        let orig_int = *(light.add(0x44) as *const f32);
+        let flags = *(light.add(0x7C) as *const u32);
+        let flags2 = *(light.add(0x80) as *const u32);
+        let ltype = *(light.add(0x84) as *const u32);
+        let orig_vol_col = *(light.add(0x308) as *const u32);
+
+        if (pass_kind == 0 || pass_kind == 3) && CLUB_MAP_ACTIVE.load(Ordering::Relaxed) {
+            let zone_str = classify_nine1nine_zone(x, y, z, ltype).as_str();
+            record_club_map_entry(MappedClubLight {
+                zone: zone_str,
+                ltype,
+                is_corona: false,
+                x,
+                y,
+                z,
+                flags,
+                flags2,
+                vol_col: orig_vol_col,
+                orig_rgb: [orig_r, orig_g, orig_b],
+                orig_int,
+                dedup_key: (
+                    (x * 4.0).round() as i32,
+                    (y * 4.0).round() as i32,
+                    (z * 4.0).round() as i32,
+                    ltype,
+                    false,
+                    zone_str,
+                ),
+            });
+        }
+
+        let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
+        if mode == 0 {
             return call_orig();
         }
 
@@ -2141,19 +2570,30 @@ mod win64 {
         } else {
             CLUB_VFX_HITS.load(Ordering::Relaxed)
         };
-        let orig_r = *(light.add(0x10) as *const f32);
-        let orig_g = *(light.add(0x14) as *const f32);
-        let orig_b = *(light.add(0x18) as *const f32);
-        let orig_int = *(light.add(0x44) as *const f32);
-        let flags = *(light.add(0x7C) as *const u32);
-        let flags2 = *(light.add(0x80) as *const u32);
-        let ltype = *(light.add(0x84) as *const u32);
-        let orig_vol_col = *(light.add(0x308) as *const u32);
 
-        let (bass, beat, step, elapsed_s) = current_club_beat_state();
+        let hour = CLUB_GAME_HOUR.load(Ordering::Relaxed);
+        let station_vibe = CLUB_STATION_VIBE.load(Ordering::Relaxed);
+        let (bass, air, beat, avg_energy, step, step_blend, elapsed_s) = current_club_beat_state();
 
         if let Some((nr, ng, nb, new_int)) = compute_club_light_override(
-            mode, x, y, z, orig_r, orig_g, orig_b, orig_int, ltype, bass, beat, step, elapsed_s,
+            mode,
+            hour,
+            station_vibe,
+            x,
+            y,
+            z,
+            orig_r,
+            orig_g,
+            orig_b,
+            orig_int,
+            ltype,
+            bass,
+            air,
+            beat,
+            avg_energy,
+            step,
+            step_blend,
+            elapsed_s,
         ) {
             let recolored = CLUB_LIGHT_RECOLORED.fetch_add(1, Ordering::Relaxed) + 1;
             let mut sec_saved: [(usize, f32, f32, f32); 4] = [(0, 0.0, 0.0, 0.0); 4];
@@ -2310,16 +2750,62 @@ mod win64 {
         }
         let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
         let mut final_col = color32;
-        if mode != 0 && !pos.is_null() {
+        if !pos.is_null() {
             let x = *pos;
             let y = *pos.add(1);
             let z = *pos.add(2);
             if in_nine1nine_bounds(x, y, z) {
-                let (bass, beat, step, elapsed_s) = current_club_beat_state();
-                if let Some(new_col) =
-                    compute_club_corona_color32(mode, x, y, z, color32, bass, beat, step, elapsed_s)
-                {
-                    final_col = new_col;
+                if CLUB_MAP_ACTIVE.load(Ordering::Relaxed) {
+                    let corona_ltype = if y >= 486.0 && z >= 4.8 { 2 } else { 1 };
+                    let zone_str = classify_nine1nine_zone(x, y, z, corona_ltype).as_str();
+                    record_club_map_entry(MappedClubLight {
+                        zone: zone_str,
+                        ltype: corona_ltype,
+                        is_corona: true,
+                        x,
+                        y,
+                        z,
+                        flags: 0,
+                        flags2: 0,
+                        vol_col: color32,
+                        orig_rgb: [
+                            (color32 & 0xFF) as f32 / 255.0,
+                            ((color32 >> 8) & 0xFF) as f32 / 255.0,
+                            ((color32 >> 16) & 0xFF) as f32 / 255.0,
+                        ],
+                        orig_int: intensity,
+                        dedup_key: (
+                            (x * 4.0).round() as i32,
+                            (y * 4.0).round() as i32,
+                            (z * 4.0).round() as i32,
+                            corona_ltype,
+                            true,
+                            zone_str,
+                        ),
+                    });
+                }
+                if mode != 0 {
+                    let hour = CLUB_GAME_HOUR.load(Ordering::Relaxed);
+                    let station_vibe = CLUB_STATION_VIBE.load(Ordering::Relaxed);
+                    let (_bass, air, beat, avg_energy, step, step_blend, elapsed_s) =
+                        current_club_beat_state();
+                    if let Some(new_col) = compute_club_corona_color32(
+                        mode,
+                        hour,
+                        station_vibe,
+                        x,
+                        y,
+                        z,
+                        color32,
+                        air,
+                        beat,
+                        avg_energy,
+                        step,
+                        step_blend,
+                        elapsed_s,
+                    ) {
+                        final_col = new_col;
+                    }
                 }
             }
         }
@@ -3334,33 +3820,65 @@ mod tests {
     }
 
     #[test]
-    fn club_light_override_recolors_club_beams_and_preserves_warm_sconces() {
-        // Interior bounds accept club fixtures and reject alley cars at x ~ -661
+    fn club_zone_classifier_separates_all_eight_nine1nine_zones() {
+        assert_eq!(classify_nine1nine_zone(-686.5, 499.0, 6.0, 2), ClubZone::LeftBeams);
+        assert_eq!(classify_nine1nine_zone(-675.0, 499.0, 6.0, 2), ClubZone::RightBeams);
+        assert_eq!(classify_nine1nine_zone(-680.0, 504.0, 9.3, 2), ClubZone::StageOverhead);
+        assert_eq!(classify_nine1nine_zone(-674.0, 491.0, 6.2, 1), ClubZone::StairsMezzanine);
+        assert_eq!(classify_nine1nine_zone(-672.5, 499.0, 3.2, 4), ClubZone::VipLeds);
+        assert_eq!(classify_nine1nine_zone(-680.0, 496.0, 3.2, 1), ClubZone::DancefloorFill);
+        assert_eq!(classify_nine1nine_zone(-680.0, 485.0, 3.0, 4), ClubZone::BarLeds);
+        assert_eq!(classify_nine1nine_zone(-680.0, 485.0, 4.5, 1), ClubZone::BarSignAndLobby);
+    }
+
+    #[test]
+    fn club_time_phase_and_moment_classify_cleanly() {
+        assert_eq!(club_time_phase(14), ClubTimePhase::DayLounge);
+        assert_eq!(club_time_phase(19), ClubTimePhase::SunsetWarmup);
+        assert_eq!(club_time_phase(23), ClubTimePhase::PrimeTime);
+        assert_eq!(club_time_phase(1), ClubTimePhase::PrimeTime);
+        assert_eq!(club_time_phase(-1), ClubTimePhase::PrimeTime);
+        assert_eq!(club_time_phase(3), ClubTimePhase::LateAfterhours);
+
+        assert_eq!(club_moment(0.08, 0.10), ClubMoment::Calm);
+        assert_eq!(club_moment(0.30, 0.25), ClubMoment::Groove);
+        assert_eq!(club_moment(0.60, 0.30), ClubMoment::Drop);
+        assert_eq!(club_moment(0.20, 0.65), ClubMoment::Drop);
+    }
+
+    #[test]
+    fn club_light_override_handles_auto_hour_station_and_verde_azul_split() {
         assert!(in_nine1nine_bounds(-686.5, 499.0, 6.0));
         assert!(!in_nine1nine_bounds(-661.1, 502.8, 2.8));
         // Mode 0 = OFF
-        assert!(compute_club_light_override(0, -680.0, 496.0, 7.0, 0.4, 0.1, 1.0, 10.0, 2, 0.5, 0.5, 0, 1.0).is_none());
-        // Outside NINE1NINE bounds
-        assert!(compute_club_light_override(5, 0.0, 0.0, 10.0, 0.4, 0.1, 1.0, 10.0, 2, 0.5, 0.5, 0, 1.0).is_none());
-        assert!(compute_club_light_override(5, -661.1, 502.8, 2.8, 1.0, 0.0, 0.0, 24.6, 2, 0.5, 0.5, 0, 1.0).is_none());
-        // Warm amber wall sconce (point light, strong red, low blue) preserved in Mode 1
-        assert!(compute_club_light_override(1, -672.0, 498.0, 4.5, 1.0, 0.65, 0.2, 6.0, 1, 0.5, 0.5, 0, 1.0).is_none());
-        // Mode 5 (Verde + Azul Split): Left rail is GREEN, Right rail is BLUE
-        let (lr, lg, lb, li) = compute_club_light_override(5, -686.5, 499.0, 6.0, 0.41, 0.0, 1.0, 37381.6, 2, 0.5, 0.5, 0, 1.0).unwrap();
-        assert!(lr < 0.01 && lg > 0.8 && lb < 0.4 && li > 37381.6, "left got ({lr},{lg},{lb},{li})");
-        let (rr, rg, rb, ri) = compute_club_light_override(5, -675.0, 499.0, 6.0, 0.41, 0.0, 1.0, 37381.6, 2, 0.5, 0.5, 0, 1.0).unwrap();
-        assert!(rr < 0.01 && rb > 0.8 && rg < 0.5 && ri > 37381.6, "right got ({rr},{rg},{rb},{ri})");
-        // Mode 5 overhead dancer stage is Cyan-Blue
-        let (or, og, ob, _) = compute_club_light_override(5, -680.0, 504.0, 9.3, 0.54, 0.1, 1.0, 37381.6, 2, 0.5, 0.5, 0, 1.0).unwrap();
-        assert!(or < 0.01 && og > 0.6 && ob > 0.8, "overhead got ({or},{og},{ob})");
-        // Mode 5 bar LED strip (ltype == 4, y < 486) is BLUE while bar chandelier (ltype == 1) is GREEN
-        let (br, bg, bb, _) = compute_club_light_override(5, -680.0, 485.0, 3.0, 1.0, 0.5, 0.1, 10.0, 4, 0.5, 0.5, 0, 1.0).unwrap();
+        assert!(compute_club_light_override(0, 23, 0, -680.0, 496.0, 7.0, 0.4, 0.1, 1.0, 10.0, 2, 0.5, 0.3, 0.5, 0.3, 0, 1.0, 1.0).is_none());
+        // Outside NINE1NINE bounds (including alley cars at x ~ -661)
+        assert!(compute_club_light_override(3, 23, 0, -661.1, 502.8, 2.8, 1.0, 0.0, 0.0, 24.6, 2, 0.5, 0.3, 0.5, 0.3, 0, 1.0, 1.0).is_none());
+        // Warm amber sconce preserved in Mode 1 Calm/Groove
+        assert!(compute_club_light_override(1, 23, 1, -672.0, 498.0, 4.5, 1.0, 0.65, 0.2, 6.0, 1, 0.2, 0.1, 0.1, 0.25, 0, 1.0, 1.0).is_none());
+        // Mode 1 AUTO changes colors across game hours (Day 14h vs Sunset 19h vs Night 23h vs Afterhours 3h)
+        let day = compute_club_light_override(1, 14, 1, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
+        let sunset = compute_club_light_override(1, 19, 1, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
+        let night_anime = compute_club_light_override(1, 23, 1, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
+        let night_vip = compute_club_light_override(1, 23, 2, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
+        let night_funk = compute_club_light_override(1, 23, 4, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
+        let late = compute_club_light_override(1, 3, 1, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.1, 0.1, 0.1, 0.1, 0, 1.0, 1.0).unwrap();
+        assert_ne!((day.0, day.1, day.2), (sunset.0, sunset.1, sunset.2));
+        assert_ne!((sunset.0, sunset.1, sunset.2), (night_anime.0, night_anime.1, night_anime.2));
+        assert_ne!((night_anime.0, night_anime.1, night_anime.2), (late.0, late.1, late.2));
+        assert_ne!((night_anime.0, night_anime.1, night_anime.2), (night_vip.0, night_vip.1, night_vip.2));
+        assert_ne!((night_vip.0, night_vip.1, night_vip.2), (night_funk.0, night_funk.1, night_funk.2));
+        // Mode 3 (Verde + Azul Split): Left=GREEN, Right/Stairs/BarLED=BLUE, BarSign=GREEN
+        let (lr, lg, lb, _) = compute_club_light_override(3, 23, 0, -686.5, 499.0, 6.0, 0.41, 0.0, 1.0, 37381.6, 2, 0.3, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
+        assert!(lr < 0.01 && lg > 0.8 && lb < 0.4, "left got ({lr},{lg},{lb})");
+        let (rr, rg, rb, _) = compute_club_light_override(3, 23, 0, -675.0, 499.0, 6.0, 0.41, 0.0, 1.0, 37381.6, 2, 0.3, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
+        assert!(rr < 0.01 && rb > 0.8 && rg < 0.5, "right got ({rr},{rg},{rb})");
+        let (sr, sg, sb, _) = compute_club_light_override(3, 23, 0, -674.0, 491.0, 6.2, 0.41, 0.0, 1.0, 10.0, 1, 0.3, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
+        assert!(sr < 0.01 && sb > 0.8 && sg < 0.5, "stairs got ({sr},{sg},{sb})");
+        let (br, bg, bb, _) = compute_club_light_override(3, 23, 0, -680.0, 485.0, 3.0, 1.0, 0.5, 0.1, 10.0, 4, 0.3, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
         assert!(br < 0.01 && bb > 0.8 && bg < 0.5, "bar led got ({br},{bg},{bb})");
-        let (cr, cg, cb, _) = compute_club_light_override(5, -680.0, 485.0, 4.5, 1.0, 0.65, 0.2, 6.0, 1, 0.5, 0.5, 0, 1.0).unwrap();
-        assert!(cr < 0.01 && cg > 0.8 && cb < 0.4, "bar chandelier got ({cr},{cg},{cb})");
-        // Cool blue point light inside NINE1NINE -> recolored in Mode 1 (Miku)
-        let res = compute_club_light_override(1, -680.0, 496.0, 5.0, 0.1, 0.3, 0.95, 8.0, 1, 0.2, 0.0, 1, 2.0);
-        assert!(res.is_some());
+        let (cr, cg, cb, _) = compute_club_light_override(3, 23, 0, -680.0, 485.0, 4.5, 1.0, 0.65, 0.2, 6.0, 1, 0.3, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
+        assert!(cr < 0.01 && cg > 0.8 && cb < 0.4, "bar sign got ({cr},{cg},{cb})");
     }
 
     #[test]
@@ -3376,20 +3894,15 @@ mod tests {
         let purple_abgr = pack_color32_abgr(0.41, 0.0, 1.0, 0xC8);
         let warm_abgr = pack_color32_abgr(1.0, 0.65, 0.1, 0xAA);
         // Mode 0 = OFF
-        assert!(compute_club_corona_color32(0, -680.0, 496.0, 6.0, purple_abgr, 0.5, 0.5, 0, 1.0).is_none());
+        assert!(compute_club_corona_color32(0, 23, 0, -680.0, 496.0, 6.0, purple_abgr, 0.2, 0.5, 0.3, 0, 1.0, 1.0).is_none());
         // Outside NINE1NINE bounds (including alley cars at x ~ -661)
-        assert!(compute_club_corona_color32(5, 0.0, 0.0, 10.0, purple_abgr, 0.5, 0.5, 0, 1.0).is_none());
-        assert!(compute_club_corona_color32(5, -661.3, 503.0, 2.9, purple_abgr, 0.5, 0.5, 0, 1.0).is_none());
-        // Warm amber sconce preserved in Mode 1
-        assert!(compute_club_corona_color32(1, -672.0, 498.0, 4.5, warm_abgr, 0.5, 0.5, 0, 1.0).is_none());
-        // Purple fixture corona recolored in Mode 1 with alpha preserved
-        let c1 = compute_club_corona_color32(1, -680.0, 496.0, 6.0, purple_abgr, 0.5, 0.5, 0, 1.0).unwrap();
-        assert_eq!((c1 >> 24) & 0xFF, 0xC8);
-        assert_ne!(c1, purple_abgr);
-        // Mode 5 (Verde + Azul Split) matches beams: Left rail GREEN, Right rail BLUE
-        let c5_left = compute_club_corona_color32(5, -686.5, 499.0, 6.0, purple_abgr, 0.5, 0.5, 0, 1.0).unwrap();
-        assert_eq!(c5_left, pack_color32_abgr(0.0, 1.0, 0.25, 0xC8));
-        let c5_right = compute_club_corona_color32(5, -675.0, 499.0, 6.0, purple_abgr, 0.5, 0.5, 0, 1.0).unwrap();
-        assert_eq!(c5_right, pack_color32_abgr(0.0, 0.35, 1.0, 0xC8));
+        assert!(compute_club_corona_color32(3, 23, 0, -661.3, 503.0, 2.9, purple_abgr, 0.2, 0.5, 0.3, 0, 1.0, 1.0).is_none());
+        // Warm amber sconce preserved in Mode 1 Calm/Groove
+        assert!(compute_club_corona_color32(1, 23, 1, -672.0, 498.0, 4.5, warm_abgr, 0.1, 0.1, 0.25, 0, 1.0, 1.0).is_none());
+        // Mode 3 (Verde + Azul Split) matches beams: Left rail GREEN, Right rail BLUE
+        let c3_left = compute_club_corona_color32(3, 23, 0, -686.5, 499.0, 6.0, purple_abgr, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
+        assert_eq!(c3_left, pack_color32_abgr(0.0, 1.0, 0.25, 0xC8));
+        let c3_right = compute_club_corona_color32(3, 23, 0, -675.0, 499.0, 6.0, purple_abgr, 0.2, 0.2, 0.3, 0, 1.0, 1.0).unwrap();
+        assert_eq!(c3_right, pack_color32_abgr(0.0, 0.35, 1.0, 0xC8));
     }
 }
