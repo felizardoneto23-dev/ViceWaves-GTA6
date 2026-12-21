@@ -1,6 +1,6 @@
 //! Curated live internet radio stations ("Ao Vivo") seeded into `world_radio.json`.
 //!
-//! All 16 default entries are direct MP3/AAC streams verified against the Radio Browser
+//! All 29 default entries are direct MP3/AAC streams verified against the Radio Browser
 //! directory and include `radio_browser_uuid` so [`crate::stream`] can automatically resolve
 //! a fresh stream URL if a station's primary link ever changes.
 
@@ -51,29 +51,21 @@ fn entry(
     }
 }
 
-/// 16 curated live stations: Brasil (6) + Miami & Vice City (5) + Mundo Premium (5).
+/// 29 curated live stations ordered so the top 16 fill the native car wheel with maximum
+/// genre variety (Brasil, Miami, Latina, K-Pop, Clássica, Synthwave, Club, Hip-Hop, Lo-Fi,
+/// Reggae, Jazz & Metal) while all 29 appear in the F3 menu.
 pub fn default_world_radios() -> Vec<WorldRadioEntry> {
     vec![
-        // --- Brasil (6) ---
+        // --- Top 16 (Roda do carro: 1 de cada estilo) ---
         entry(
-            "live_br_jovem_pan",
-            "Jovem Pan FM",
-            "Brasil • Pop, Hits & Notícias",
-            "100.9",
+            "live_br_fm_o_dia",
+            "FM O Dia",
+            "Brasil • Hits, Pop & Pagode",
+            "100.5",
             "#ef4444",
-            "https://stream.zeno.fm/c45wbq2us3buv",
-            &[],
-            "8e9b5ba4-dcc1-4dad-8ddf-e7cc04c33a00",
-        ),
-        entry(
-            "live_br_antena1",
-            "Antena 1",
-            "Brasil • Pop & Clássicos",
-            "94.7",
-            "#38bdf8",
-            "http://antena1.newradio.it/stream?ext=.mp3",
-            &[],
-            "963fa65f-0601-11e8-ae97-52543be04c81",
+            "http://streaming.livespanel.com:20000/live",
+            &["https://wz7.servidoresbrasil.com:8274/stream"],
+            "b443a768-fca4-42cb-8b4a-6a3437399c27",
         ),
         entry(
             "live_br_mix_fm",
@@ -106,16 +98,15 @@ pub fn default_world_radios() -> Vec<WorldRadioEntry> {
             "00bc4f1d-050c-49ae-bc42-a8aaa5d0ff5b",
         ),
         entry(
-            "live_br_80hits",
-            "80 Hits Brasil",
-            "Brasil • Flashback & MPB",
-            "80 BR",
-            "#a855f7",
-            "https://stm5.painelcast.com:7662/stream",
+            "live_bossa_brazil",
+            "Allzic Bossa Nova",
+            "Brasil • Bossa Nova & MPB",
+            "BOSSA",
+            "#10b981",
+            "http://allzic19.ice.infomaniak.ch/allzic19.mp3",
             &[],
-            "4c66701a-2486-421e-87c7-a53879b069c1",
+            "bd8ae54e-3b65-11e8-b74d-52543be04c81",
         ),
-        // --- Miami & Vice City (5) ---
         entry(
             "live_miami_beach",
             "Miami Beach",
@@ -127,24 +118,44 @@ pub fn default_world_radios() -> Vec<WorldRadioEntry> {
             "cd477c35-d625-11e8-a54a-52543be04c81",
         ),
         entry(
-            "live_miami_80s",
-            ".977 80s Hits",
-            "Flórida • Clássicos Anos 80",
-            "80s",
-            "#f43f5e",
-            "http://playerservices.streamtheworld.com/pls/977_80.pls",
-            &[],
-            "961b7325-0601-11e8-ae97-52543be04c81",
+            "live_latin_reggaeton",
+            "Latina Reggaeton",
+            "Latino • Reggaeton & Perreo 24h",
+            "LATIN",
+            "#f97316",
+            "http://latinareggaeton.ice.infomaniak.ch/latinareggaeton.mp3",
+            &["http://streaming5.elitecomunicacion.es:8082/live.mp3"],
+            "9617b9cb-0601-11e8-ae97-52543be04c81",
         ),
         entry(
-            "live_miami_hitz",
-            ".977 Hitz",
-            "Flórida • Top 40 EUA",
-            "TOP40",
-            "#06b6d4",
-            "http://playerservices.streamtheworld.com/pls/977_HITS.pls",
-            &[],
-            "961d5c4e-0601-11e8-ae97-52543be04c81",
+            "live_latin_salsa",
+            "Latina Salsa",
+            "Latino • Salsa & Ritmos Quentes",
+            "SALSA",
+            "#ef4444",
+            "http://latinasalsa.ice.infomaniak.ch/latinasalsa.mp3",
+            &["http://playerservices.streamtheworld.com/api/livestream-redirect/TR_CALI.mp3"],
+            "9617ba77-0601-11e8-ae97-52543be04c81",
+        ),
+        entry(
+            "live_kpop_reyfm",
+            "REYFM #kpop",
+            "Coreia • K-Pop 320k 24h",
+            "KPOP",
+            "#ec4899",
+            "https://listen.reyfm.de/kpop_320kbps.mp3",
+            &["https://streaming.exclusive.radio/er/bts/icecast.audio"],
+            "7ad3b3f3-802d-4ae4-bc62-dc82881c3a43",
+        ),
+        entry(
+            "live_classical_relax",
+            "Your Classical Relax",
+            "EUA • Clássica & Piano Relax",
+            "CLÁSS",
+            "#cbd5e1",
+            "http://relax.stream.publicradio.org/relax.mp3",
+            &["http://direct.francemusique.fr/live/francemusique-midfi.mp3"],
+            "960ac54b-0601-11e8-ae97-52543be04c81",
         ),
         entry(
             "live_nightride",
@@ -155,27 +166,6 @@ pub fn default_world_radios() -> Vec<WorldRadioEntry> {
             "https://stream.nightride.fm/nightride.mp3",
             &[],
             "e50b0b40-c0a2-4953-bf77-689890f60ce1",
-        ),
-        entry(
-            "live_somafm_u80s",
-            "SomaFM 80s",
-            "EUA • Underground 80s",
-            "U80s",
-            "#8b5cf6",
-            "https://somafm.com/u80s.pls",
-            &["https://ice4.somafm.com/u80s-128-mp3"],
-            "9614b5e5-0601-11e8-ae97-52543be04c81",
-        ),
-        // --- Mundo Premium (5) ---
-        entry(
-            "live_radio_paradise",
-            "Radio Paradise",
-            "Mundo • Eclectic 320k Sem Ads",
-            "320K",
-            "#10b981",
-            "http://stream-uk1.radioparadise.com/aac-320",
-            &[],
-            "9617a958-0601-11e8-ae97-52543be04c81",
         ),
         entry(
             "live_dance_wave",
@@ -198,14 +188,24 @@ pub fn default_world_radios() -> Vec<WorldRadioEntry> {
             "9628a1ee-0601-11e8-ae97-52543be04c81",
         ),
         entry(
-            "live_somafm_groove",
-            "SomaFM Groove",
-            "EUA • Chill & Ambient",
-            "CHILL",
-            "#14b8a6",
-            "https://somafm.com/groovesalad.pls",
-            &["https://ice6.somafm.com/groovesalad-128-mp3"],
-            "960cf833-0601-11e8-ae97-52543be04c81",
+            "live_lofi_chillhop",
+            "I Love Chillhop",
+            "Mundo • Lo-Fi & Chillhop 192k",
+            "LOFI",
+            "#22d3ee",
+            "https://streams.ilovemusic.de/iloveradio17.mp3",
+            &["http://radio.plaza.one/mp3"],
+            "c1484aa5-b758-47a1-b098-69db58d6fb78",
+        ),
+        entry(
+            "live_reggae_grosse",
+            "La Grosse Reggae",
+            "França • Reggae & Dub 192k",
+            "DUB",
+            "#22c55e",
+            "http://hd.lagrosseradio.info/lagrosseradio-reggae-192.mp3",
+            &[],
+            "960ebcf5-0601-11e8-ae97-52543be04c81",
         ),
         entry(
             "live_smooth_jazz",
@@ -216,6 +216,137 @@ pub fn default_world_radios() -> Vec<WorldRadioEntry> {
             "http://www.101smoothjazz.com/101-smoothjazz.m3u",
             &["https://radio4.vip-radios.fm:18060/stream-128kmp3-SmoothJazzLounge"],
             "d28420a4-eccf-47a2-ace1-088c7e7cb7e0",
+        ),
+        // --- Extras no menu F3 (17..29) ---
+        entry(
+            "live_br_metropolitana",
+            "Metropolitana FM",
+            "Brasil • Pop & Hits SP",
+            "98.5",
+            "#f43f5e",
+            "https://ice.fabricahost.com.br/metrosppop",
+            &[],
+            "644f8c79-4b7f-4c22-9f5f-4152525d4e30",
+        ),
+        entry(
+            "live_metal_grosse",
+            "La Grosse Metal",
+            "França • Metal & Hard Rock 192k",
+            "METAL",
+            "#b91c1c",
+            "http://hd.lagrosseradio.info/lagrosseradio-metal-192.mp3",
+            &[],
+            "961291f5-0601-11e8-ae97-52543be04c81",
+        ),
+        entry(
+            "live_kpop_popasia",
+            "SBS PopAsia",
+            "Ásia • K-Pop, J-Pop & Asian Hits",
+            "ASIA",
+            "#f472b6",
+            "https://sbs-ice.streamguys1.com/sbs-popasia-sbs-web",
+            &["https://listen.reyfm.de/kpop_320kbps.mp3"],
+            "7078d270-62b8-49c3-a729-ad325d60d29c",
+        ),
+        entry(
+            "live_classical_walm",
+            "WALM 2 Classical HD",
+            "EUA • Orquestra & Clássica 320k",
+            "ORQ",
+            "#94a3b8",
+            "https://icecast.walmradio.com:8443/walm2",
+            &["http://direct.francemusique.fr/live/francemusique-midfi.mp3"],
+            "64bb1467-2585-4454-a96f-34cfbc864d41",
+        ),
+        entry(
+            "live_latin_los40",
+            "Los 40 México",
+            "México • Pop Latino & Hits",
+            "LOS40",
+            "#fb923c",
+            "http://14843.live.streamtheworld.com/LOS40_MEXICO_SC",
+            &["http://streaming5.elitecomunicacion.es:8082/live.mp3"],
+            "86fb3b9a-2b61-11e8-91bf-52543be04c81",
+        ),
+        entry(
+            "live_blues_1fm",
+            "1.FM Blues Radio",
+            "Suíça • Blues & Soul 256k",
+            "BLUES",
+            "#2563eb",
+            "http://strm112.1.fm/blues_mobile_mp3",
+            &["https://listen.181fm.com/181-blues_128k.mp3"],
+            "9617ccb4-0601-11e8-ae97-52543be04c81",
+        ),
+        entry(
+            "live_br_80hits",
+            "80 Hits Brasil",
+            "Brasil • Flashback & MPB",
+            "80 BR",
+            "#a855f7",
+            "https://stm5.painelcast.com:7662/stream",
+            &[],
+            "4c66701a-2486-421e-87c7-a53879b069c1",
+        ),
+        entry(
+            "live_miami_80s",
+            ".977 80s Hits",
+            "Flórida • Clássicos Anos 80",
+            "80s",
+            "#f43f5e",
+            "http://playerservices.streamtheworld.com/pls/977_80.pls",
+            &[],
+            "961b7325-0601-11e8-ae97-52543be04c81",
+        ),
+        entry(
+            "live_miami_hitz",
+            ".977 Hitz",
+            "Flórida • Top 40 EUA",
+            "TOP40",
+            "#06b6d4",
+            "http://playerservices.streamtheworld.com/pls/977_HITS.pls",
+            &[],
+            "961d5c4e-0601-11e8-ae97-52543be04c81",
+        ),
+        entry(
+            "live_somafm_u80s",
+            "SomaFM 80s",
+            "EUA • Underground 80s",
+            "U80s",
+            "#8b5cf6",
+            "https://somafm.com/u80s.pls",
+            &["https://ice4.somafm.com/u80s-128-mp3"],
+            "9614b5e5-0601-11e8-ae97-52543be04c81",
+        ),
+        entry(
+            "live_radio_paradise",
+            "Radio Paradise",
+            "Mundo • Eclectic 320k Sem Ads",
+            "320K",
+            "#10b981",
+            "http://stream-uk1.radioparadise.com/aac-320",
+            &[],
+            "9617a958-0601-11e8-ae97-52543be04c81",
+        ),
+        entry(
+            "live_somafm_groove",
+            "SomaFM Groove",
+            "EUA • Chill & Ambient",
+            "CHILL",
+            "#14b8a6",
+            "https://somafm.com/groovesalad.pls",
+            &["https://ice6.somafm.com/groovesalad-128-mp3"],
+            "960cf833-0601-11e8-ae97-52543be04c81",
+        ),
+        entry(
+            "live_br_antena1",
+            "Antena 1",
+            "Brasil • Pop & Clássicos",
+            "94.7",
+            "#38bdf8",
+            "http://antena1.newradio.it/stream?ext=.mp3",
+            &[],
+            "963fa65f-0601-11e8-ae97-52543be04c81",
         ),
     ]
 }
@@ -229,7 +360,22 @@ pub fn load_or_seed_world_radios(stations_dir: &Path) -> Vec<WorldRadioEntry> {
         .and_then(|raw| serde_json::from_str::<Vec<WorldRadioEntry>>(&raw).ok())
         .filter(|list| !list.is_empty())
     {
-        Some(list) => list,
+        Some(mut list) => {
+            let defaults = default_world_radios();
+            let mut changed = false;
+            for d in defaults {
+                if !list.iter().any(|e| e.id == d.id) {
+                    list.push(d);
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Ok(json) = serde_json::to_string_pretty(&list) {
+                    let _ = fs::write(&path, json);
+                }
+            }
+            list
+        }
         None => {
             let defaults = default_world_radios();
             if let Ok(json) = serde_json::to_string_pretty(&defaults) {
@@ -261,7 +407,7 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
 
         let seeded = load_or_seed_world_radios(&dir);
-        assert_eq!(seeded.len(), 16);
+        assert_eq!(seeded.len(), 29);
         assert!(dir.join("world_radio.json").is_file());
 
         // Disable one entry and verify reload respects the edit.
@@ -274,7 +420,7 @@ mod tests {
         .unwrap();
 
         let reloaded = load_or_seed_world_radios(&dir);
-        assert_eq!(reloaded.len(), 15);
+        assert_eq!(reloaded.len(), 28);
         assert!(!reloaded.iter().any(|e| e.id == seeded[0].id));
 
         let _ = fs::remove_dir_all(&dir);
