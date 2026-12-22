@@ -761,14 +761,14 @@ local function rebuild_categories()
     active_category_idx = matched
 end
 
+-- A fileira de baixo segue a aba escolhida no Q: "Ao Vivo" mostra so as radios ao vivo; as outras
+-- abas, so as do mod. O plugin aplica a mesma regra em `stations_shown_in_mode`.
 local function visible_stations(): { StationSummary }
-    if active_category_idx <= 1 or active_category_idx > #categories then
-        return state.stations
-    end
-    local cat = categories[active_category_idx]
+    local want_live = state.wheel_mode == "mundo"
+    local cat = if active_category_idx > 1 then categories[active_category_idx] else nil
     local out: { StationSummary } = {}
     for _, st in ipairs(state.stations) do
-        if st.category == cat then
+        if (st.is_live == true) == want_live and (cat == nil or st.category == cat) then
             table.insert(out, st)
         end
     end
@@ -889,22 +889,54 @@ end
 -- Uploads at most 1 surface per tick (0 stalls, 0 synchronous DX12 waits).
 -- ---------------------------------------------------------------------------
 
-local ui_fallback_requested = false
+-- Conta igual a do plugin (`scaled` em ui_render.rs), so com inteiros: 1 px de diferenca entorta a imagem.
+local function ui_px(v: number): number
+    return math.floor((v * math.floor(state.ui_scale * 1000 + 0.5) + 500) / 1000)
+end
 
--- Pede ao plugin o tamanho antigo (1x) das imagens do F3. So faz sentido uma vez e so se estamos em 2x.
-local function request_ui_fallback()
-    if state.ui_scale > 1 and not ui_fallback_requested then
-        ui_fallback_requested = true
-        emit_cmd({ action = "set_ui_scale", scale = 1 })
+-- Pede as imagens do F3 no tamanho exato em que aparecem na tela (Guard.want_*, medidos no HUD).
+local function request_ui_size()
+    local want: number? = Guard.want_scale
+    local tile: number? = Guard.want_tile
+    if not state.connected or want == nil or tile == nil then
+        return
+    end
+    if Guard.ui_low then
+        want = 1.0
+    end
+    local scale = clamp(want :: number, 0.85, 1.5)
+    if math.abs(scale - state.ui_scale) < 0.0015 and tile == Guard.tile_px then
+        return
+    end
+    -- O plugin responde em poucos quadros; repetir a cada segundo cobre um pedido perdido.
+    if ui_pulse_time - (Guard.size_asked_at or -9.0) < 1.0 then
+        return
+    end
+    Guard.size_asked_at = ui_pulse_time
+    emit_cmd({ action = "set_ui_scale", scale = scale, tile = tile })
+end
+
+-- Faltou memoria ou o VISE recusou a imagem. A coleta de lixo do Luau costuma liberar em alguns
+-- quadros, entao so desce para 1x se continuar falhando, e so nesta sessao.
+local function note_ui_failure()
+    Guard.up = nil
+    Guard.ui_fails = (Guard.ui_fails or 0) + 1
+    if Guard.ui_fails >= 60 and not Guard.ui_low then
+        Guard.ui_low = true
+        Guard.ubuf = nil
+        vise.log("ViceWaves F3: faltou memoria para a imagem nitida; usando a menor nesta sessao")
     end
 end
 
+-- Copia no maximo 640 KB por quadro. O topo do F3 inteiro de uma vez travava o jogo por ~50 ms e
+-- enchia de lixo a memoria do script. `keep` guarda o buffer das imagens que mudam sempre.
 local function upload_rgba_surface(
     existing: CanvasSlot?,
     addr_hex: any,
     w: number,
     h: number,
-    target_gen: number
+    target_gen: number,
+    keep: string?
 ): CanvasSlot?
     if type(addr_hex) ~= "string" or w < 16 or h < 16 or w > 2048 or h > 2048 then
         return existing
@@ -915,63 +947,68 @@ local function upload_rgba_surface(
     end
 
     local total_bytes = w * h * 4
-    -- O VISE novo da 8 MB de memoria a cada script. Em 2x (tela 4K) so o topo do F3 tem ~5 MB e a copia
-    -- em pedacos enche o resto: o F3 ficava preto ("not enough memory"). Imagem grande assim -> 1x.
-    if state.ui_scale > 1 and total_bytes > 3 * 1024 * 1024 then
-        scratch_buf = nil
-        request_ui_fallback()
-        return existing
-    end
-    local ok_copy = pcall(function()
-        if scratch_buf == nil or buffer.len(scratch_buf :: buffer) ~= total_bytes then
-            scratch_buf = nil
-            scratch_buf = buffer.create(total_bytes)
+    local job: any = Guard.up
+    if job == nil or job.addr ~= addr_hex or job.gen ~= target_gen or job.w ~= w or job.h ~= h then
+        if Guard.ubuf == nil then
+            Guard.ubuf = {}
         end
-    end)
-    if not ok_copy or scratch_buf == nil then
-        -- sem memoria para a imagem: tenta o tamanho 1x (se ja for 1x, fica a imagem anterior)
-        scratch_buf = nil
-        request_ui_fallback()
-        return existing
+        local buf: buffer? = if keep ~= nil then Guard.ubuf[keep] else nil
+        if buf == nil or buffer.len(buf :: buffer) ~= total_bytes then
+            if keep ~= nil then
+                Guard.ubuf[keep] = nil
+            end
+            buf = nil
+            local ok_new, made = pcall(buffer.create, total_bytes)
+            if not ok_new or made == nil then
+                note_ui_failure()
+                return existing
+            end
+            buf = made
+            if keep ~= nil then
+                Guard.ubuf[keep] = buf
+            end
+        end
+        job = { addr = addr_hex, gen = target_gen, w = w, h = h, off = 0, buf = buf }
+        Guard.up = job
     end
-    local pixels = scratch_buf :: buffer
+    local pixels: buffer = job.buf
 
-    local off = 0
-    while off < total_bytes do
-        local n = math.min(4096, total_bytes - off)
-        local ok_read, chunk = pcall(vise.memory.read, base + off, n)
-        if not ok_read then
-            scratch_buf = nil
-            request_ui_fallback()
+    local stop_at = math.min(total_bytes, job.off + 640 * 1024)
+    while job.off < stop_at do
+        local n = math.min(4096, total_bytes - job.off)
+        local ok_read, chunk = pcall(vise.memory.read, base + job.off, n)
+        if not ok_read or chunk == nil or buffer.len(chunk) < n then
+            note_ui_failure()
             return existing
         end
-        if chunk == nil or buffer.len(chunk) < n then
-            return existing
-        end
-        buffer.copy(pixels, off, chunk, 0, n)
-        off += n
+        buffer.copy(pixels, job.off, chunk, 0, n)
+        job.off += n
     end
+    if job.off < total_bytes then
+        return existing -- continua no proximo quadro
+    end
+    Guard.up = nil
 
     local fresh = not (existing ~= nil and existing.w == w and existing.h == h)
     if fresh and existing ~= nil then
-        -- tamanho mudou (reserva 2x -> 1x): libera o canvas velho antes (o VISE limita a 16)
+        -- tamanho mudou: libera o canvas velho antes (o VISE limita a 16)
         pcall(vise.ui.canvas_destroy, existing.id)
         existing = nil
     end
     local cid: number? = if not fresh then (existing :: CanvasSlot).id else vise.ui.canvas_create(w, h)
     if cid == nil then
-        -- O VISE recusou a imagem grande: volta ao tamanho antigo (1x) em vez de ficar sem topo/rodape.
-        request_ui_fallback()
+        note_ui_failure()
         return existing
     end
 
     if vise.ui.canvas_update(cid, pixels, w * 4) then
+        Guard.ui_fails = 0
         return { id = cid, gen = target_gen, w = w, h = h }
     end
     if fresh then
         pcall(vise.ui.canvas_destroy, cid)
-        request_ui_fallback()
     end
+    note_ui_failure()
     return existing
 end
 
@@ -979,6 +1016,7 @@ local function sync_one_ui_surface()
     if bridge_info == nil or not vise.ui.available() or type(vise.memory) ~= "table" then
         return
     end
+    request_ui_size()
 
     -- 1. Header surface + category filter tabs (1024 x 114)
     local hdr_info = bridge_info.header_ui
@@ -987,9 +1025,10 @@ local function sync_one_ui_surface()
             header_canvas = upload_rgba_surface(
                 header_canvas,
                 hdr_info.addr,
-                math.floor((hdr_info.w or 1024) * state.ui_scale),
-                math.floor((hdr_info.h or 300) * state.ui_scale),
-                state.header_gen
+                ui_px(hdr_info.w or 1024),
+                ui_px(hdr_info.h or 300),
+                state.header_gen,
+                "topo"
             )
             return
         end
@@ -1002,9 +1041,10 @@ local function sync_one_ui_surface()
             footer_canvas = upload_rgba_surface(
                 footer_canvas,
                 ftr_info.addr,
-                math.floor((ftr_info.w or 1024) * state.ui_scale),
-                math.floor((ftr_info.h or 88) * state.ui_scale),
-                state.footer_gen
+                ui_px(ftr_info.w or 1024),
+                ui_px(ftr_info.h or 88),
+                state.footer_gen,
+                "rodape"
             )
             return
         end
@@ -1017,8 +1057,8 @@ local function sync_one_ui_surface()
             toast_canvas = upload_rgba_surface(
                 toast_canvas,
                 tst_info.addr,
-                math.floor((tst_info.w or 400) * state.ui_scale),
-                math.floor((tst_info.h or 72) * state.ui_scale),
+                ui_px(tst_info.w or 400),
+                ui_px(tst_info.h or 72),
                 state.toast_gen
             )
             return
@@ -1032,8 +1072,8 @@ local function sync_one_ui_surface()
             modal_canvas = upload_rgba_surface(
                 modal_canvas,
                 mdl_info.addr,
-                math.floor(mdl_info.w or 560),
-                math.floor(mdl_info.h or 392),
+                ui_px(mdl_info.w or 560),
+                ui_px(mdl_info.h or 392),
                 state.modal_gen
             )
             return
@@ -1042,7 +1082,7 @@ local function sync_one_ui_surface()
 
     -- 4. Station Tile cards (up to 12 slots, 256 x 256 each)
     local tiles_tbl = bridge_info.tiles
-    local dim = if type(bridge_info.tile_dim) == "number" then math.floor(bridge_info.tile_dim) else 236
+    local dim: number = Guard.tile_px or 236
     if type(tiles_tbl) ~= "table" then
         return
     end
@@ -1052,8 +1092,8 @@ local function sync_one_ui_surface()
         if slot ~= nil and st.tile_gen > 0 then
             local existing = tile_canvases[slot]
             if existing == nil or existing.gen ~= st.tile_gen then
-                local updated = upload_rgba_surface(existing, tiles_tbl[slot + 1], dim, dim, st.tile_gen)
-                if updated ~= nil then
+                local updated = upload_rgba_surface(existing, tiles_tbl[slot + 1], dim, dim, st.tile_gen, "cartao")
+                if updated ~= nil and updated ~= existing then
                     updated.station_id = st.id
                     tile_canvases[slot] = updated
                 end
@@ -1135,6 +1175,9 @@ local function apply_wire_state(raw: string)
         return v
     end
 
+    if not state.connected then
+        Guard.send_ui_state = true
+    end
     state.connected = true
     state.active_station = opt_str("A")
     state.active_name = opt_str("N")
@@ -1145,8 +1188,9 @@ local function apply_wire_state(raw: string)
     state.footer_gen = tonumber(kv["FG"] or "") or state.footer_gen
     local new_toast_gen = tonumber(kv["NG"] or "") or state.toast_gen
     state.toast_gen = new_toast_gen
-    -- 1, 1.5 (padrao, texto nitido sem estourar a memoria) ou 2
-    state.ui_scale = math.clamp(tonumber(kv["US"] or "") or 1, 1, 2)
+    -- fator das imagens do F3 e lado do cartao de radio, em pixels da tela
+    state.ui_scale = math.clamp(tonumber(kv["US"] or "") or 1, 0.85, 2)
+    Guard.tile_px = tonumber(kv["TP"] or "") or 236
     state.modal_gen = tonumber(kv["MG"] or "") or state.modal_gen
     state.playing = kv["P"] == "1"
     state.paused = kv["U"] == "1"
@@ -1253,7 +1297,7 @@ local function apply_wire_state(raw: string)
 
     if new_toast_gen > last_seen_toast_gen then
         last_seen_toast_gen = new_toast_gen
-        if not grid_open and manual_toast_allow_timer > 0.0 then
+        if manual_toast_allow_timer > 0.0 then
             toast_timer = TOAST_SECONDS
         end
     end
@@ -1919,7 +1963,7 @@ local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary
         emit_cmd({
             action = "show_toast",
             title = "ViceWaves esta DESATIVADO",
-            subtitle = "Aperte L (com o F3 aberto) para ligar; as radios entram no carro",
+            subtitle = "Aperte L para ligar",
             accent = "#f59e0b",
         })
         return
@@ -1927,8 +1971,8 @@ local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary
     if state.wheel_mode == "mundo" then
         emit_cmd({
             action = "show_toast",
-            title = "Modo Ao Vivo ativo",
-            subtitle = "Aperte Q (com o F3 aberto) para trocar para 4 radios offline",
+            title = "Aqui a lista e fixa",
+            subtitle = "Aperte Q ate 4 radios para escolher",
             accent = "#ef4444",
         })
         return
@@ -1936,8 +1980,8 @@ local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary
     if slot_num > MAX_WHEEL_STATIONS then
         emit_cmd({
             action = "show_toast",
-            title = "Roda do carro com as radios originais",
-            subtitle = "Aperte Q (com o F3 aberto) para voltar as radios do mod",
+            title = "O carro esta com as radios do jogo",
+            subtitle = "Aperte Q ate 4 radios para escolher",
             accent = "#94a3b8",
         })
         return
@@ -5391,7 +5435,15 @@ local function handle_input()
         if key_pressed("F") or pad_pressed("RS") or pad_pressed("VIEW") then
             local st = vis[selected_idx]
             if st ~= nil then
-                if not wheel_setup_done then
+                if state.wheel_mode ~= "quatro" then
+                    -- a janela das 4 vagas so vale na aba "4 radios"
+                    emit_cmd({
+                        action = "show_toast",
+                        title = "Nesta aba nao ha 4 vagas",
+                        subtitle = "Aperte Q ate 4 radios para escolher",
+                        accent = "#f59e0b",
+                    })
+                elseif not wheel_setup_done then
                     emit_cmd({
                         action = "show_toast",
                         title = "Roda Nativa Indisponivel",
@@ -5532,19 +5584,18 @@ local function handle_input()
         else
             wheel_setup_done = true
         end
+        -- Outra aba, outra lista: comeca na radio que esta tocando ou na primeira.
+        selected_idx = 1
+        scroll_row = 0
+        for i, st in ipairs(visible_stations()) do
+            if st.id == state.active_station then
+                selected_idx = i
+                break
+            end
+        end
+        last_sent_scroll_row = -1 -- outra lista: manda a posicao da fileira de novo
         emit_ui_state()
-        emit_cmd({
-            action = "show_toast",
-            title = "Roda do carro [Q]",
-            subtitle = if modo == "todas" then "Todas as radios offline do mod na roda"
-                elseif modo == "quatro" then "So as 4 escolhidas (1 a 4); o resto e do jogo"
-                elseif modo == "mundo" then "Radios Ao Vivo do Mundo na roda (Brasil, Miami e Mundo)"
-                else "Radios originais do jogo (mod fora da roda)",
-            accent = if modo == "todas" then "#a855f7"
-                elseif modo == "quatro" then "#22c55e"
-                elseif modo == "mundo" then "#ef4444"
-                else "#94a3b8",
-        })
+        ensure_selection_bounds()
     elseif key_pressed("D") then
         emit_cmd({ action = "toggle_dj", notify = true })
     elseif key_pressed("I") then
@@ -5580,15 +5631,21 @@ end
 -- ---------------------------------------------------------------------------
 
 local function draw_toast(vw: number, vh: number)
-    if toast_timer <= 0 or grid_open or toast_canvas == nil then
+    if toast_timer <= 0 or toast_canvas == nil then
         return
     end
     local alpha = clamp(toast_timer / 0.5, 0.0, 1.0)
     local scale = clamp(vh / 1080.0, 0.85, 1.45)
-    local w = math.floor(toast_canvas.w / state.ui_scale * scale)
-    local h = math.floor(toast_canvas.h / state.ui_scale * scale)
+    -- tamanho original da imagem = texto nitido
+    local w = toast_canvas.w
+    local h = toast_canvas.h
     local x = vw - w - math.floor(28 * scale)
     local y = math.floor(28 * scale)
+    if grid_open then
+        -- Com o F3 aberto o aviso fica no centro, logo acima do painel (antes nem aparecia).
+        x = math.floor((vw - w) / 2)
+        y = math.max(math.floor(8 * scale), (Guard.panel_y or 0) - h - math.floor(12 * scale))
+    end
     vise.ui.canvas_draw(toast_canvas.id, x, y, w, h, 1, 1, 1, alpha)
 end
 
@@ -5616,19 +5673,26 @@ local function draw_grid(vw: number, vh: number)
         footer_h = math.floor(panel_w * ftr_ratio)
     end
 
+    Guard.want_tile = clamp(tile_size, 96, 236)
     local grid_h = tile_size * vis_rows + gap * (vis_rows - 1)
     local panel_h = header_h + grid_top_gap + grid_h + outer_pad + footer_h
     local px = math.floor((vw - panel_w) / 2)
     local py = math.floor((vh - panel_h) / 2)
+    Guard.panel_y = py
+    -- 1 pixel da imagem = 1 pixel da tela: so estica enquanto a imagem do tamanho certo nao chega.
+    if header_canvas ~= nil and math.abs(header_canvas.w - panel_w) <= 2 then
+        header_h = header_canvas.h
+    end
 
     -- Neutral world dim + matte charcoal AAA HUD shell (zero cliché neon glows)
     vise.ui.draw_rect(0, 0, vw, vh, 0.02, 0.02, 0.03, 0.48, 0)
-    vise.ui.draw_rect(px, py, panel_w, panel_h, 0.047, 0.051, 0.063, 0.92, 12 * scale)
-    vise.ui.draw_rect_outline(px, py, panel_w, panel_h, 1.0, 1.0, 1.0, 0.11, 12 * scale, 1.2)
+    vise.ui.draw_rect(px, py, panel_w, panel_h, 0.066, 0.066, 0.078, 0.96, 14 * scale)
+    vise.ui.draw_rect_outline(px, py, panel_w, panel_h, 1.0, 1.0, 1.0, 0.11, 14 * scale, 1.2)
 
     -- Header Bar + Category Tabs (1024 x 114 Barlow Condensed + Inter + JetBrains Mono canvas)
     if header_canvas ~= nil then
-        vise.ui.canvas_draw(header_canvas.id, px, py, panel_w, header_h, 1, 1, 1, 1)
+        local hw = if math.abs(header_canvas.w - panel_w) <= 2 then header_canvas.w else panel_w
+        vise.ui.canvas_draw(header_canvas.id, px, py, hw, header_h, 1, 1, 1, 1)
     end
 
     -- Station Tile Grid ("Grade de Quadradinhos")
@@ -5651,7 +5715,9 @@ local function draw_grid(vw: number, vh: number)
         vise.ui.draw_text(
             grid_x + math.floor(24 * scale),
             grid_y + math.floor(32 * scale),
-            "Nenhuma estacao encontrada. Aperte F11 para procurar de novo.",
+            if state.wheel_mode == "mundo"
+                then "Nenhuma radio ao vivo na lista. Aperte F11 para procurar de novo ou Q para trocar."
+                else "Nenhuma radio do mod encontrada. Instale o pack de musicas e aperte F11.",
             0.88,
             0.88,
             0.90,
@@ -5672,7 +5738,7 @@ local function draw_grid(vw: number, vh: number)
             local lift = if is_selected then math.floor(3 * scale) else 0
             local tx = grid_x + col * (tile_size + gap)
             local ty = grid_y + row * (tile_size + gap) - lift
-            local card_alpha = if is_selected or is_active then 1.0 else 0.78
+            local card_alpha = if is_selected or is_active then 1.0 else 0.88
 
             local tile_entry = if st.cover_slot ~= nil then tile_canvases[st.cover_slot] else nil
             if tile_entry ~= nil and (tile_entry.station_id == nil or tile_entry.station_id == st.id) then
@@ -5707,15 +5773,26 @@ local function draw_grid(vw: number, vh: number)
     -- Footer Bar (1024 x 116 Inter + JetBrains Mono canvas)
     local fy = py + panel_h - footer_h
     if footer_canvas ~= nil then
-        vise.ui.canvas_draw(footer_canvas.id, px, fy, panel_w, footer_h, 1, 1, 1, 1)
+        local near = math.abs(footer_canvas.w - panel_w) <= 2
+        vise.ui.canvas_draw(
+            footer_canvas.id,
+            px,
+            fy,
+            if near then footer_canvas.w else panel_w,
+            if near then footer_canvas.h else footer_h,
+            1,
+            1,
+            1,
+            1
+        )
     end
 
     -- Centered TrueType Favorite / Replace Car Slot Modal (560 x 392)
     if slot_modal_open then
         vise.ui.draw_rect(0, 0, vw, vh, 0.01, 0.01, 0.02, 0.68, 0)
         if modal_canvas ~= nil then
-            local mw = math.floor(modal_canvas.w * scale)
-            local mh = math.floor(modal_canvas.h * scale)
+            local mw = modal_canvas.w
+            local mh = modal_canvas.h
             local mx = math.floor((vw - mw) / 2)
             local my = math.floor((vh - mh) / 2)
             vise.ui.canvas_draw(modal_canvas.id, mx, my, mw, mh, 1, 1, 1, 1)
@@ -5736,8 +5813,18 @@ vise.ui.on_hud(function()
     if vw <= 0 or vh <= 0 then
         return
     end
+    Guard.want_scale = if vh >= 1000 and vh <= 1160 then 1.0 else clamp(vh / 1080.0, 0.85, 1.50)
+    if Guard.want_tile == nil then
+        -- Mesma conta do draw_grid: as capas ja nascem no tamanho certo antes do primeiro F3.
+        local s: number = Guard.want_scale
+        local inner = math.min(vw - math.floor(64 * s), math.floor(1024 * s)) - math.floor(22 * s) * 2
+        Guard.want_tile = clamp(math.floor((inner - math.floor(12 * s) * (GRID_COLS - 1)) / GRID_COLS), 96, 236)
+    end
     if grid_open then
         draw_grid(vw, vh)
+        if not slot_modal_open then
+            draw_toast(vw, vh)
+        end
     else
         Wx.draw_badge(vw, vh)
         draw_toast(vw, vh)
@@ -5829,6 +5916,11 @@ vise.on_tick(function(dt: number)
         log_tick_err("ui_sync", err_ui)
     end
 
+    if state.connected and Guard.send_ui_state then
+        -- O plugin nasce em "4 radios"; sem isto a fileira ficava sem capas ate a roda carregar.
+        Guard.send_ui_state = nil
+        pcall(emit_ui_state)
+    end
     if not state.connected then
         sync_retry_timer -= dt
         if sync_retry_timer <= 0 then

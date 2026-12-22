@@ -2,11 +2,15 @@
   "atualizacoes": {
     "embeds": [
       {
-        "title": "ViceWaves v0.7.6 — Clima Mais Suave e DJ na Hora Certa",
+        "title": "ViceWaves v0.7.6 — Painel F3 Novo, Clima Mais Suave e DJ na Hora Certa",
         "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.7.6",
         "color": 2278750,
-        "description": "Atualização de correção: céu, mar e vento mudam sem saltos, e o DJ só fala o que combina com o momento.",
+        "description": "Painel F3 mais nítido e mais claro, céu e mar sem saltos, e o DJ só fala o que combina com o momento.",
         "fields": [
+          {
+            "name": "📻 Painel F3",
+            "value": "• Letras e capas nítidas: o painel é desenhado no tamanho da sua tela.\n• A lista de rádios agora segue a aba do `Q`: em \"Ao Vivo\", só as ao vivo; nas outras, as do mod.\n• Abas grandes explicando cada modo, e cada ajuste ao lado da sua tecla.\n• Os avisos aparecem também com o F3 aberto."
+          },
           {
             "name": "🌤️ Clima",
             "value": "• O céu não vira mais de repente depois de dormir ou morrer.\n• Trocar de clima no `F6` com o céu ainda mudando não atropela mais a transição.\n• O mar e o vento acompanham o clima que já está no céu.\n• O clima automático continua do céu atual, sem pular de chuva para sol."
@@ -27,6 +31,6 @@
     ]
   },
   "anuncios": {
-    "content": "📢 **ViceWaves v0.7.6 já está no ar!** O clima muda sem saltos no céu e no mar, e o DJ agora só fala o que combina com o momento: chuva com chuva, noite de noite.\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+    "content": "📢 **ViceWaves v0.7.6 já está no ar!** O painel F3 está mais nítido e fácil de usar, o clima muda sem saltos no céu e no mar, e o DJ agora só fala o que combina com o momento: chuva com chuva, noite de noite.\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
   }
 }

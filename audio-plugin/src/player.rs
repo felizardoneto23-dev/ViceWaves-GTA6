@@ -1175,6 +1175,17 @@ fn allow_vinhetas_for_mode(in_club: bool, acoustic_mode: u8) -> bool {
 
 const GRID_COLS: usize = 6;
 
+/// Radios da fileira de baixo do F3 em cada modo (tecla Q): "mundo" mostra so as ao vivo e os
+/// outros so as do mod. O Luau (`visible_stations`) aplica a mesma regra.
+fn stations_shown_in_mode(wheel_mode: &str, is_live: impl Iterator<Item = bool>) -> Vec<usize> {
+    let want_live = wheel_mode == "mundo";
+    is_live
+        .enumerate()
+        .filter(|&(_, live)| live == want_live)
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// Maps visible grid stations (after category filter + scroll row) into the 12 tile canvas slots
 /// so 13+ stations render cleanly without exceeding VISE's 16-canvas limit.
 /// Each station uses a stable slot (`pos % max_slots`) so adjacent pages keep identical slots.
@@ -3152,9 +3163,12 @@ where
 pub enum PlayerCmd {
     Sync,
     Rescan,
-    /// O Luau pede o tamanho antigo (1) quando o VISE recusa a imagem grande (2x) do F3.
+    /// O Luau informa o tamanho real do F3 na tela: fator do painel e lado do cartao em pixels.
+    /// Tambem pede 1x por aqui quando o VISE recusa a imagem grande.
     SetUiScale {
-        scale: u32,
+        scale: f32,
+        #[serde(default)]
+        tile: Option<u32>,
     },
     Select {
         station: String,
@@ -3616,8 +3630,10 @@ impl EngineState {
     fn new(scripts_dir: PathBuf, stations_dir: PathBuf) -> Self {
         crate::stations::unpack_dropped_packs(&stations_dir);
         crate::stations::sync_clubs_json(&scripts_dir, &stations_dir);
-        if scripts_dir.join(".data").join(UI_1X_MARKER).exists() {
-            crate::ui_render::set_ui_ss_tenths(10);
+        // Ate a 0.7.5 uma unica falha de memoria gravava este aviso e o F3 ficava borrado para
+        // sempre. Agora a reserva vale so para a sessao em que faltou memoria.
+        for old in ["vicewaves_ui_1x.txt", "vicewaves_ui_1x_v2.txt"] {
+            let _ = std::fs::remove_file(scripts_dir.join(".data").join(old)); // pode nao existir
         }
         let persisted = load_persisted_state(&stations_dir);
         let smart_cfg = load_smart_radio_config(&stations_dir);
@@ -6616,6 +6632,11 @@ impl EngineState {
                     auto_paused: self.auto_paused,
                     is_vinheta: self.is_vinheta,
                     slots: &slots,
+                    shown_count: stations_shown_in_mode(
+                        &self.wheel_mode,
+                        self.stations.iter().map(|s| s.is_live),
+                    )
+                    .len(),
                 });
                 let _ = write_header_surface(&rgba);
                 self.last_header_key = header_key;
@@ -6623,13 +6644,17 @@ impl EngineState {
         }
 
         // 2. Station Tile cards (dynamic window of up to 12 slots for 13+ unlimited stations)
-        let st_cats: Vec<&str> = self.stations.iter().map(|s| s.category.as_str()).collect();
-        let window = compute_visible_tile_slots(
+        let shown = stations_shown_in_mode(&self.wheel_mode, self.stations.iter().map(|s| s.is_live));
+        let st_cats: Vec<&str> = shown.iter().map(|&i| self.stations[i].category.as_str()).collect();
+        let window: Vec<(usize, usize)> = compute_visible_tile_slots(
             &st_cats,
             self.active_category,
             self.grid_scroll_row,
             MAX_TILE_SLOTS,
-        );
+        )
+        .into_iter()
+        .map(|(slot, pos)| (slot, shown[pos]))
+        .collect();
         for st in &mut self.stations {
             st.cover_slot = None;
         }
@@ -6647,11 +6672,12 @@ impl EngineState {
                 .map(|p| p.position_secs)
                 .unwrap_or(0.0);
             let saved_sec = saved_pos.round() as u64;
-            let wheel_slot = self
-                .wheel_slots
-                .iter()
-                .position(|id| id == &st.id)
-                .map(|p| p + 1);
+            // So no modo "4 radios" o numero ajuda; nos outros todas entram e o selo so polui.
+            let wheel_slot = if self.wheel_mode == "quatro" {
+                self.wheel_slots.iter().position(|id| id == &st.id).map(|p| p + 1)
+            } else {
+                None
+            };
 
             let tile_key = format!(
                 "{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{:?}",
@@ -6771,7 +6797,8 @@ impl EngineState {
         let has_track = self.active_station_idx.is_some();
         let vol_pct = (self.volume.clamp(0.0, 1.0) * 100.0).round() as u32;
         let footer_key = format!(
-            "{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}",
+            self.wheel_mode,
             has_track,
             active_is_live,
             elapsed.floor() as u64,
@@ -6786,6 +6813,7 @@ impl EngineState {
                 elapsed,
                 duration: self.current_duration,
                 volume: self.volume,
+                pick_slots: self.wheel_mode == "quatro",
                 error: self.last_error.as_deref(),
             });
             let _ = write_footer_surface(&rgba);
@@ -6905,25 +6933,24 @@ impl EngineState {
         match cmd {
             PlayerCmd::Shutdown => return false,
             PlayerCmd::Sync => {}
-            PlayerCmd::SetUiScale { scale } => {
-                // O luau so pede a reserva 1x (scale = 1); 2 volta ao padrao 1,5x.
-                let tenths = if scale <= 1 { 10 } else { crate::ui_render::UI_SS_DEFAULT_TENTHS };
-                if tenths != crate::ui_render::ui_ss_tenths() {
-                    crate::ui_render::set_ui_ss_tenths(tenths);
-                    let marker = self.scripts_dir.join(".data").join(UI_1X_MARKER);
-                    if tenths == 10 {
-                        // Lembra a reserva: nas proximas aberturas ja nasce no tamanho que o VISE aceita.
-                        let _ = std::fs::create_dir_all(self.scripts_dir.join(".data"));
-                        if let Err(e) = std::fs::write(&marker, b"1") {
-                            self.last_error = Some(format!("Nao salvei a reserva do F3 (1x): {e}"));
-                        }
-                    } else {
-                        let _ = std::fs::remove_file(&marker); // pode nao existir
+            PlayerCmd::SetUiScale { scale, tile } => {
+                use crate::ui_render::{set_tile_px, set_ui_ss_milli, tile_px, ui_ss_milli};
+                if scale.is_finite() && scale > 0.0 {
+                    let before = (ui_ss_milli(), tile_px());
+                    set_ui_ss_milli((scale * 1000.0).round() as u32);
+                    if let Some(t) = tile {
+                        set_tile_px(t);
                     }
-                    // Redesenha topo e rodape no novo tamanho.
-                    self.last_header_key.clear();
-                    self.last_footer_key.clear();
-                    self.mark_state_dirty();
+                    if before != (ui_ss_milli(), tile_px()) {
+                        // Redesenha tudo no novo tamanho.
+                        self.last_header_key.clear();
+                        self.last_footer_key.clear();
+                        self.last_modal_key.clear();
+                        for k in &mut self.last_tile_keys {
+                            k.clear();
+                        }
+                        self.mark_state_dirty();
+                    }
                 }
             }
             PlayerCmd::Rescan => {
@@ -7715,12 +7742,6 @@ fn audio_thread_main(
         }
     }
 }
-
-/// Quanto do inicio do MP3 e lido para procurar quadros ao reabrir um arquivo cortado no meio.
-/// Arquivo que marca "o VISE recusou a imagem 2x do F3": nasce no tamanho antigo (1x).
-/// Reserva 1x lembrada entre aberturas. Nome novo na v0.4.9: a marca antiga (da era do 2x, que
-/// estourava a memoria) nao vale para o 1,5x, entao quem a tinha volta a tentar o tamanho nitido.
-const UI_1X_MARKER: &str = "vicewaves_ui_1x_v2.txt";
 
 const MP3_RESYNC_SCAN_BYTES: usize = 512 * 1024;
 /// Quantas faixas seguintes tentar quando a escolhida nao abre (evita laco com pasta toda quebrada).
@@ -8809,6 +8830,15 @@ mod tests {
             decide_rare_car_action(true, true, true, 999, &seen, 900.0, 0.0, 480.0, 3.0, 100.0),
             RareCarAction::TriggerNow
         );
+    }
+
+    #[test]
+    fn grid_row_follows_the_wheel_mode() {
+        let live = [false, true, false, true, true];
+        assert_eq!(stations_shown_in_mode("mundo", live.into_iter()), vec![1, 3, 4]);
+        for mode in ["quatro", "todas", "original"] {
+            assert_eq!(stations_shown_in_mode(mode, live.into_iter()), vec![0, 2]);
+        }
     }
 
     #[test]

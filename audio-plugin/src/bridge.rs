@@ -5,7 +5,7 @@
 use crate::player::{PlaybackSnapshot, PlayerCmd};
 use crate::stations::StationMode;
 use crate::ui_render::{
-    footer_bytes, header_bytes, toast_bytes, ui_ss, FOOTER_BYTES, FOOTER_H, FOOTER_W,
+    footer_bytes, header_bytes, modal_bytes, tile_px, toast_bytes, ui_ss, FOOTER_BYTES, FOOTER_H, FOOTER_W,
     HEADER_BYTES, HEADER_H, HEADER_W, MODAL_BYTES, MODAL_H, MODAL_W, TILE_BYTES, TILE_DIM,
     TOAST_BYTES, TOAST_H, TOAST_W, UI_SS_MAX,
 };
@@ -112,14 +112,14 @@ static FOOTER_UI_GEN: AtomicU64 = AtomicU64::new(0);
 static TOAST_UI_SLOT: SyncBuffer<{ TOAST_BYTES * (UI_SS_MAX * UI_SS_MAX) as usize }> = SyncBuffer::new();
 static TOAST_UI_GEN: AtomicU64 = AtomicU64::new(0);
 
-static MODAL_UI_SLOT: SyncBuffer<MODAL_BYTES> = SyncBuffer::new();
+static MODAL_UI_SLOT: SyncBuffer<{ MODAL_BYTES * (UI_SS_MAX * UI_SS_MAX) as usize }> = SyncBuffer::new();
 static MODAL_UI_GEN: AtomicU64 = AtomicU64::new(0);
 
 static ACTIVE_BUF: AtomicUsize = AtomicUsize::new(0);
 static STATE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn write_tile_surface(slot: usize, rgba: &[u8]) -> Option<u64> {
-    if slot >= MAX_TILE_SLOTS || rgba.len() != TILE_BYTES {
+    if slot >= MAX_TILE_SLOTS || rgba.len() != (tile_px() * tile_px() * 4) as usize {
         return None;
     }
     unsafe {
@@ -180,7 +180,7 @@ pub fn write_toast_surface(rgba: &[u8]) -> Option<u64> {
 }
 
 pub fn write_modal_surface(rgba: &[u8]) -> Option<u64> {
-    if rgba.len() != MODAL_BYTES {
+    if rgba.len() != modal_bytes() {
         return None;
     }
     unsafe {
@@ -252,7 +252,7 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
     };
 
     out.push_str(&format!(
-        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nP={}\nU={}\nZ={}\nV={}\nMF={}\nCG={}\nT={}\nA2={}\nOE={}\nWE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\nUS={}\n",
+        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nP={}\nU={}\nZ={}\nV={}\nMF={}\nCG={}\nT={}\nA2={}\nOE={}\nWE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\nUS={}\nTP={}\n",
         sanitize(snap.active_station.as_deref().unwrap_or("")),
         sanitize(snap.active_name.as_deref().unwrap_or("")),
         mode_str,
@@ -280,7 +280,8 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
         snap.duck,
         sanitize(&snap.stations_dir),
         sanitize(snap.error.as_deref().unwrap_or("")),
-        format!("{:.1}", ui_ss()),
+        format!("{:.3}", ui_ss()),
+        tile_px(),
     ));
 
     for st in &snap.stations {
