@@ -2346,15 +2346,15 @@ local function club_offset_mins(ckey: string): number
     return ((h % 97) * 1.37)
 end
 
--- Estacao que da para tocar: existe na pasta e tem musica (ou e ao vivo). Quem nao baixou uma das
--- estacoes do horario ficava com a boate muda nesse horario.
+-- Estacao que serve para a boate: do mod (nunca radio ao vivo) e com musica na pasta. Quem nao
+-- baixou uma das estacoes do horario ficava com a boate muda nesse horario.
 local function club_station_playable(id: string): boolean
     if #state.stations == 0 then
         return true -- lista ainda nao chegou do plugin
     end
     for _, st in ipairs(state.stations) do
         if st.id == id then
-            return st.is_live == true or st.track_count > 0
+            return st.is_live ~= true and st.track_count > 0 -- ao vivo conta como 1 faixa
         end
     end
     return false
@@ -2414,7 +2414,7 @@ local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
 
     if not club_station_playable(c.station_id) then
         for _, st in ipairs(state.stations) do
-            if st.club and st.track_count > 0 then
+            if st.club and not st.is_live and st.track_count > 0 then
                 return st.id
             end
         end
@@ -2829,6 +2829,9 @@ local function toggle_club_zone_here()
     if grid_open then
         local vis = visible_stations()
         target = vis[selected_idx]
+    end
+    if target ~= nil and target.is_live then
+        target = nil -- boate nunca toca radio ao vivo: marca com a estacao de balada
     end
     if target == nil then
         target = find_default_club_station()
@@ -4820,12 +4823,16 @@ local function poll_game_state(dt: number)
                     local mapped_we = wheel_by_hash[state.we_hash]
                     if mapped_we ~= nil then
                         local target_we_id = mapped_we.station_id
+                        -- Perto de uma boate a caixa de som tambem nao toca radio ao vivo (com a aba "Ao
+                        -- Vivo" no Q, todas as vagas da roda sao ao vivo e a porta tocava uma delas).
+                        local we_st = find_station_by_id(target_we_id)
+                        local we_live = we_st ~= nil and we_st.is_live == true
                         for _, c in ipairs(saved_clubs) do
                             local cdx, cdy, cdz = state.we_x - c.x, state.we_y - c.y, state.we_z - c.z
-                            if (cdx * cdx + cdy * cdy + cdz * cdz) < (65.0 * 65.0) and target_we_id == c.station_id then
+                            if (cdx * cdx + cdy * cdy + cdz * cdz) < (65.0 * 65.0) and (we_live or target_we_id == c.station_id) then
                                 local cands: { string } = {}
                                 for _, st in ipairs(state.stations) do
-                                    if st.mode == "radio" and not st.club and (st.track_count > 0 or st.is_live) and st.id ~= c.station_id then
+                                    if st.mode == "radio" and not st.club and not st.is_live and st.track_count > 0 and st.id ~= c.station_id then
                                         table.insert(cands, st.id)
                                     end
                                 end
@@ -5447,6 +5454,15 @@ local function handle_input()
 
         if key_pressed("ENTER") or pad_pressed("A") then
             local st = vis[selected_idx]
+            if st ~= nil and st.is_live and (active_club_key ~= nil or Guard.club_stopped_key ~= nil) then
+                emit_cmd({
+                    action = "show_toast",
+                    title = "Radio ao vivo nao toca na balada",
+                    subtitle = "Aperte Q e escolha uma radio do mod",
+                    accent = "#f59e0b",
+                })
+                return
+            end
             if st ~= nil then
                 if not mod_enabled then
                     set_mod_enabled(true, false)
