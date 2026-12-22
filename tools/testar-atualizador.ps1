@@ -54,14 +54,16 @@ function Do-Jogador-Intacto {
 }
 
 # GitHub de mentira: entrega o zip que acabou de ser compilado como se ja estivesse publicado.
-$script:FonteZip = $ZipNovo
-$script:VerFalsa = $Version
+$global:VwFonteZip = $ZipNovo
+$global:VwVerFalsa = $Version
+$global:VwZipNome = $ZipNome
+$global:VwShaNovo = $ShaNovo
 function Invoke-RestMethod { param($Uri, $Headers)
-    [pscustomobject]@{ tag_name = "v$script:VerFalsa"; assets = @(
-        [pscustomobject]@{ name = $ZipNome; browser_download_url = "zip" }, [pscustomobject]@{ name = "SHA256SUMS.txt"; browser_download_url = "sha" }) }
+    [pscustomobject]@{ tag_name = "v$global:VwVerFalsa"; assets = @(
+        [pscustomobject]@{ name = $global:VwZipNome; browser_download_url = "zip" }, [pscustomobject]@{ name = "SHA256SUMS.txt"; browser_download_url = "sha" }) }
 }
 function Invoke-WebRequest { param($Uri, $OutFile, $Headers, [switch]$UseBasicParsing)
-    if ($Uri -eq "zip") { Copy-Item -LiteralPath $script:FonteZip -Destination $OutFile } else { Copy-Item -LiteralPath $ShaNovo -Destination $OutFile }
+    if ($Uri -eq "zip") { Copy-Item -LiteralPath $global:VwFonteZip -Destination $OutFile } else { Copy-Item -LiteralPath $global:VwShaNovo -Destination $OutFile }
 }
 $Updater = Join-Path $Jogo "scripts\vicewaves_updater.ps1"
 $NovoUpdater = Join-Path $Novo "tools\update-vicewaves.ps1"
@@ -95,13 +97,13 @@ Copy-Item $NovoUpdater $Updater -Force
 $asi = Join-Path $Jogo "plugins\vicewaves_audio.asi"; $lua = Join-Path $Jogo "scripts\vicewaves.luau"
 $h1 = Hash $asi; $h2 = Hash $lua
 $trava = [IO.File]::Open($lua, "Open", "Read", "Read")
-try { & $Updater -Target "$Jogo\." -SemPack } finally { $trava.Dispose() }
-Ok "arquivo preso: sai com erro" ($LASTEXITCODE -eq 1)
+try { $saida = (& $Updater -Target "$Jogo\." -SemPack 6>&1 | Out-String) } finally { $trava.Dispose() }
+Ok "arquivo preso: sai com erro e avisa" (($LASTEXITCODE -eq 1) -and ($saida -match "versao anterior foi restaurada"))
 Ok "arquivo preso: volta tudo para a v$VelhaVer" (((Hash $asi) -eq $h1) -and ((Hash $lua) -eq $h2) -and (Versao) -eq $VelhaVer)
-$script:FonteZip = Join-Path $T "velho.zip"
-& $Updater -Target "$Jogo\." -SemPack
-Ok "zip diferente do SHA-256: recusa e nao troca nada" (($LASTEXITCODE -eq 1) -and (Versao) -eq $VelhaVer)
-$script:FonteZip = $ZipNovo
+$global:VwFonteZip = Join-Path $T "velho.zip"
+$saida = (& $Updater -Target "$Jogo\." -SemPack 6>&1 | Out-String)
+Ok "zip diferente do SHA-256: recusa e nao troca nada" (($LASTEXITCODE -eq 1) -and ($saida -match "verificacao SHA-256") -and (Versao) -eq $VelhaVer)
+$global:VwFonteZip = $ZipNovo
 $vazia = Join-Path $T "vazia"; New-Item -ItemType Directory $vazia | Out-Null
 & $NovoUpdater -Target $vazia -SemPack
 Ok "pasta sem vodka.exe: recusa" (($LASTEXITCODE -eq 1) -and -not (Get-ChildItem $vazia))
