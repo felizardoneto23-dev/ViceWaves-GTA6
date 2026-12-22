@@ -12,6 +12,10 @@
             "value": "• Letras e capas nítidas: o painel é desenhado no tamanho da sua tela.\n• A lista de rádios agora segue a aba do `Q`: em \"Ao Vivo\", só as ao vivo; nas outras, as do mod.\n• Abas grandes explicando cada modo, e cada ajuste ao lado da sua tecla.\n• Os avisos aparecem também com o F3 aberto."
           },
           {
+            "name": "🪩 Baladas",
+            "value": "• Funk com luz e telão de funk em qualquer horário.\n• A cor da pista fica firme a música toda.\n• Caixinha toca a música inteira, e o podcast não pula mais aos 2:42.\n• Desligou o mod, as luzes da boate voltam ao original.\n• O `B` pede confirmação antes de remover uma balada."
+          },
+          {
             "name": "🌤️ Clima",
             "value": "• O céu não vira mais de repente depois de dormir ou morrer.\n• Trocar de clima no `F6` com o céu ainda mudando não atropela mais a transição.\n• O mar e o vento acompanham o clima que já está no céu.\n• O clima automático continua do céu atual, sem pular de chuva para sol."
           },

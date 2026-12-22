@@ -213,6 +213,12 @@ static CLUB_VIDEO_LOG_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 const CLUB_VIDEO_LOG_CAP: usize = 16;
 static CLUB_AVG_ENERGY_BITS: AtomicU32 = AtomicU32::new(0);
 static CLUB_BEAT_STEP: AtomicU32 = AtomicU32::new(0);
+static CLUB_VISUALS_ON: AtomicBool = AtomicBool::new(true);
+/// Musica calma confirmada (nao so uma pausa curta) e desde quando o contrario vem acontecendo.
+static CLUB_CALM_STEADY: AtomicBool = AtomicBool::new(false);
+static CLUB_CALM_PENDING_MS: AtomicU64 = AtomicU64::new(0);
+const CLUB_CALM_CONFIRM_MS: u64 = 8000;
+const CLUB_LOOK_FADE_MS: u64 = 2500;
 static CLUB_BEAT_LAST_MS: AtomicU64 = AtomicU64::new(0);
 static CLUB_DROP_HOLD_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static CLUB_TRACK_SEQ: AtomicU32 = AtomicU32::new(0);
@@ -629,26 +635,36 @@ pub fn tick_club_light_clock(dt_seconds: f64) {
             (bass, 0.25, 0.0, 0.30, 1)
         };
 
-    let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
+    let mode = club_effective_mode();
     let station_vibe = CLUB_STATION_VIBE.load(Ordering::Relaxed);
     let track_cue = CLUB_VIDEO_CUE.load(Ordering::Relaxed);
     let track_seq = CLUB_TRACK_SEQ.load(Ordering::Relaxed);
-    let target_look = select_club_look(mode, station_vibe, track_cue, track_seq, moment == 0, elapsed_s);
+    let (calm, calm_pending) = settle_club_calm(
+        CLUB_CALM_STEADY.load(Ordering::Relaxed),
+        moment == 0,
+        CLUB_CALM_PENDING_MS.load(Ordering::Relaxed),
+        now_ms,
+    );
+    CLUB_CALM_STEADY.store(calm, Ordering::Relaxed);
+    CLUB_CALM_PENDING_MS.store(calm_pending, Ordering::Relaxed);
+    let target_look = select_club_look(mode, station_vibe, track_cue, track_seq, calm, elapsed_s);
 
     if !CLUB_LOOK_INIT.swap(true, Ordering::AcqRel) {
         CLUB_SNAP_PREV_LOOK.store(target_look as u32, Ordering::Release);
         CLUB_SNAP_CUR_LOOK.store(target_look as u32, Ordering::Release);
-        CLUB_LOOK_CHANGED_MS.store(now_ms.saturating_sub(2500), Ordering::Release);
+        CLUB_LOOK_CHANGED_MS.store(now_ms.saturating_sub(CLUB_LOOK_FADE_MS), Ordering::Release);
     } else {
         let cur_look = CLUB_SNAP_CUR_LOOK.load(Ordering::Relaxed);
-        if cur_look != target_look as u32 {
+        // Espera a transicao em curso acabar: comecar outra no meio dava um pulo de cor.
+        let fading = now_ms.saturating_sub(CLUB_LOOK_CHANGED_MS.load(Ordering::Relaxed)) < CLUB_LOOK_FADE_MS;
+        if cur_look != target_look as u32 && !fading {
             CLUB_SNAP_PREV_LOOK.store(cur_look, Ordering::Release);
             CLUB_SNAP_CUR_LOOK.store(target_look as u32, Ordering::Release);
             CLUB_LOOK_CHANGED_MS.store(now_ms, Ordering::Release);
         }
     }
     let changed_ms = CLUB_LOOK_CHANGED_MS.load(Ordering::Relaxed);
-    let look_blend = smoothstep((now_ms.saturating_sub(changed_ms) as f32) / 2500.0);
+    let look_blend = smoothstep((now_ms.saturating_sub(changed_ms) as f32) / CLUB_LOOK_FADE_MS as f32);
 
     CLUB_AVG_ENERGY_BITS.store(avg_energy.to_bits(), Ordering::Relaxed);
     CLUB_SNAP_BASS_BITS.store(bass.to_bits(), Ordering::Release);
@@ -926,6 +942,34 @@ fn compute_club_corona_color32(
     let zone = classify_nine1nine_zone(x, y, z, corona_ltype);
     let (nr, ng, nb) = club_zone_rgb_for_looks(prev_look, cur_look, look_blend, hour, zone, elapsed_s);
     Some(pack_color32_abgr(nr, ng, nb, alpha))
+}
+
+pub fn set_club_visuals_enabled(on: bool) {
+    CLUB_VISUALS_ON.store(on, Ordering::Release);
+}
+
+/// Modo em vigor: 0 (original do jogo) com o F8 em OFF ou com o ViceWaves desligado.
+#[inline]
+fn club_effective_mode() -> u32 {
+    if CLUB_VISUALS_ON.load(Ordering::Relaxed) {
+        CLUB_LIGHT_MODE.load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
+/// So troca entre calmo e agitado depois de `CLUB_CALM_CONFIRM_MS` seguidos: a pausa antes do
+/// drop trocava a cor da pista e o video no meio da musica. Devolve `(calmo, pendente_desde)`.
+fn settle_club_calm(steady: bool, now_calm: bool, pending_since: u64, now_ms: u64) -> (bool, u64) {
+    if now_calm == steady {
+        (steady, 0)
+    } else if pending_since == 0 {
+        (steady, now_ms.max(1))
+    } else if now_ms.saturating_sub(pending_since) >= CLUB_CALM_CONFIRM_MS {
+        (now_calm, 0)
+    } else {
+        (steady, pending_since)
+    }
 }
 
 pub fn set_club_light_mode(mode: u32) {
@@ -2950,6 +2994,16 @@ mod win64 {
             let orig: BinkOpenWrapperFn = std::mem::transmute(orig_ptr as usize);
             orig(bw_movie, params, file_arg, opts, flags);
         }
+        // O jogo reaproveita o mesmo objeto para outros videos (TV, cena). Sem esquecer o antigo, o
+        // video novo ficava preso em loop e pulava para os capitulos da boate.
+        if !bw_movie.is_null() {
+            for (i, ptr) in CLUB_MOVIE_PTRS.iter().enumerate() {
+                if Some(i) != matched_slot && ptr.load(Ordering::Acquire) == bw_movie as u64 {
+                    ptr.store(0, Ordering::Release);
+                    CLUB_MOVIE_BINKS[i].store(0, Ordering::Release);
+                }
+            }
+        }
         if let Some(slot) = matched_slot {
             if !bw_movie.is_null() {
                 let bink = *(bw_movie.add(0x50) as *const usize);
@@ -3012,10 +3066,10 @@ mod win64 {
             let cur_frame = *((bink as *const u8).add(0x10) as *const u32);
             let total_frames = *((bink as *const u8).add(0x08) as *const u32);
             let pending_goto = *(bw_movie.add(0x1E8) as *const u32);
-            let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
+            let mode = club_effective_mode();
             let cue = CLUB_VIDEO_CUE.load(Ordering::Relaxed);
             let track_seq = CLUB_TRACK_SEQ.load(Ordering::Relaxed);
-            let is_calm = CLUB_SNAP_MOMENT.load(Ordering::Relaxed) == 0;
+            let is_calm = CLUB_CALM_STEADY.load(Ordering::Relaxed);
             let cur_look = ClubLook::from_u32(CLUB_SNAP_CUR_LOOK.load(Ordering::Acquire));
             let theme = resolve_active_club_video_theme(mode, cue, track_seq, is_calm, cur_look);
             let (start_f, end_f) = resolve_club_chapter_range(slot, theme, total_frames);
@@ -3159,7 +3213,7 @@ mod win64 {
             });
         }
 
-        let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
+        let mode = club_effective_mode();
         if mode == 0 {
             return call_orig();
         }
@@ -3352,7 +3406,7 @@ mod win64 {
         if orig_ptr == 0 {
             return;
         }
-        let mode = CLUB_LIGHT_MODE.load(Ordering::Relaxed);
+        let mode = club_effective_mode();
         let mut final_col = color32;
         if !pos.is_null() {
             let x = *pos;
@@ -4608,6 +4662,17 @@ mod tests {
         assert!(avg1.is_finite() && (0.0..=1.0).contains(&avg1));
         assert!(blend1.is_finite() && (0.0..=1.0).contains(&blend1));
         assert_eq!(CLUB_SNAP_MOMENT.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn short_breakdown_does_not_flip_the_club_look() {
+        // Pausa de 5 s antes do drop: continua agitada.
+        let (calm, since) = settle_club_calm(false, true, 0, 1_000);
+        assert_eq!((calm, since), (false, 1_000));
+        assert_eq!(settle_club_calm(false, true, since, 6_000), (false, 1_000));
+        assert_eq!(settle_club_calm(false, false, since, 6_100), (false, 0));
+        // Musica lenta de verdade: vira calma depois de 8 s.
+        assert_eq!(settle_club_calm(false, true, 1_000, 9_000), (true, 0));
     }
 
     #[test]

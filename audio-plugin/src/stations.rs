@@ -1750,6 +1750,8 @@ pub fn remove_club_in_json(
                 let prev_len = current.len();
                 current.retain(|entry| !club_matches_coords(entry, x, y, z, target_int));
                 if current.len() != prev_len {
+                    // Remover apaga tambem os horarios e a rotacao: guarda a lista anterior.
+                    let _ = fs::write(stations_dir.join("clubs.json.antes-de-remover.bak"), &raw);
                     if let Ok(txt) = serde_json::to_string_pretty(&current) {
                         let _ = write_atomic(&clubs_path, txt);
                     }

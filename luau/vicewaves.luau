@@ -2346,9 +2346,23 @@ local function club_offset_mins(ckey: string): number
     return ((h % 97) * 1.37)
 end
 
+-- Estacao que da para tocar: existe na pasta e tem musica (ou e ao vivo). Quem nao baixou uma das
+-- estacoes do horario ficava com a boate muda nesse horario.
+local function club_station_playable(id: string): boolean
+    if #state.stations == 0 then
+        return true -- lista ainda nao chegou do plugin
+    end
+    for _, st in ipairs(state.stations) do
+        if st.id == id then
+            return st.is_live == true or st.track_count > 0
+        end
+    end
+    return false
+end
+
 local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
     local m_st = c.mission_station_id
-    if type(m_st) == "string" and m_st ~= "" then
+    if type(m_st) == "string" and m_st ~= "" and club_station_playable(m_st) then
         local m_target = if type(c.mission_script) == "string" and c.mission_script ~= ""
             then c.mission_script
             else "any"
@@ -2363,7 +2377,7 @@ local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
         local cur_day: number? = if ok_d and type(dow) == "number" then dow else nil
         if ok_h and type(h) == "number" then
             for _, slot in ipairs(c.schedule) do
-                if type(slot) == "table" and type(slot.station_id) == "string" and slot.station_id ~= "" then
+                if type(slot) == "table" and type(slot.station_id) == "string" and club_station_playable(slot.station_id) then
                     if day_matches_schedule(slot.days, cur_day) then
                         local sh = tonumber(slot.start_hour) or 0
                         local eh = tonumber(slot.end_hour) or 0
@@ -2380,7 +2394,7 @@ local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
     if type(c.rotation) == "table" and #c.rotation > 0 then
         local total_mins = 0.0
         for _, rb in ipairs(c.rotation) do
-            if type(rb.station_id) == "string" and rb.station_id ~= "" and rb.mins > 0.0 then
+            if club_station_playable(rb.station_id) and rb.mins > 0.0 then
                 total_mins += rb.mins
             end
         end
@@ -2388,7 +2402,7 @@ local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
             local pos_m = ((ui_pulse_time / 60.0) + club_offset_mins(ckey)) % total_mins
             local acc = 0.0
             for _, rb in ipairs(c.rotation) do
-                if type(rb.station_id) == "string" and rb.station_id ~= "" and rb.mins > 0.0 then
+                if club_station_playable(rb.station_id) and rb.mins > 0.0 then
                     acc += rb.mins
                     if pos_m < acc then
                         return rb.station_id
@@ -2398,6 +2412,13 @@ local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
         end
     end
 
+    if not club_station_playable(c.station_id) then
+        for _, st in ipairs(state.stations) do
+            if st.club and st.track_count > 0 then
+                return st.id
+            end
+        end
+    end
     return c.station_id
 end
 
@@ -2759,6 +2780,20 @@ local function toggle_club_zone_here()
         local same_int = (interior_id > 0 and live_int == interior_id and d <= CLUB_STAGE_RANGE)
         if same_int or d <= 24.0 then
             local removed_name = c.station_name
+            -- Um B sem querer apagava a balada com todos os horarios. Agora pede para repetir.
+            local del_key = string.format("%.1f:%.1f:%.1f", c.x, c.y, c.z)
+            if Guard.club_del_key ~= del_key or ui_pulse_time - (Guard.club_del_at or -99.0) > 6.0 then
+                Guard.club_del_key = del_key
+                Guard.club_del_at = ui_pulse_time
+                emit_cmd({
+                    action = "show_toast",
+                    title = "Remover a balada " .. (c.name or removed_name) .. "?",
+                    subtitle = "Aperte B de novo para confirmar",
+                    accent = "#f59e0b",
+                })
+                return
+            end
+            Guard.club_del_key = nil
             table.remove(saved_clubs, i)
             vise.storage.set("saved_clubs", saved_clubs)
             emit_cmd({
@@ -4489,8 +4524,10 @@ local function poll_game_state(dt: number)
                     end
                 end
                 local is_open_air = string.lower(c.entry_trigger or (if live_int > 0 then "interior" else "door")) == "door"
-                local same_int = (live_int > 0 and cur_interior == live_int and d <= c_range)
-                local outdoor = (is_open_air and live_int == 0 and d <= c_range)
+                -- Folga de 4 m para sair: parado bem na borda, a musica parava e recomecava sem parar.
+                local reach = c_range + (if active_club_key == club_zone_key(c) then 4.0 else 0.0)
+                local same_int = (live_int > 0 and cur_interior == live_int and d <= reach)
+                local outdoor = (is_open_air and live_int == 0 and d <= reach)
                 if (same_int or outdoor) and d < best_d then
                     best_d = d
                     matched_club = c
@@ -5000,7 +5037,8 @@ local function poll_game_state(dt: number)
             end
 
             -- Also mute stock radio while on foot in Headphones (Always) mode with an active station
-            if not car_only and state.active_station ~= nil and not state.paused then
+            -- (boate cedida para a missao: a musica da cena toca sozinha, a nossa espera)
+            if not car_only and not club_yielded_to_mission and state.active_station ~= nil and not state.paused then
                 want_frontend_mute = true
             end
         end
@@ -5143,7 +5181,7 @@ local function poll_game_state(dt: number)
         out_eq0_hz, out_eq0_db, out_eq0_q = spatial_eq0_hz, spatial_eq0_db, spatial_eq0_q
         out_eq1_hz, out_eq1_db, out_eq1_q = spatial_eq1_hz, spatial_eq1_db, spatial_eq1_q
         state.fm_static_smooth = 0.0
-    elseif not car_only then
+    elseif not car_only and not club_yielded_to_mission then
         want_auto_pause = false
         base_gain = 1.0
         out_acoustic_mode = 5

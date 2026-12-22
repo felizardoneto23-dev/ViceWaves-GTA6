@@ -3503,6 +3503,11 @@ struct EngineState {
     club_intl_bag: Vec<(usize, usize)>,
     club_funk_bag: Vec<(usize, usize)>,
     club_last_picked: Option<(usize, usize)>,
+    /// Estacao de onde o 2x2 tirou a proxima musica, quando nao e a que esta no ar.
+    club_pick_origin: Option<String>,
+    /// Musica no ar de verdade e a estacao dona dela. Na pista o 2x2 toca faixas de outras estacoes,
+    /// entao `active_station_idx` + `track_index` apontam para outro arquivo.
+    playing_track: Option<(String, TrackInfo)>,
     vinheta_sink: Option<Sink>,
     vinheta_duration: f64,
     vinheta_title: String,
@@ -3600,8 +3605,13 @@ struct EngineState {
     voice_gain_cache: HashMap<PathBuf, Option<f32>>,
 }
 
+fn auto_dj_rules_for(mode: StationMode, club_playback: bool, dancefloor: bool) -> (bool, bool) {
+    let mix = club_playback && mode == StationMode::Radio;
+    (mix, mix && dancefloor)
+}
+
 fn should_start_club_crossfade(
-    in_club: bool,
+    (in_club, can_cut): (bool, bool),
     is_vinheta: bool,
     has_sink: bool,
     has_outgoing: bool,
@@ -3616,6 +3626,9 @@ fn should_start_club_crossfade(
     let rem = (duration - elapsed).max(0.0);
     if rem <= (CLUB_CROSSFADE_SECS + 0.5) && rem > 0.8 {
         return true;
+    }
+    if !can_cut {
+        return false;
     }
     if local_played >= CLUB_HARD_MIXOUT_START_SECS && rem > 1.0 {
         return true;
@@ -3716,6 +3729,8 @@ impl EngineState {
             club_intl_bag: Vec::new(),
             club_funk_bag: Vec::new(),
             club_last_picked: None,
+            club_pick_origin: None,
+            playing_track: None,
             vinheta_sink: None,
             vinheta_duration: 0.0,
             vinheta_title: String::new(),
@@ -4334,6 +4349,8 @@ impl EngineState {
                         }
                     });
                 st.vinhetas[v_idx].track.clone()
+            } else if let Some((_, t)) = &self.playing_track {
+                t.clone()
             } else if let Some(t) = st.tracks.get(self.track_index) {
                 t.clone()
             } else {
@@ -4344,6 +4361,7 @@ impl EngineState {
 
         let resume_pos = self.current_elapsed();
         self.reset_audio_device();
+        self.club_pick_origin = self.playing_track.as_ref().filter(|_| !self.is_vinheta).map(|(o, _)| o.clone());
         self.play_track_info(&track, resume_pos, self.is_vinheta, false, mode == StationMode::Radio)
     }
 
@@ -4618,6 +4636,49 @@ impl EngineState {
         active_is_club_station
             || self.game_ctx.speaker_active
             || !allow_vinhetas_for_mode(self.game_ctx.in_club, self.last_acoustic_mode)
+    }
+
+    /// Luzes e teloes seguem a musica que esta no ar: a paleta vem da estacao da boate, e o tema
+    /// (Miku, funk) do arquivo e da estacao de onde ele veio.
+    fn sync_club_visuals(&mut self) {
+        let active_id = self
+            .active_station_idx
+            .and_then(|i| self.stations.get(i))
+            .map(|s| s.id.clone())
+            .unwrap_or_default();
+        native_meta::set_club_station_vibe(classify_club_station_vibe(&active_id));
+        // Radio ao vivo nao tem arquivo: vale o titulo que ela transmite.
+        let (origin, title, artist, fname) = match &self.playing_track {
+            Some((origin, t)) => (
+                origin.clone(),
+                t.title.clone(),
+                t.artist.clone(),
+                t.path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(),
+            ),
+            None => (active_id.clone(), self.current_title.clone(), self.current_artist.clone(), String::new()),
+        };
+        native_meta::set_club_video_cue(classify_club_video_cue(&origin, &title, &artist, &fname));
+        let club_key = format!("{active_id}|{title}");
+        if !title.is_empty() && club_key != self.last_club_track_key {
+            self.last_club_track_key = club_key;
+            native_meta::notify_club_track_changed();
+        }
+    }
+
+    /// Auto-DJ: `(mixa o fim da musica, pode cortar em 2:50)`. Podcast nunca mixa. Caixinha, casa e
+    /// carro parado tocam a musica inteira; o corte e so da pista e da estacao Balada.
+    fn auto_dj_rules(&self) -> (bool, bool) {
+        let Some(st) = self.active_station_idx.and_then(|i| self.stations.get(i)) else {
+            return (false, false);
+        };
+        auto_dj_rules_for(
+            st.mode,
+            self.is_in_club_playback(),
+            self.game_ctx.in_club
+                || self.last_acoustic_mode == 1
+                || st.club
+                || st.id.eq_ignore_ascii_case("09_Balada_VIP"),
+        )
     }
 
     fn is_dance_nightclub_mode(&self) -> bool {
@@ -5505,6 +5566,8 @@ impl EngineState {
         with_click: bool,
         smooth_fade: bool,
     ) -> bool {
+        // So vale para esta tentativa: se o arquivo falhar, a proxima vem da estacao no ar.
+        let origin = self.club_pick_origin.take();
         // Non-blocking drop of any previous sink avoids rodio 0.20 Sink::stop+append sleep_until_end deadlock.
         self.sink = None;
         if !self.ensure_audio_device() {
@@ -5636,28 +5699,15 @@ impl EngineState {
         };
         self.current_duration = known_dur;
         self.last_error = None;
-        if !is_vinheta && self.is_in_club_playback() {
-            let st_id = self
+        if !is_vinheta {
+            let active_id = self
                 .active_station_idx
                 .and_then(|i| self.stations.get(i))
-                .map(|s| s.id.as_str())
-                .unwrap_or("");
-            let fname = track
-                .path
-                .file_name()
-                .map(|f| f.to_string_lossy().to_string())
+                .map(|s| s.id.clone())
                 .unwrap_or_default();
-            native_meta::set_club_station_vibe(classify_club_station_vibe(st_id));
-            native_meta::set_club_video_cue(classify_club_video_cue(
-                st_id,
-                &track.title,
-                &track.artist,
-                &fname,
-            ));
-            let club_key = format!("{}|{}", st_id, track.title);
-            if club_key != self.last_club_track_key {
-                self.last_club_track_key = club_key;
-                native_meta::notify_club_track_changed();
+            self.playing_track = Some((origin.unwrap_or(active_id), track.clone()));
+            if self.is_in_club_playback() {
+                self.sync_club_visuals();
             }
         }
         native_meta::set_metadata_state(true, 0);
@@ -5696,6 +5746,7 @@ impl EngineState {
 
         self.active_live_meta = None;
         self.active_live_meta_seq = 0;
+        self.playing_track = None;
         self.sink = None;
         if !self.ensure_audio_device() {
             return false;
@@ -6044,8 +6095,12 @@ impl EngineState {
                     .cloned()
                 {
                     // Keep `active_station_idx` unchanged so `luau/vicewaves.luau` never fights club station sync!
+                    let origin = self.stations[pick_sidx].id.clone();
+                    self.club_pick_origin = (pick_sidx != sidx).then_some(origin);
                     if self.play_track_info(&track, 0.0, false, false, true) {
-                        self.track_index = pick_tidx;
+                        if pick_sidx == sidx {
+                            self.track_index = pick_tidx;
+                        }
                         self.mark_state_dirty();
                         return;
                     }
@@ -6362,7 +6417,9 @@ impl EngineState {
                     self.sync_spatial_controls();
                 }
             }
-            if prev_auto && !auto_pause && !self.user_paused && !was_game_paused {
+            // Na pista a ordem e do 2x2, nao do relogio da estacao: depois de uma cena a mesma musica
+            // continua, em vez de pular para outra.
+            if prev_auto && !auto_pause && !self.user_paused && !was_game_paused && !self.is_dance_nightclub_mode() {
                 // Re-entering a vehicle / 3D speaker zone: if this is an FM Radio station and the live
                 // broadcast moved ahead by >4s while you were away on foot, sync seamlessly to live air!
                 if let Some(sidx) = self.active_station_idx {
@@ -6471,32 +6528,7 @@ impl EngineState {
             native_meta::set_club_game_hour(ctx.hour);
         }
         if ctx.in_club {
-            let st_id = self
-                .active_station_idx
-                .and_then(|i| self.stations.get(i))
-                .map(|s| s.id.as_str())
-                .unwrap_or("");
-            let fname = self
-                .active_station_idx
-                .and_then(|i| self.stations.get(i))
-                .and_then(|s| s.tracks.get(self.track_index))
-                .and_then(|t| t.path.file_name())
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_default();
-            native_meta::set_club_station_vibe(classify_club_station_vibe(st_id));
-            native_meta::set_club_video_cue(classify_club_video_cue(
-                st_id,
-                &self.current_title,
-                &self.current_artist,
-                &fname,
-            ));
-            if !self.current_title.is_empty() {
-                let club_key = format!("{}|{}", st_id, self.current_title);
-                if club_key != self.last_club_track_key {
-                    self.last_club_track_key = club_key;
-                    native_meta::notify_club_track_changed();
-                }
-            }
+            self.sync_club_visuals();
         }
         self.game_ctx = ctx;
         if self.is_in_club_playback() {
@@ -7196,6 +7228,8 @@ impl EngineState {
             }
             PlayerCmd::SetEnabled { enabled, notify } => {
                 self.mod_enabled = enabled;
+                // Mod desligado = boate original: luzes e teloes tambem voltam ao jogo.
+                native_meta::set_club_visuals_enabled(enabled);
                 if !enabled {
                     self.stop_playback(true);
                     native_meta::set_mute_stock_radio(false);
@@ -7628,7 +7662,7 @@ fn audio_thread_main(
                         d = true;
                     }
                     if should_start_club_crossfade(
-                        engine.is_in_club_playback(),
+                        engine.auto_dj_rules(),
                         engine.is_vinheta,
                         engine.sink.is_some(),
                         engine.outgoing_sink.is_some(),
@@ -9510,20 +9544,20 @@ mod tests {
     #[test]
     fn club_crossfade_triggers_only_in_club_near_outro_window() {
         // Not in club -> false
-        assert!(!should_start_club_crossfade(false, false, true, false, 180.0, 177.0, 177.0, false));
+        assert!(!should_start_club_crossfade((false, false), false, true, false, 180.0, 177.0, 177.0, false));
         // Vinheta playing -> false
-        assert!(!should_start_club_crossfade(true, true, true, false, 180.0, 177.0, 177.0, false));
+        assert!(!should_start_club_crossfade((true, true), true, true, false, 180.0, 177.0, 177.0, false));
         // No active sink or already crossfading -> false
-        assert!(!should_start_club_crossfade(true, false, false, false, 180.0, 177.0, 177.0, false));
-        assert!(!should_start_club_crossfade(true, false, true, true, 180.0, 177.0, 177.0, false));
+        assert!(!should_start_club_crossfade((true, true), false, false, false, 180.0, 177.0, 177.0, false));
+        assert!(!should_start_club_crossfade((true, true), false, true, true, 180.0, 177.0, 177.0, false));
         // Track too short -> false
-        assert!(!should_start_club_crossfade(true, false, true, false, 20.0, 17.0, 17.0, false));
+        assert!(!should_start_club_crossfade((true, true), false, true, false, 20.0, 17.0, 17.0, false));
         // Too early (> 8.5s left, < 2:15 played) or too late (<= 0.8s left) -> false
-        assert!(!should_start_club_crossfade(true, false, true, false, 140.0, 128.0, 128.0, false));
-        assert!(!should_start_club_crossfade(true, false, true, false, 140.0, 139.4, 139.4, false));
+        assert!(!should_start_club_crossfade((true, true), false, true, false, 140.0, 128.0, 128.0, false));
+        assert!(!should_start_club_crossfade((true, true), false, true, false, 140.0, 139.4, 139.4, false));
         // Right in the 8s DJ mix outro window (8.5s >= rem > 0.8s) -> true
-        assert!(should_start_club_crossfade(true, false, true, false, 140.0, 132.0, 132.0, false));
-        assert!(should_start_club_crossfade(true, false, true, false, 140.0, 138.0, 138.0, false));
+        assert!(should_start_club_crossfade((true, true), false, true, false, 140.0, 132.0, 132.0, false));
+        assert!(should_start_club_crossfade((true, true), false, true, false, 140.0, 138.0, 138.0, false));
     }
 
     #[test]
@@ -9594,15 +9628,39 @@ mod tests {
     #[test]
     fn club_crossfade_caps_long_tracks_at_2m50_and_exits_early_on_breakdown() {
         // 6-min Extended Mix at 2:10 even with energy dip -> wait until 2:15
-        assert!(!should_start_club_crossfade(true, false, true, false, 360.0, 150.0, 130.0, true));
+        assert!(!should_start_club_crossfade((true, true), false, true, false, 360.0, 150.0, 130.0, true));
         // 6-min Extended Mix at 2:20 with breakdown dip -> smooth smart exit!
-        assert!(should_start_club_crossfade(true, false, true, false, 360.0, 160.0, 140.0, true));
+        assert!(should_start_club_crossfade((true, true), false, true, false, 360.0, 160.0, 140.0, true));
         // 6-min Extended Mix at 2:20 without dip -> keep playing until 2:42
-        assert!(!should_start_club_crossfade(true, false, true, false, 360.0, 160.0, 140.0, false));
+        assert!(!should_start_club_crossfade((true, true), false, true, false, 360.0, 160.0, 140.0, false));
         // 6-min Extended Mix at 2:42 (162s played) -> hard mix-out so track ends by 2:50 (170s)
-        assert!(should_start_club_crossfade(true, false, true, false, 360.0, 182.0, 162.0, false));
+        assert!(should_start_club_crossfade((true, true), false, true, false, 360.0, 182.0, 162.0, false));
         // Same track in CarCabin (not club) -> never cut early!
-        assert!(!should_start_club_crossfade(false, false, true, false, 360.0, 182.0, 162.0, true));
+        assert!(!should_start_club_crossfade((false, false), false, true, false, 360.0, 182.0, 162.0, true));
+    }
+
+    #[test]
+    fn speakers_play_whole_songs_and_podcasts_are_never_mixed() {
+        let radio = StationMode::Radio;
+        assert_eq!(auto_dj_rules_for(radio, true, true), (true, true));
+        assert_eq!(auto_dj_rules_for(radio, true, false), (true, false));
+        assert_eq!(auto_dj_rules_for(radio, false, true), (false, false));
+        assert_eq!(auto_dj_rules_for(StationMode::Podcast, true, true), (false, false));
+        // Caixinha aos 2:45 de uma musica de 6 min: segue tocando; so mixa perto do fim.
+        let speaker = auto_dj_rules_for(radio, true, false);
+        assert!(!should_start_club_crossfade(speaker, false, true, false, 360.0, 165.0, 165.0, true));
+        assert!(should_start_club_crossfade(speaker, false, true, false, 360.0, 353.0, 353.0, false));
+        // Episodio de 1 h na caixinha: antes pulava para o proximo aos 2:42.
+        let pod = auto_dj_rules_for(StationMode::Podcast, true, false);
+        assert!(!should_start_club_crossfade(pod, false, true, false, 3600.0, 200.0, 200.0, true));
+    }
+
+    #[test]
+    fn funk_picked_from_another_station_keeps_its_own_theme() {
+        let f = |st: &str| classify_club_video_cue(st, "Baile de Favela", "MC Joao", "MC Joao - Baile de Favela.mp3");
+        // O tema vem da estacao dona da musica; pela Afterhours (no ar) o funk nao era reconhecido.
+        assert_eq!(f("06_Baile_da_Rua"), 6);
+        assert_eq!(f("04_Afterhours"), 0);
     }
 
     static LIVE_BEAT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
