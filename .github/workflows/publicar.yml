@@ -58,6 +58,17 @@ jobs:
           path: |
             dist/*.zip
             dist/SHA256SUMS.txt
+      - name: Deixar a versao de teste no ramo "teste" (nao chega aos jogadores)
+        if: ${{ !inputs.publicar }}
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "teste"; New-Item -ItemType Directory $d | Out-Null
+          Copy-Item "dist\ViceWaves-v$env:VERSAO-windows-x64\dist\plugins\vicewaves_audio.asi", luau\vicewaves.luau $d
+          Set-Content (Join-Path $d "versao.txt") "$env:VERSAO $env:GITHUB_SHA"
+          Set-Location $d
+          git init -q -b teste; git add -A
+          git -c user.name=ViceWaves -c user.email=noreply@github.com commit -q -m "teste v$env:VERSAO"
+          git push -q -f "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" teste
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao guardar a versao de teste" }
       - name: Publicar para os jogadores
         if: ${{ inputs.publicar }}
         run: |

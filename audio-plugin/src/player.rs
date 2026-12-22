@@ -933,6 +933,10 @@ const VOICE_OVER_FADE_SECS: f64 = 1.5;
 const VOICE_OVER_PREROLL_SECS: f64 = 1.3;
 /// Depois que a conversa do jogo termina, o DJ ainda espera isso antes de poder falar.
 const DIALOGUE_DJ_HOLD_SECS: f64 = 4.0;
+/// Escapou da policia: o DJ comenta logo, ou nao comenta. Um "despistou!" minutos depois soa errado.
+const CHASE_ESCAPED_EXPIRES_SECS: f64 = 40.0;
+/// Saiu do carro no meio de uma fala: se voltar depois disso, a fala velha nao continua.
+const PAUSED_VOICE_EXPIRES_SECS: f64 = 6.0;
 /// Se a conversa comeca com o DJ falando, a voz dele some nesse tempo (o jogo tem prioridade).
 const DIALOGUE_DJ_FADE_OUT_SECS: f64 = 0.6;
 
@@ -1095,6 +1099,7 @@ fn is_context_allowed_in_env(ctx: VinhetaContext, g: &GameContext, acoustic_mode
                 | VinhetaContext::Wanted
                 | VinhetaContext::Rain
                 | VinhetaContext::Night
+                | VinhetaContext::LateNight
                 | VinhetaContext::Morning
                 | VinhetaContext::Afternoon
         );
@@ -1243,7 +1248,10 @@ fn vinheta_context_cooldown_secs(ctx: VinhetaContext) -> f64 {
         VinhetaContext::Driving => 300.0,
         VinhetaContext::Club => 180.0,
         VinhetaContext::Rain => 300.0,
-        VinhetaContext::Night | VinhetaContext::Morning | VinhetaContext::Afternoon => 360.0,
+        VinhetaContext::Night
+        | VinhetaContext::LateNight
+        | VinhetaContext::Morning
+        | VinhetaContext::Afternoon => 360.0,
         VinhetaContext::General | VinhetaContext::PodcastIntro | VinhetaContext::PodcastOutro => 0.0,
     }
 }
@@ -1280,6 +1288,7 @@ fn active_context_weight(ctx: VinhetaContext, g: &GameContext) -> Option<i32> {
         VinhetaContext::Night => {
             (g.hour >= 0 && (g.hour >= 19 || g.hour <= 4)).then_some(65)
         }
+        VinhetaContext::LateNight => (g.hour == 23 || (0..=4).contains(&g.hour)).then_some(70),
         VinhetaContext::Morning => (5..=11).contains(&g.hour).then_some(65),
         VinhetaContext::Afternoon => (12..=18).contains(&g.hour).then_some(65),
         VinhetaContext::Driving => g.in_vehicle.then_some(45),
@@ -1448,26 +1457,9 @@ fn select_radio_vinheta_idx_with_cooldown(
         false,
         false,
     );
-    if let Some(pick) = pick_from_scored(&relaxed, rng_state) {
-        return Some(pick);
-    }
-    let fallback: Vec<(usize, i32)> = vinhetas
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| {
-            !is_vinheta_clip_on_cooldown(c, clip_last_used, now_secs)
-                && c.contexts
-                    .iter()
-                    .all(|&tag| is_context_allowed_in_env(tag, ctx, if ctx.speaker_active { 2 } else { 0 }))
-        })
-        .map(|(idx, c)| {
-            (
-                idx,
-                recent_vinheta_penalty(&c.track.path, recent_paths, vinhetas.len()),
-            )
-        })
-        .collect();
-    pick_from_scored(&fallback, rng_state)
+    // Nada combina com o momento: o DJ fica quieto. (Antes pegava qualquer fala que sobrasse, e
+    // com as comuns descansando saia "que chuva" com sol e "boa noite" de dia.)
+    pick_from_scored(&relaxed, rng_state)
 }
 
 #[cfg(test)]
@@ -3560,6 +3552,9 @@ struct EngineState {
     neighbor_stop_at: Option<f64>,
     neighbor_last_cmd: f64,
     queued_smart_scene: Option<PendingSmartScene>,
+    chase_escaped_at_secs: f64,
+    /// Quando a fala do DJ foi interrompida por sair do carro (radio em pausa automatica).
+    voice_paused_at_secs: Option<f64>,
     last_smart_scene_secs: f64,
     last_smart_reaction_secs: f64,
     seen_rare_vehicle_ids: Vec<u64>,
@@ -3764,6 +3759,8 @@ impl EngineState {
             neighbor_stop_at: None,
             neighbor_last_cmd: 0.0,
             queued_smart_scene: None,
+            chase_escaped_at_secs: -999.0,
+            voice_paused_at_secs: None,
             last_smart_scene_secs: -999.0,
             last_smart_reaction_secs: -999.0,
             seen_rare_vehicle_ids: Vec::new(),
@@ -5132,6 +5129,21 @@ impl EngineState {
             let rem = (self.current_duration - elapsed).max(0.0);
             let now = self.now_secs();
 
+            // Escapou da policia: comenta agora, por cima da musica; passou da hora, esquece.
+            if self.queued_smart_scene == Some(PendingSmartScene::ChaseEscaped) {
+                if self.game_ctx.wanted > 0 || now - self.chase_escaped_at_secs > CHASE_ESCAPED_EXPIRES_SECS {
+                    self.queued_smart_scene = None;
+                } else if self.smart_radio_enabled
+                    && self.current_duration >= 30.0
+                    && rem >= 12.0
+                    && now - self.last_any_vinheta_secs >= 20.0
+                    && self.start_smart_vinheta(VinhetaContext::ChaseEscaped, 0.26, None)
+                {
+                    self.queued_smart_scene = None;
+                    return true;
+                }
+            }
+
             // 0. Smooth Queued Smart Director Scene at natural outro (Rare Car / Chase Escaped)
             if self.smart_radio_enabled && self.current_duration >= 10.0 {
                 if let Some(scene) = self.queued_smart_scene {
@@ -5139,6 +5151,11 @@ impl EngineState {
                     if outro_lead > 0.0 && rem <= outro_lead && rem > 0.35 {
                         self.queued_smart_scene = None;
                         match scene {
+                            // Ja trocou de carro ou saiu dele: "que nave!" nao vale mais.
+                            PendingSmartScene::RareCarRace
+                                if !self.game_ctx.in_vehicle
+                                    || !(self.game_ctx.vehicle_is_rare
+                                        || self.smart_cfg.is_rare_model(&self.game_ctx.vehicle_model)) => {}
                             PendingSmartScene::RareCarRace => {
                                 let race_track = self.resolve_smart_track(true);
                                 if race_track.is_some()
@@ -6315,6 +6332,20 @@ impl EngineState {
         let prev_auto = self.auto_paused;
         self.auto_paused = auto_pause;
         if prev_auto != auto_pause {
+            let now = self.now_secs();
+            if auto_pause {
+                self.voice_paused_at_secs = self.vinheta_sink.is_some().then_some(now);
+            } else if let Some(at) = self.voice_paused_at_secs.take() {
+                // A fala parou no meio quando o jogador saiu do carro. Voltou bem depois: o momento
+                // (chuva, noite, policia) ja passou, entao ela termina calada e a musica segue.
+                if now - at > PAUSED_VOICE_EXPIRES_SECS
+                    && self.vinheta_sink.is_some()
+                    && !self.vinheta_is_podcast_intro
+                {
+                    self.dj_voice_fade_out = Some((now, 0.0));
+                    self.sync_spatial_controls();
+                }
+            }
             if prev_auto && !auto_pause && !self.user_paused && !was_game_paused {
                 // Re-entering a vehicle / 3D speaker zone: if this is an FM Radio station and the live
                 // broadcast moved ahead by >4s while you were away on foot, sync seamlessly to live air!
@@ -6376,6 +6407,7 @@ impl EngineState {
                     self.wanted_clear_since_secs = None;
                     if self.smart_radio_enabled {
                         self.queued_smart_scene = Some(PendingSmartScene::ChaseEscaped);
+                        self.chase_escaped_at_secs = now;
                     }
                 }
             } else {
@@ -8572,6 +8604,30 @@ mod tests {
             push_recent_vinheta(&mut recent, clips[pick].track.path.clone());
         }
         assert_eq!(seen.len(), clips.len());
+    }
+
+    #[test]
+    fn dj_stays_quiet_instead_of_talking_about_the_wrong_moment() {
+        // Meio-dia com sol, falas comuns descansando: so sobram chuva, noite, madrugada e policia.
+        let clips = vec![
+            mk_vinheta("geral", vec![VinhetaContext::General], None),
+            mk_vinheta("chuva", vec![VinhetaContext::Rain], None),
+            mk_vinheta("noite", vec![VinhetaContext::Night], None),
+            mk_vinheta("madrugada", vec![VinhetaContext::LateNight], None),
+            mk_vinheta("policia", vec![VinhetaContext::Wanted], None),
+        ];
+        let mut heard = HashMap::new();
+        heard.insert(clips[0].track.path.clone(), 990.0);
+        let cd = HashMap::new();
+        let mut pick = |hour: i32, rain: f32, wanted: i32| {
+            let ctx = GameContext { hour, rain, wanted, in_vehicle: true, ..GameContext::default() };
+            select_radio_vinheta_idx_with_cooldown(&clips, &ctx, &cd, &heard, &[], 1000.0, false, &mut 5u64)
+        };
+        assert_eq!(pick(12, 0.0, 0), None);
+        assert_eq!(pick(12, 0.6, 0), Some(1));
+        assert_eq!(pick(20, 0.0, 0), Some(2), "madrugada nao vale as 20h");
+        assert_eq!(pick(12, 0.0, 2), Some(4));
+        assert!(matches!(pick(2, 0.0, 0), Some(2 | 3)));
     }
 
     #[test]

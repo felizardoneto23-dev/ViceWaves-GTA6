@@ -53,6 +53,8 @@ pub enum VinhetaContext {
     Morning,
     Afternoon,
     Night,
+    /// Madrugada de verdade (23h-4h): "tres da manha" as 19h soa errado.
+    LateNight,
     Rain,
     HighSpeed,
     Wanted,
@@ -716,7 +718,8 @@ pub fn parse_vinheta_context_token(raw: &str) -> Option<VinhetaContext> {
         "tarde" | "afternoon" | "boatarde" | "pordosol" | "sunset" => {
             Some(VinhetaContext::Afternoon)
         }
-        "noite" | "night" | "madrugada" | "boanoite" | "latenight" => Some(VinhetaContext::Night),
+        "noite" | "night" | "boanoite" | "noturno" | "noturna" => Some(VinhetaContext::Night),
+        "madrugada" | "latenight" | "meianoite" => Some(VinhetaContext::LateNight),
         "chuva" | "rain" | "tempestade" | "storm" | "chovendo" => Some(VinhetaContext::Rain),
         "velocidade" | "speed" | "altavelocidade" | "corrida" | "rapido" | "acelerando" => {
             Some(VinhetaContext::HighSpeed)
@@ -814,6 +817,8 @@ pub fn parse_vinheta_stem(
         }
     }
 
+    add_moment_from_words(stem, &mut contexts);
+
     if contexts.iter().any(|&c| c != VinhetaContext::General) {
         contexts.retain(|&c| c != VinhetaContext::General);
     }
@@ -829,6 +834,49 @@ pub fn parse_vinheta_stem(
     };
 
     (contexts, target_track_query, clean_title)
+}
+
+/// A fala diz no proprio nome de que momento e ("04_story_madrugada_sem_rumo",
+/// "noite__06_cena_videoclipe_chuva"), mesmo sem a etiqueta no comeco: sem isso ela virava fala
+/// comum e tocava ao meio-dia ou com sol. O lado direito do `__` so conta quando e descricao
+/// numerada; `fala__Lagrimas e Chuva` e nome de musica.
+fn add_moment_from_words(stem: &str, contexts: &mut Vec<VinhetaContext>) {
+    if contexts
+        .iter()
+        .any(|c| matches!(c, VinhetaContext::PodcastIntro | VinhetaContext::PodcastOutro))
+    {
+        return;
+    }
+    let (left, right) = stem.split_once("__").unwrap_or((stem, ""));
+    let numbered = right
+        .split(['_', '-', ' '])
+        .next()
+        .map(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or(false);
+    let text = if numbered { format!("{left}_{right}") } else { left.to_string() };
+    let words: Vec<String> = text.split(['_', '-', ' ']).map(fold_context_token).collect();
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+
+    if has(&["chuva", "chovendo", "tempestade", "temporal"]) && !contexts.contains(&VinhetaContext::Rain) {
+        contexts.push(VinhetaContext::Rain);
+    }
+    let daytime = contexts
+        .iter()
+        .any(|c| matches!(c, VinhetaContext::Morning | VinhetaContext::Afternoon));
+    let joined = words.concat();
+    let late = has(&["madrugada", "meianoite"])
+        || ["duasdamanha", "tresdamanha", "quatrodamanha"].iter().any(|p| joined.contains(p));
+    if !daytime && late {
+        contexts.retain(|c| *c != VinhetaContext::Night);
+        if !contexts.contains(&VinhetaContext::LateNight) {
+            contexts.push(VinhetaContext::LateNight);
+        }
+    } else if !daytime
+        && has(&["noturno", "noturna"])
+        && !contexts.iter().any(|c| matches!(c, VinhetaContext::Night | VinhetaContext::LateNight))
+    {
+        contexts.push(VinhetaContext::Night);
+    }
 }
 
 fn collect_sorted_audio_paths(dir: &Path) -> Vec<PathBuf> {
@@ -2049,6 +2097,25 @@ mod tests {
         assert_eq!(by_name("fim_ep").contexts, vec![VinhetaContext::PodcastOutro]);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn vinheta_moment_comes_from_words_in_the_name() {
+        use VinhetaContext::*;
+        let ctx = |stem: &str| parse_vinheta_stem(stem, &[]).0;
+        // Nomes reais do pack que tocavam na hora errada
+        assert_eq!(ctx("04_story_madrugada_sem_rumo"), vec![LateNight]);
+        assert_eq!(ctx("01_dupla_energia_meianoite"), vec![LateNight]);
+        assert_eq!(ctx("noite__06_cena_videoclipe_chuva"), vec![Night, Rain]);
+        assert_eq!(ctx("noite__06_noite_tres_da_manha"), vec![LateNight]);
+        assert_eq!(ctx("02_story_cinema_noturno"), vec![Night]);
+        // Os que ja estavam certos continuam iguais
+        assert_eq!(ctx("chuva__05_dupla_chuva_avenida"), vec![Rain]);
+        assert_eq!(ctx("manha__07_batebola_acordar_lanhouse"), vec![Morning]);
+        assert_eq!(ctx("tarde__07_tarde_estrada_conversivel"), vec![Afternoon]);
+        assert_eq!(ctx("01_ligacao_seta_esquerda"), vec![General]);
+        // Nome de musica anunciada nao vira momento
+        assert_eq!(ctx("fala_receba__L\u{e1}grimas e chuva"), vec![General]);
     }
 
     #[test]
