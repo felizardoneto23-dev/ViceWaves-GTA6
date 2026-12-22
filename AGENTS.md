@@ -77,6 +77,7 @@ Regra de ouro: **o jogo (`vodka.exe`) tem que estar fechado** para instalar ou a
    cria a tag `v<versao>` e a release com o zip do Mod + `SHA256SUMS.txt` e as notas do `RELEASE_NOTES_<versao>.md`.
    Confira depois: `gh release list -R felizardoneto23-dev/ViceWaves-GTA6 -L 3` (a nova tem que estar como `Latest`).
    **Sem release publicada, o `Atualizar_ViceWaves.bat` continua entregando a versao anterior** (commit e tag sozinhos nao bastam).
+   **Ou pelo GitHub Actions, sem usar o PC do autor:** ponha as notas em `docs/releases/<versao>.md` (e o aviso em `docs/releases/<versao>.discord.json`) e acione `.github/workflows/publicar.yml` com a versao. Sem marcar `publicar` ele so testa e compila; com `publicar` cria a tag e a release (mesmo OK do usuario). `discord` so funciona se o autor tiver criado o segredo `DISCORD_BOT_TOKEN` no repositorio.
 7. **Pack:** suba o zip do Pack onde ele e distribuido (link https direto) e confira o SHA-256 com o `.sha256.txt`.
    Preencha `url` (e `page`, se houver) no `dist\pack-manifest.json`: com `url` vazio o atualizador recusa o manifesto.
    Esse `pack-manifest.json` vai **anexado no post do Discord** (nunca no GitHub, por direitos autorais).

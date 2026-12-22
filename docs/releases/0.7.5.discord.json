@@ -1,0 +1,36 @@
+{
+  "atualizacoes": {
+    "embeds": [
+      {
+        "title": "ViceWaves v0.7.5 — Rádio Mais Estável",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.7.5",
+        "color": 2278750,
+        "description": "Atualização de correção: a rádio ficou mais firme no carro e no modo Ao Vivo, e o atualizador ficou mais seguro.",
+        "fields": [
+          {
+            "name": "🚗 Batida do carro",
+            "value": "• Saíram o chiado e a engasgada na batida. A música do mod continua tocando depois da pancada."
+          },
+          {
+            "name": "🔴 Rádios ao vivo",
+            "value": "• Reconectam sozinhas quando a transmissão cai ou quando você troca a saída de som (fone Bluetooth, por exemplo).\n• Correção de estalos e de uso alto do processador ao trocar de rádio."
+          },
+          {
+            "name": "🛠️ Correções",
+            "value": "• As 4 rádios que você escolheu no `F3` não são mais trocadas pelo modo **Todas**.\n• `Ctrl + F3` devolve também o clima original do jogo.\n• Erro de digitação em `world_radio.json` ou `clubs.json` não apaga mais suas edições.\n• Da v0.7.4: fim dos cards vazios no `F3` depois da 4ª página."
+          },
+          {
+            "name": "🔄 Como atualizar",
+            "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (na pasta do jogo, ao lado do `vodka.exe`).\nO **Pack Completo v0.7.0** não mudou, não precisa baixar as músicas de novo."
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.7.5 • GTA VI (VODKA / VISE)"
+        }
+      }
+    ]
+  },
+  "anuncios": {
+    "content": "📢 **ViceWaves v0.7.5 já está no ar!** A música não para mais quando você bate o carro, as rádios ao vivo reconectam sozinhas e o atualizador ficou mais seguro.\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+  }
+}

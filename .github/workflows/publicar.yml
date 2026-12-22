@@ -1,0 +1,83 @@
+name: Compilar e publicar
+
+# So roda quando alguem com acesso ao repositorio aciona. Nada e publicado sozinho a cada envio de codigo.
+on:
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: "Versao, ex.: 0.7.5"
+        required: true
+        type: string
+      publicar:
+        description: "Publicar para os jogadores (desmarcado: so compila e testa)"
+        type: boolean
+        default: false
+      discord:
+        description: "Avisar no Discord (precisa do segredo DISCORD_BOT_TOKEN)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency: publicar
+
+jobs:
+  compilar:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      VERSAO: ${{ inputs.versao }}
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir a versao
+        run: |
+          if ($env:VERSAO -notmatch '^\d+\.\d+\.\d+$') { throw "Versao invalida" }
+          if (-not (Select-String -Path audio-plugin\Cargo.toml -SimpleMatch "version = `"$env:VERSAO`"")) { throw "O Cargo.toml nao esta na versao $env:VERSAO" }
+          if (-not (Test-Path "docs\releases\$env:VERSAO.md")) { throw "Faltam as notas em docs\releases\$env:VERSAO.md" }
+          if (git ls-remote --tags origin "refs/tags/v$env:VERSAO") { throw "A v$env:VERSAO ja foi publicada" }
+      - name: Atualizar a versao no README
+        run: |
+          $f = Join-Path $PWD 'README.md'
+          $t = [IO.File]::ReadAllText($f)
+          $t = $t -replace 'ViceWaves-v\d+\.\d+\.\d+-windows-x64\.zip', "ViceWaves-v$env:VERSAO-windows-x64.zip"
+          $t = $t -replace '_\(v\d+\.\d+\.\d+\)-', "_(v$env:VERSAO)-"
+          [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding $false))
+      - name: Testar, compilar e empacotar
+        run: .\tools\build-release.ps1 -Version $env:VERSAO
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ViceWaves-${{ inputs.versao }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+      - name: Publicar para os jogadores
+        if: ${{ inputs.publicar }}
+        run: |
+          gh release create "v$env:VERSAO" "dist\ViceWaves-v$env:VERSAO-windows-x64.zip" dist\SHA256SUMS.txt --target $env:GITHUB_SHA --title "ViceWaves v$env:VERSAO" --notes-file "docs\releases\$env:VERSAO.md"
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao publicar" }
+
+  discord:
+    needs: compilar
+    if: ${{ inputs.publicar && inputs.discord }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Avisar no Discord
+        env:
+          VERSAO: ${{ inputs.versao }}
+          TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::Falta o segredo DISCORD_BOT_TOKEN"; exit 1; }
+          postar() {
+            jq -e ".$1" "docs/releases/$VERSAO.discord.json" > msg.json
+            curl -sS --fail -o /dev/null -X POST "https://discord.com/api/v10/channels/$2/messages" \
+              -H "Authorization: Bot $TOKEN" -H "Content-Type: application/json" --data-binary @msg.json
+          }
+          postar atualizacoes 1582455447854514176
+          postar anuncios 1582455443912138975

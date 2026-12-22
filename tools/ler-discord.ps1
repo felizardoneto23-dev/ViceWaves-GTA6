@@ -32,15 +32,27 @@ function Get-Discord([string]$Rota) {
     throw "Discord pediu para esperar demais em $Rota"
 }
 
-$conhecidos = "anuncios", "atualizacoes", "baixar-mod", "baixar-packs", "como-instalar", "sherex-amd", "chat-geral"
+# Os nomes tem emoji na frente, entao vale o id conhecido ou um pedaco do nome.
+$conhecidos = "1582455443912138975", "1582455447854514176", "1582455454636712088", "1582455459451895840", "1582455469283475556", "1583494274102726727", "1582455477193932910"
+$nomes = 'anunc|atualiza|baixar|instalar|sherex|chat|geral|bug|erro|suporte|ajuda|vida|sugest|feedback|problema'
 $linhas = New-Object System.Collections.Generic.List[string]
-$canais = @(Get-Discord "guilds/$Servidor/channels") | ForEach-Object { $_ } | Where-Object {
-    $_.type -in 0, 5 -and ($conhecidos -contains $_.name -or $_.name -match 'bug|erro|suporte|ajuda|duvida|d.vida|sugest|feedback|problema')
-}
+$todos = @(Get-Discord "guilds/$Servidor/channels") | ForEach-Object { $_ }
+$linhas.Add("===== CANAIS DO SERVIDOR (tipo: nome)")
+foreach ($c in $todos) { $linhas.Add("$($c.type): $($c.name)") }
+$linhas.Add("")
+$alvo = @($todos | Where-Object { $conhecidos -contains $_.id -or $_.name -match $nomes })
+$idsAlvo = @($alvo | ForEach-Object { $_.id })
+$canais = @($alvo | Where-Object { $_.type -in 0, 5 })
+# Topicos e foruns abertos dentro desses canais.
+try {
+    $ativos = Get-Discord "guilds/$Servidor/threads/active"
+    $canais += @($ativos.threads | Where-Object { $_ -and ($idsAlvo -contains $_.parent_id) })
+} catch { $linhas.Add("(nao consegui ler os topicos: $($_.Exception.Message))") }
 foreach ($c in $canais) {
     $linhas.Add("===== #$($c.name)")
     try {
         $msgs = @(Get-Discord "channels/$($c.id)/messages?limit=$([math]::Min($PorCanal, 100))") | ForEach-Object { $_ }
+        if (-not $msgs) { $linhas.Add("(vazio, ou o bot nao tem permissao de ver o historico)") }
         foreach ($m in ($msgs | Sort-Object id)) {
             $ehBot = ($m.author.PSObject.Properties.Name -contains "bot") -and $m.author.bot
             $partes = @([string]$m.content)
