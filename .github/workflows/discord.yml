@@ -8,7 +8,7 @@ on:
         description: "testar = so confere o bot, nao posta nada"
         type: choice
         default: testar
-        options: [testar, anuncios, atualizacoes, baixar-mod, baixar-packs, como-instalar, sherex-amd, chat-geral]
+        options: [testar, conferir-edicao, editar, anuncios, atualizacoes, baixar-mod, baixar-packs, como-instalar, sherex-amd, chat-geral]
       arquivo:
         description: "Mensagem, ex.: docs/discord/aviso.json"
         type: string
@@ -33,6 +33,9 @@ jobs:
           api https://discord.com/api/v10/users/@me | jq -r '"Bot conectado: " + .username'
           case "$CANAL" in
             testar) exit 0 ;;
+            conferir-edicao|editar)
+              [[ "$ARQUIVO" =~ ^docs/discord/[A-Za-z0-9._-]+\.json$ ]] || { echo "::error::Arquivo invalido"; exit 1; }
+              python3 tools/editar-discord.py "$ARQUIVO" $([ "$CANAL" = editar ] && echo --gravar); exit $? ;;
             anuncios) ID=1582455443912138975 ;;
             atualizacoes) ID=1582455447854514176 ;;
             baixar-mod) ID=1582455454636712088 ;;

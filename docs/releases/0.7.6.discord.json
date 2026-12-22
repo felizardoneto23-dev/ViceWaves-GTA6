@@ -1,0 +1,28 @@
+{
+  "atualizacoes": {
+    "embeds": [
+      {
+        "title": "ViceWaves v0.7.6 — Clima Mais Suave",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.7.6",
+        "color": 2278750,
+        "description": "Atualização de correção: o céu, o mar e o vento agora mudam sem saltos.",
+        "fields": [
+          {
+            "name": "🌤️ Clima",
+            "value": "• O céu não vira mais de repente depois de dormir ou morrer.\n• Trocar de clima no `F6` com o céu ainda mudando não atropela mais a transição.\n• O mar e o vento acompanham o clima que já está no céu.\n• O clima automático continua do céu atual, sem pular de chuva para sol."
+          },
+          {
+            "name": "🔄 Como atualizar",
+            "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (na pasta do jogo, ao lado do `vodka.exe`).\nO **Pack Completo v0.7.0** é o atual, não precisa baixar as músicas de novo."
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.7.6 • GTA VI (VODKA / VISE)"
+        }
+      }
+    ]
+  },
+  "anuncios": {
+    "content": "📢 **ViceWaves v0.7.6 já está no ar!** O clima ficou mais suave: céu, mar e vento mudam sem saltos, inclusive depois de dormir e ao trocar no `F6`.\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+  }
+}

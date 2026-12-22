@@ -324,6 +324,9 @@ local Wx: any = {
     boost = vise.storage.get("rain_boost") ~= false,
     AUTO_MORPH_SECS = 120.0, -- 2 min reais (1h no jogo) de transicao continua
     MANUAL_MORPH_SECS = 32.0, -- 32s de transicao suave ao confirmar escolha no F6
+    JUMP_MORPH_SECS = 40.0, -- depois de dormir/Wasted com a tela ja aberta (8s dava para ver o ceu virar)
+    sky_left = 0.0, -- quanto falta da transicao do ceu que o jogo esta fazendo agora
+    queued = nil, -- proximo clima, esperando a transicao atual acabar
     SELECT_COMMIT_SECS = 1.4, -- janela de 1,4s para clicar F6 varias vezes sem bugar
     active = false,
     cur_a = "extrasunny",
@@ -3425,6 +3428,21 @@ Wx.PRESETS = {
     hurricane = { target = "hurricane", a = "thunder", b = "hurricane", blend = 0.78, beaufort = 12, wind = 28.0, puddle = 1.0, light = { 3, 8 } },
 }
 
+Wx.NATIVE_TO_PRESET = {
+    extrasunny = "clear",
+    clear = "clear",
+    sunny = "clear",
+    clouds = "sun_clouds",
+    foggy = "clouds_fog",
+    smog = "clouds_fog",
+    overcast = "overcast_drizzle",
+    drizzle = "overcast_drizzle",
+    rain = "rain_wind",
+    thunder = "storm",
+    hail = "hail_storm",
+    hurricane = "hurricane",
+}
+
 Wx.PRESET_ORDER = {
     "auto",
     "clear",
@@ -3701,6 +3719,20 @@ function Wx.read_live_weather_name(): string
     return "extrasunny"
 end
 
+-- O clima que esta no ceu agora, traduzido para os nossos (nil = desconhecido).
+function Wx.live_preset(): string?
+    return Wx.NATIVE_TO_PRESET[Wx.read_live_weather_name()]
+end
+
+-- true = o ceu ja esta parado neste clima: pedir de novo so faria as nuvens recomecarem.
+function Wx.sky_is(weather_name: string): boolean
+    if Wx.sky_left > 0.0 then
+        return false
+    end
+    local ok_wh, wh = pcall(vise.native.call, "MISC::GET_PREV_WEATHER_TYPE_HASH_NAME", "->u32")
+    return ok_wh and wh == vise.joaat(weather_name)
+end
+
 function Wx.lightning_gap(preset_id: string): number?
     local preset = Wx.PRESETS[preset_id]
     if preset == nil or preset.light == nil then
@@ -3716,11 +3748,20 @@ function Wx.morph_to(preset_id: string, duration: number, release_on_done: boole
     if dst == nil then
         return
     end
+    Wx.queued = nil
+    -- Trocar de clima no meio de outra transicao pode dar um salto no ceu: espera a atual acabar.
+    -- (So quando falta pouco; numa transicao longa do ciclo automatico o F6 continua valendo na hora.)
+    if Wx.active and Wx.sky_left > 0.0 and Wx.sky_left <= Wx.MANUAL_MORPH_SECS and Wx.cur_preset ~= preset_id then
+        Wx.queued = { preset_id, duration, release_on_done }
+        return
+    end
     if not Wx.active then
         local ok_r, r = pcall(vise.native.call, "MISC::GET_RAIN_LEVEL", "->f32")
         Wx.cur_puddle = if ok_r and type(r) == "number" then clamp(r, 0.0, 1.0) else 0.0
-        Wx.cur_beaufort = 1.0
-        Wx.cur_wind = 2.0
+        -- Mar e vento partem do clima que ja esta no ceu, nao de um mar calmo inventado.
+        local live = Wx.PRESETS[Wx.live_preset() or "clear"]
+        Wx.cur_beaufort = live.beaufort
+        Wx.cur_wind = live.wind
         Wx.last_beaufort_i = -1
         Wx.active = true
     end
@@ -3741,13 +3782,22 @@ function Wx.morph_to(preset_id: string, duration: number, release_on_done: boole
     Wx.morph_total_elapsed = 0.0
     Wx.apply_cd = 0.0
 
-    Wx.apply_native_transition(dst.target, dur)
+    if not Wx.sky_is(dst.target) then
+        Wx.sky_left = dur
+        Wx.apply_native_transition(dst.target, dur)
+    end
 
     local first = Wx.lightning_gap(preset_id)
     Wx.lightning_timer = if first ~= nil then dur * 0.45 + first else 0.0
 end
 
 function Wx.step_morph(dt: number)
+    Wx.sky_left = math.max(0.0, Wx.sky_left - dt)
+    if Wx.queued ~= nil and Wx.sky_left <= 0.0 then
+        local q = Wx.queued
+        Wx.queued = nil
+        Wx.morph_to(q[1], q[2], q[3])
+    end
     local env_dirty = Wx.morph_total_elapsed < Wx.morph_total_dur
 
     -- Evolucao fisica continua de oceano, vento e pocas (as pocas secam 3x mais devagar!)
@@ -3837,6 +3887,7 @@ function Wx.commit_manual()
     end
     if chosen == "auto" then
         Wx.manual_preset = ""
+        Wx.queued = nil
         Wx.phase_left = Wx.rnd(240.0, 420.0)
         Wx.hud_hold = math.max(Wx.hud_hold, 8.0)
         vise.log("ViceWaves clima [F6]: AUTO (ciclo vivo)")
@@ -3971,6 +4022,8 @@ function Wx.finish(reason: string)
     Wx.manual_preset = ""
     Wx.morph_queue = {}
     Wx.release_after_morph = false
+    Wx.queued = nil
+    Wx.sky_left = 0.0
     Wx.release_native()
     Wx.active = false
     Wx.cur_preset = "clear"
@@ -4017,7 +4070,10 @@ function Wx.tick(dt: number)
             Wx.manual_preset = ""
             if Wx.boost then
                 local next_p = Wx.pick_for_hour(Wx.hud_hour)
-                Wx.morph_to(next_p, 8.0, false)
+                -- Tela preta: troca ja, ninguem ve. Tela aberta: devagar, sem o ceu virar de repente.
+                local ok_f, faded = pcall(vise.native.call, "CAMERA::IS_SCREEN_FADED_OUT", "->b")
+                Wx.sky_left = 0.0
+                Wx.morph_to(next_p, if ok_f and faded == true then 1.0 else Wx.JUMP_MORPH_SECS, false)
                 Wx.phase_left = Wx.phase_duration(next_p)
                 Wx.hud_hold = math.max(Wx.hud_hold, 9.0)
                 vise.log(string.format("ViceWaves clima: salto no relogio (+%d min) -> %s (%02dh)", jump, next_p, Wx.hud_hour))
@@ -4054,7 +4110,8 @@ function Wx.tick(dt: number)
     if Wx.phase_left > 0.0 then
         return
     end
-    local base = if Wx.active then Wx.cur_preset else Wx.pick_for_hour(Wx.hud_hour)
+    -- Ao comecar, continua do clima que esta no ceu (antes chutava pela hora e podia pular de chuva para sol).
+    local base = if Wx.active then Wx.cur_preset else (Wx.live_preset() or Wx.pick_for_hour(Wx.hud_hour))
     local next_p, hold = Wx.next_organic(base, Wx.hud_hour)
     Wx.phase_left = hold
     Wx.morph_to(next_p, Wx.AUTO_MORPH_SECS, false)
@@ -5862,4 +5919,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("ViceWaves v0.7.5 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.7.6 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

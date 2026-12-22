@@ -1,0 +1,56 @@
+[
+  {
+    "canal": "1582455447854514176",
+    "mensagem": "1584969351868711064",
+    "trocas": [
+      [
+        "• As 4 rádios que você escolheu no `F3` não são mais trocadas pelo modo **Todas**.",
+        "• Suas 4 rádios favoritas do `F3` agora ficam salvas. Antes, passar pelo modo **Todas** apagava a sua escolha. Os 4 modos continuam: 4 Estações, Todas, Original e Ao Vivo."
+      ]
+    ]
+  },
+  {
+    "canal": "1582455459451895840",
+    "mensagem": "1582455536727888133",
+    "trocas": [
+      [
+        "Novo pack com **+16 músicas novas**",
+        "✅ **Este é o pack atual.** Serve para todas as versões do mod a partir da v0.7.0.\n\nPack com **+16 músicas novas**"
+      ]
+    ]
+  },
+  {
+    "canal": "1582455459451895840",
+    "mensagem": "1583465391815135454",
+    "trocas": [
+      [
+        "**pack-manifest.json do Pack v0.7.0**: o arquivo aí embaixo.",
+        "**pack-manifest.json do Pack v0.7.0** (✅ o atual, serve para todas as versões do mod a partir da v0.7.0): o arquivo aí embaixo."
+      ]
+    ]
+  },
+  {
+    "canal": "1583494274102726727",
+    "mensagem": "1583494500125384887",
+    "trocas": [
+      [
+        "**Atualizador de músicas (Pack v0.7.0) para o Sherex**: o arquivo aí embaixo.",
+        "**Atualizador de músicas (Pack v0.7.0) para o Sherex** (✅ o atual, serve para todas as versões do mod a partir da v0.7.0): o arquivo aí embaixo."
+      ]
+    ]
+  },
+  {
+    "canal": "1582455469283475556",
+    "mensagem": "1582455545271427245",
+    "trocas": [
+      [
+        "`F3` abre/fecha • `L` liga/desliga o mod",
+        "`F3` abre/fecha • `L` liga/desliga o mod (ou `Ctrl + F3` sem abrir o menu)\n`Q` troca o modo da roda do carro: 4 Estações, Todas, Original ou **Ao Vivo** (rádios reais, precisa de internet)"
+      ],
+      [
+        "`F11` recarrega músicas e packs",
+        "`F11` recarrega músicas e packs • `F6` (no jogo) troca o clima"
+      ]
+    ]
+  }
+]
