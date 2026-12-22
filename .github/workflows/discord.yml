@@ -1,0 +1,47 @@
+name: Discord
+
+# Testa a conexao do bot ou posta uma mensagem que ja esta no repositorio. So roda quando acionado.
+on:
+  workflow_dispatch:
+    inputs:
+      canal:
+        description: "testar = so confere o bot, nao posta nada"
+        type: choice
+        default: testar
+        options: [testar, anuncios, atualizacoes, baixar-mod, baixar-packs, como-instalar, sherex-amd, chat-geral]
+      arquivo:
+        description: "Mensagem, ex.: docs/discord/aviso.json"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  discord:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testar ou postar
+        env:
+          CANAL: ${{ inputs.canal }}
+          ARQUIVO: ${{ inputs.arquivo }}
+          TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::Falta o segredo DISCORD_BOT_TOKEN"; exit 1; }
+          api() { curl -sS --fail -H "Authorization: Bot $TOKEN" -H "Content-Type: application/json" "$@"; }
+          api https://discord.com/api/v10/users/@me | jq -r '"Bot conectado: " + .username'
+          case "$CANAL" in
+            testar) exit 0 ;;
+            anuncios) ID=1582455443912138975 ;;
+            atualizacoes) ID=1582455447854514176 ;;
+            baixar-mod) ID=1582455454636712088 ;;
+            baixar-packs) ID=1582455459451895840 ;;
+            como-instalar) ID=1582455469283475556 ;;
+            sherex-amd) ID=1583494274102726727 ;;
+            chat-geral) ID=1582455477193932910 ;;
+            *) echo "::error::Canal desconhecido"; exit 1 ;;
+          esac
+          [[ "$ARQUIVO" =~ ^docs/discord/[A-Za-z0-9._-]+\.json$ ]] || { echo "::error::Arquivo invalido"; exit 1; }
+          jq -e . "$ARQUIVO" > msg.json
+          api -X POST "https://discord.com/api/v10/channels/$ID/messages" --data-binary @msg.json | jq -r '"Postado: " + .id'
