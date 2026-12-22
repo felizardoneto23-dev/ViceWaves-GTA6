@@ -1213,19 +1213,22 @@ fn allow_vinhetas_for_mode(in_club: bool, acoustic_mode: u8) -> bool {
     !in_club && matches!(acoustic_mode, 0 | 5)
 }
 
+const GRID_COLS: usize = 6;
+
 /// Maps visible grid stations (after category filter + scroll row) into the 12 tile canvas slots
 /// so 13+ stations render cleanly without exceeding VISE's 16-canvas limit.
-fn compute_visible_tile_window(
+/// Each station uses a stable slot (`pos % max_slots`) so adjacent pages keep identical slots.
+fn compute_visible_tile_slots(
     station_categories: &[&str],
     active_category: usize,
     scroll_row: usize,
     max_slots: usize,
-) -> Vec<usize> {
+) -> Vec<(usize, usize)> {
     if max_slots == 0 || station_categories.is_empty() {
         return Vec::new();
     }
     if station_categories.len() <= max_slots {
-        return (0..station_categories.len()).collect();
+        return (0..station_categories.len()).enumerate().collect();
     }
     let mut cats: Vec<&str> = vec!["Todas"];
     for &c in station_categories {
@@ -1245,10 +1248,18 @@ fn compute_visible_tile_window(
             .collect()
     };
     if filtered.len() <= max_slots {
-        return filtered;
+        return filtered.into_iter().enumerate().collect();
     }
-    let start = (scroll_row.saturating_mul(4)).min(filtered.len().saturating_sub(max_slots));
-    filtered.into_iter().skip(start).take(max_slots).collect()
+    let start = scroll_row
+        .saturating_mul(GRID_COLS)
+        .min(filtered.len().saturating_sub(max_slots));
+    filtered
+        .into_iter()
+        .enumerate()
+        .skip(start)
+        .take(max_slots)
+        .map(|(pos, sidx)| (pos % max_slots, sidx))
+        .collect()
 }
 
 const VINHETA_CLIP_MIN_COOLDOWN_SECS: f64 = 420.0;
@@ -6670,7 +6681,7 @@ impl EngineState {
 
         // 2. Station Tile cards (dynamic window of up to 12 slots for 13+ unlimited stations)
         let st_cats: Vec<&str> = self.stations.iter().map(|s| s.category.as_str()).collect();
-        let window = compute_visible_tile_window(
+        let window = compute_visible_tile_slots(
             &st_cats,
             self.active_category,
             self.grid_scroll_row,
@@ -6679,10 +6690,10 @@ impl EngineState {
         for st in &mut self.stations {
             st.cover_slot = None;
         }
-        for (slot, &sidx) in window.iter().enumerate() {
+        for &(slot, sidx) in &window {
             self.stations[sidx].cover_slot = Some(slot);
         }
-        for (slot, &sidx) in window.iter().enumerate() {
+        for &(slot, sidx) in &window {
             let st = &self.stations[sidx];
             let is_active = self.active_station_idx == Some(sidx);
             let is_paused = is_active && (self.user_paused || self.auto_paused);
@@ -8827,20 +8838,73 @@ mod tests {
             "Anime", "Rock",
         ];
         assert_eq!(
-            compute_visible_tile_window(&cats, 0, 0, 12),
-            (0..12).collect::<Vec<_>>()
+            compute_visible_tile_slots(&cats, 0, 0, MAX_TILE_SLOTS),
+            (0..12).map(|i| (i, i)).collect::<Vec<_>>()
         );
-        // Scrolling to row 1 shifts by 4 so station 12 (Anime) and 13 (Rock) become visible
+        // Scrolling to row 1 shifts by GRID_COLS (6), clamped to len - MAX_TILE_SLOTS = 2,
+        // and preserves each station's stable slot (pos % MAX_TILE_SLOTS).
         assert_eq!(
-            compute_visible_tile_window(&cats, 0, 1, 12),
-            (2..14).collect::<Vec<_>>()
+            compute_visible_tile_slots(&cats, 0, 1, MAX_TILE_SLOTS),
+            (2..14).map(|i| (i % MAX_TILE_SLOTS, i)).collect::<Vec<_>>()
         );
         assert_eq!(
-            compute_visible_tile_window(&cats, 0, 2, 12),
-            (2..14).collect::<Vec<_>>()
+            compute_visible_tile_slots(&cats, 0, 2, MAX_TILE_SLOTS),
+            (2..14).map(|i| (i % MAX_TILE_SLOTS, i)).collect::<Vec<_>>()
         );
         // Category index for "Anime" (Todas=0, Décadas=1, Eletrônica=2, Brasil=3, Treino=4, Clima=5, Anime=6)
-        assert_eq!(compute_visible_tile_window(&cats, 6, 0, 12), vec![12]);
+        assert_eq!(compute_visible_tile_slots(&cats, 6, 0, MAX_TILE_SLOTS), vec![(0, 12)]);
+    }
+
+    #[test]
+    fn visible_tile_slots_cover_every_page_with_unique_stable_slots() {
+        use std::collections::{HashMap, HashSet};
+
+        for count in [13usize, 18, 24, 35, 47, 48, 49, 64] {
+            let cats: Vec<&str> = vec!["Todas"; count];
+            let max_scroll = count.div_ceil(GRID_COLS).saturating_sub(1);
+            let mut prev_map: Option<HashMap<usize, usize>> = None;
+
+            for scroll_row in 0..=max_scroll {
+                let slots = compute_visible_tile_slots(&cats, 0, scroll_row, MAX_TILE_SLOTS);
+                let mut seen_slots = HashSet::new();
+                let mut cur_map = HashMap::new();
+
+                for &(slot, sidx) in &slots {
+                    assert!(
+                        slot < MAX_TILE_SLOTS,
+                        "count={count} scroll_row={scroll_row}: slot {slot} out of bounds"
+                    );
+                    assert!(
+                        seen_slots.insert(slot),
+                        "count={count} scroll_row={scroll_row}: duplicate slot {slot}"
+                    );
+                    cur_map.insert(sidx, slot);
+                }
+
+                let vis_start = scroll_row * GRID_COLS;
+                let vis_end = (vis_start + GRID_COLS).min(count);
+                for vis_idx in vis_start..vis_end {
+                    assert!(
+                        cur_map.contains_key(&vis_idx),
+                        "count={count} scroll_row={scroll_row}: missing visible station {vis_idx}"
+                    );
+                }
+
+                if let Some(ref prev) = prev_map {
+                    if matches!(scroll_row, 1 | 5 | 6) {
+                        for (&sidx, &slot) in &cur_map {
+                            if let Some(&prev_slot) = prev.get(&sidx) {
+                                assert_eq!(
+                                    slot, prev_slot,
+                                    "count={count} scroll_row={scroll_row}: station {sidx} changed slot {prev_slot} -> {slot}"
+                                );
+                            }
+                        }
+                    }
+                }
+                prev_map = Some(cur_map);
+            }
+        }
     }
 
     struct PanickingSource {

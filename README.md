@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.7.2)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.7.4)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.7.2-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.7.4-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
@@ -20,7 +20,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.7.2-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.7.4-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
@@ -122,6 +122,25 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.7.4 — Correção dos Cards Vazios no Menu F3
+
+- **Todas as estações com capa em todas as páginas do `F3`:** corrigido o bug em que, ao rolar além da 4ª página, alguns ou todos os cards ficavam pretos/vazios. A janela de tiles no plugin (`compute_visible_tile_slots` em `audio-plugin/src/player.rs`) agora usa o passo real de **6 colunas (`GRID_COLS = 6`)** com slots estáveis (`pos % 12`).
+- **Carregamento imediato e sem flash de capa antiga:** `luau/vicewaves.luau` agora prioriza o upload das capas visíveis na página atual, sincroniza a página assim que conecta (`last_sent_scroll_row = -1`) e valida `station_id` para não exibir brevemente a capa de outra estação ao pular páginas.
+
+> O **Pack Completo v0.7.0** de músicas **não mudou** nesta atualização — não precisa baixar de novo!
+
+---
+
+## Novidades da v0.7.3 — 29 Rádios Ao Vivo (Latinas, K-Pop, Clássicas & Variedades)
+
+- **Catálogo expandido de 16 para 29 rádios ao vivo** testadas e verificadas via Radio Browser (`200 OK`, com `fallback_urls` e `radio_browser_uuid`): **FM O Dia (100.5)**, **Metropolitana FM (98.5)**, **Allzic Bossa Nova**, **Latina Reggaeton**, **Latina Salsa**, **Los 40 México**, **REYFM #kpop (320k)**, **SBS PopAsia**, **Your Classical Relax**, **WALM 2 Classical HD (320k)**, **I Love Chillhop (Lo-Fi 192k)**, **La Grosse Reggae (Dub 192k)**, **1.FM Blues Radio (256k)** e **La Grosse Metal (192k)**.
+- **Roda do carro (modo Mundo) reordenada para máxima variedade:** as 16 vagas da roda trazem 1 estação de cada estilo, enquanto todas as **29** aparecem nas 6 colunas com rolagem no menu **F3**.
+- **Atualização automática de `world_radio.json`:** quem atualizar da `v0.7.2` recebe automaticamente as novas estações sem perder edições ou estações desativadas.
+
+> O **Pack Completo v0.7.0** de músicas **não mudou** nesta atualização — não precisa baixar de novo!
 
 ---
 
@@ -321,7 +340,7 @@ cd audio-plugin
 cargo test
 cargo build --release
 cd ..
-.\tools\build-release.ps1 -Version 0.7.2
+.\tools\build-release.ps1 -Version 0.7.4
 ```
 
 ## Licença

@@ -143,6 +143,7 @@ type CanvasSlot = {
     gen: number,
     w: number,
     h: number,
+    station_id: string?,
 }
 
 type WheelSlotBinding = {
@@ -304,7 +305,7 @@ local state: PlaybackState = {
 local grid_open = false
 local selected_idx = 1
 local scroll_row = 0
-local last_sent_scroll_row = 0
+local last_sent_scroll_row = -1
 local slot_modal_open = false
 local slot_modal_target: StationSummary? = nil
 local slot_modal_idx = 4
@@ -866,7 +867,7 @@ local function ensure_selection_bounds()
     end
     local max_scroll = math.max(0, math.ceil(count / GRID_COLS) - vis_rows)
     scroll_row = clamp(scroll_row, 0, max_scroll)
-    if scroll_row ~= last_sent_scroll_row then
+    if state.connected and scroll_row ~= last_sent_scroll_row then
         last_sent_scroll_row = scroll_row
         emit_cmd({ action = "set_scroll", row = scroll_row })
     end
@@ -1047,17 +1048,37 @@ local function sync_one_ui_surface()
         return
     end
 
-    for _, st in ipairs(state.stations) do
+    local function try_upload_station_tile(st: StationSummary): boolean
         local slot = st.cover_slot
         if slot ~= nil and st.tile_gen > 0 then
             local existing = tile_canvases[slot]
             if existing == nil or existing.gen ~= st.tile_gen then
                 local updated = upload_rgba_surface(existing, tiles_tbl[slot + 1], dim, dim, st.tile_gen)
                 if updated ~= nil then
+                    updated.station_id = st.id
                     tile_canvases[slot] = updated
                 end
+                return true
+            end
+        end
+        return false
+    end
+
+    local vis = visible_stations()
+    if #vis > 0 then
+        local vis_rows = current_visible_rows(#vis)
+        local start_idx = scroll_row * GRID_COLS + 1
+        local end_idx = math.min(#vis, start_idx + GRID_COLS * vis_rows - 1)
+        for idx = start_idx, end_idx do
+            if try_upload_station_tile(vis[idx]) then
                 return
             end
+        end
+    end
+
+    for _, st in ipairs(state.stations) do
+        if try_upload_station_tile(st) then
+            return
         end
     end
 end
@@ -5488,7 +5509,7 @@ local function draw_grid(vw: number, vh: number)
             local card_alpha = if is_selected or is_active then 1.0 else 0.78
 
             local tile_entry = if st.cover_slot ~= nil then tile_canvases[st.cover_slot] else nil
-            if tile_entry ~= nil then
+            if tile_entry ~= nil and (tile_entry.station_id == nil or tile_entry.station_id == st.id) then
                 vise.ui.canvas_draw(tile_entry.id, tx, ty, tile_size, tile_size, 1, 1, 1, card_alpha)
             else
                 vise.ui.draw_rect(tx, ty, tile_size, tile_size, 0.08, 0.085, 0.10, 0.95, 10 * scale)
