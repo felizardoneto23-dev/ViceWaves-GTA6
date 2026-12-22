@@ -355,11 +355,20 @@ pub fn default_world_radios() -> Vec<WorldRadioEntry> {
 /// empty, or invalid JSON. Returns only enabled entries with a non-empty URL.
 pub fn load_or_seed_world_radios(stations_dir: &Path) -> Vec<WorldRadioEntry> {
     let path = stations_dir.join("world_radio.json");
-    let entries = match fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<WorldRadioEntry>>(&raw).ok())
-        .filter(|list| !list.is_empty())
-    {
+    let raw = match crate::stations::read_user_text(&path) {
+        Ok(raw) => Some(raw),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // Existe mas nao deu para ler (em uso): usa a lista padrao sem gravar por cima.
+        Err(_) => return default_world_radios(),
+    };
+    let parsed = raw
+        .as_deref()
+        .and_then(|r| serde_json::from_str::<Vec<WorldRadioEntry>>(r).ok());
+    if raw.is_some() && parsed.is_none() {
+        // Uma virgula a mais no arquivo apagava todas as edicoes do jogador.
+        crate::stations::backup_invalid(&path);
+    }
+    let entries = match parsed.filter(|list| !list.is_empty()) {
         Some(mut list) => {
             let defaults = default_world_radios();
             let mut changed = false;
@@ -371,7 +380,7 @@ pub fn load_or_seed_world_radios(stations_dir: &Path) -> Vec<WorldRadioEntry> {
             }
             if changed {
                 if let Ok(json) = serde_json::to_string_pretty(&list) {
-                    let _ = fs::write(&path, json);
+                    let _ = crate::stations::write_atomic(&path, json);
                 }
             }
             list
@@ -380,7 +389,7 @@ pub fn load_or_seed_world_radios(stations_dir: &Path) -> Vec<WorldRadioEntry> {
             let defaults = default_world_radios();
             if let Ok(json) = serde_json::to_string_pretty(&defaults) {
                 let _ = fs::create_dir_all(stations_dir);
-                let _ = fs::write(&path, json);
+                let _ = crate::stations::write_atomic(&path, json);
             }
             defaults
         }

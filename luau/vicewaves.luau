@@ -376,7 +376,7 @@ local game_timer_frozen_secs = 0.0
 -- Rede de seguranca do som: se calamos a radio/boate do jogo mas a nossa musica nao esta saindo
 -- de verdade (posicao parada), devolvemos o som original. Pior caso vira radio do jogo, nunca silencio.
 -- Rede de seguranca do silencio (tabela unica: o script esta no limite de 200 locais do Luau).
-local Guard: any = { SECS = 3.0, last_elapsed = -1.0, last_track = -1, stalled_secs = 0.0, tripped = false, crash_body = -1.0, crash_cd = 0.0 }
+local Guard: any = { SECS = 3.0, last_elapsed = -1.0, last_track = -1, stalled_secs = 0.0, tripped = false, hit_at = -99.0, hit_ref_at = 0.0 }
 local loading_screen_active = true
 local post_load_grace = 1.25
 local last_duck_factor = -1.0
@@ -407,10 +407,6 @@ local last_ctx_key = ""
 local current_veh_model = ""
 local current_veh_id = 0
 local current_veh_is_rare = false
-local prev_veh_handle: any = nil
-local prev_in_veh = false
-local prev_ctx_speed_kmh = 0.0
-local crash_pulse_counter = 0
 local fast_model_cache: { [string]: boolean } = {}
 
 local function entity_numeric_id(ent: any): number
@@ -1239,6 +1235,17 @@ local function apply_wire_state(raw: string)
     if new_clubs_gen > last_seen_clubs_gen then
         last_seen_clubs_gen = new_clubs_gen
         reload_saved_clubs()
+        if Guard.rescan_pending then
+            -- F11 terminou de verdade: so agora o banco de capas do plugin esta atualizado. O
+            -- recarregamento por tempo (1,5 s) podia pegar as capas antigas em bibliotecas grandes.
+            Guard.rescan_pending = false
+            Guard.wheel_slot_tile = nil
+            for _, b in pairs(wheel_by_slot) do
+                b.pic_key = nil
+            end
+            Guard.pic_retry_left = 10
+            Guard.pic_retry_timer = 0.1
+        end
     end
 
     if new_toast_gen > last_seen_toast_gen then
@@ -1470,7 +1477,9 @@ end
 -- nao mexe na roda. Grava so codigos numericos, nunca nomes (evita spoiler da historia).
 local hidden_probe_next = -1
 local hidden_probe_timer = 0.0
-local hidden_probe_done = false
+-- Ferramenta de pesquisa: desligada para o jogador (enchia o vise.log com ~30 linhas por sessao e o
+-- VISE descartava avisos uteis). Para usar, grave "debug_sonda": true em .data/vicewaves.json.
+local hidden_probe_done = vise.storage.get("debug_sonda") ~= true
 local HIDDEN_PROBE_LAST = 140
 local function tick_hidden_probe(dt: number)
     if hidden_probe_done or not wheel_setup_done then
@@ -1644,18 +1653,11 @@ local function try_setup_native_wheel(dt: number)
         local function wheel_eligible(st: StationSummary): boolean
             return not st.is_live and st.wheel ~= false and not st.club and st.track_count > 0
         end
-        -- Estacao de conversa (podcast) primeiro: ela cai na vaga 20, a WKTT, que e radio de conversa
-        -- no jogo. Assim as estacoes de musica ficam em vagas de musica e o R2 de dancar aparece nelas.
-        for idx, st in ipairs(state.stations) do
-            -- Com so 4 vagas, quem manda e a escolha 1-4 do jogador: o podcast nao toma a primeira.
-            if MAX_WHEEL_STATIONS > 4 and #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) and st.mode == "podcast" then
-                table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
-                picked_ids[st.id] = true
+        local function add_saved(saved: any)
+            if type(saved) ~= "table" then
+                return
             end
-        end
-        local saved_slots = vise.storage.get("wheel_slots")
-        if type(saved_slots) == "table" then
-            for _, sid in ipairs(saved_slots) do
+            for _, sid in ipairs(saved) do
                 if #wheel_picks < MAX_WHEEL_STATIONS and type(sid) == "string" and not picked_ids[sid] then
                     for idx, st in ipairs(state.stations) do
                         if st.id == sid and not st.is_live then
@@ -1667,6 +1669,20 @@ local function try_setup_native_wheel(dt: number)
                 end
             end
         end
+        -- Ordem que o jogador montou no modo "todas" (inclusive a vaga 1) vem antes de tudo.
+        if state.wheel_mode == "todas" then
+            add_saved(vise.storage.get("wheel_slots_todas"))
+        end
+        -- Estacao de conversa (podcast) primeiro: ela cai na vaga 20, a WKTT, que e radio de conversa
+        -- no jogo. Assim as estacoes de musica ficam em vagas de musica e o R2 de dancar aparece nelas.
+        for idx, st in ipairs(state.stations) do
+            -- Com so 4 vagas, quem manda e a escolha 1-4 do jogador: o podcast nao toma a primeira.
+            if MAX_WHEEL_STATIONS > 4 and #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) and st.mode == "podcast" then
+                table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
+                picked_ids[st.id] = true
+            end
+        end
+        add_saved(vise.storage.get("wheel_slots"))
         for idx, st in ipairs(state.stations) do
             if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and not st.is_live and st.wheel == true then
                 table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
@@ -1706,7 +1722,10 @@ local function try_setup_native_wheel(dt: number)
         local slot = wheel_slot_at(i)
         -- Sem mexer na tabela do jogo (so nome + capa), todas as vagas entram na mesma passada.
         if wheel_by_slot[slot] == nil and not wheel_slot_refused[slot] then
-            vise.log(string.format("ViceWaves wheel: tentando vaga %d com '%s' (%d de %d)", slot, st.name, i, #wheel_picks))
+            if slot >= WHEEL_PUBLISH_MIN_SLOT then
+                -- So interessa quando a vaga mexe na tabela do jogo (se cair, o log mostra qual foi).
+                vise.log(string.format("ViceWaves wheel: tentando vaga %d com '%s' (%d de %d)", slot, st.name, i, #wheel_picks))
+            end
             local ok_h, stock_hash = pcall(vise.native.call, "AUDIO::GET_RADIO_STATION_NAME", "i32->u32", slot)
             local hash_num = if ok_h and type(stock_hash) == "number" then stock_hash else 0
             local stock_name = if hash_num ~= 0 then lookup[hash_num] else nil
@@ -1842,6 +1861,16 @@ local function save_wheel_slots()
             table.insert(list, b.station_id)
         end
     end
+    if state.wheel_mode == "todas" then
+        -- Lista propria: gravar as 16 em "wheel_slots" trocava as 4 escolhidas do modo "quatro".
+        vise.storage.set("wheel_slots_todas", list)
+        return
+    end
+    local prev = vise.storage.get("wheel_slots")
+    if type(prev) == "table" and #prev > #list and type(vise.storage.get("wheel_slots_todas")) ~= "table" then
+        -- lista antiga de 16 (versoes ate a 0.7.4): guarda para o modo "todas"
+        vise.storage.set("wheel_slots_todas", prev)
+    end
     vise.storage.set("wheel_slots", list)
 end
 
@@ -1868,6 +1897,10 @@ local function apply_binding_visuals(g: any, binding: WheelSlotBinding, st: Stat
         if binding.vise_id > 0 and type(g.radio) == "table" and type(g.radio.tile_set) == "function" then
             pcall(g.radio.tile_set, binding.vise_id, pic_key)
         end
+    else
+        -- falhou agora (memoria/leitura): o vigia de capas tenta de novo em vez de ficar sem capa
+        Guard.pic_retry_left = math.max(Guard.pic_retry_left or 0, 10)
+        Guard.pic_retry_timer = 1.0
     end
     if binding.stock_hash ~= 0 then
         pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,buf->b", binding.stock_hash, make_nul_buf(st.name))
@@ -3142,24 +3175,7 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
                 slow_mo = true
             end
         end
-        Guard.crash_cd = math.max(0.0, (Guard.crash_cd or 0.0) - 0.25)
-        local ok_bh, bh = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
-        if prev_in_veh and prev_veh_handle == veh and Guard.crash_cd <= 0.0 then
-            local body_hit = ok_bh and type(bh) == "number" and Guard.crash_body > 0.0 and (Guard.crash_body - bh) >= 10.0
-            local speed_hit = prev_ctx_speed_kmh >= 48.0 and (prev_ctx_speed_kmh - speed_kmh) >= 34.0
-            if body_hit or speed_hit then
-                crash_pulse_counter += 1
-                Guard.crash_cd = 1.5
-            end
-        end
-        Guard.crash_body = if ok_bh and type(bh) == "number" then bh else -1.0
-    else
-        Guard.crash_body = -1.0
-        Guard.crash_cd = 0.0
     end
-    prev_in_veh = in_vehicle
-    prev_veh_handle = veh
-    prev_ctx_speed_kmh = speed_kmh
     current_veh_model = veh_model
     current_veh_id = veh_id
     current_veh_is_rare = is_rare
@@ -3182,7 +3198,7 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
         elseif speed_kmh >= 30.0 then 1
         else 0
     local ctx_key = string.format(
-        "%d|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d",
+        "%d|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%d|%d|%d",
         hour,
         rain_b,
         spd_b,
@@ -3195,7 +3211,6 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
         if airborne then 1 else 0,
         if stunt_jump then 1 else 0,
         if slow_mo then 1 else 0,
-        crash_pulse_counter,
         if speaker_active then 1 else 0,
         if headphones_active then 1 else 0,
         if dialogue_active then 1 else 0
@@ -3216,7 +3231,6 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
             airborne = airborne,
             stunt_jump = stunt_jump,
             slow_mo = slow_mo,
-            crash_pulse = crash_pulse_counter,
             speaker_active = speaker_active,
             headphones_active = headphones_active,
             dialogue = dialogue_active,
@@ -3968,8 +3982,17 @@ function Wx.tick(dt: number)
         return
     end
     Wx.poll_hud(dt)
+    if not mod_enabled then
+        -- Desligar o mod (Ctrl+F3 / L) devolve tambem o clima, o mar e o vento do jogo.
+        Wx.finish("mod desligado")
+        Wx.last_clock_mins = -1
+        return
+    end
     if state.mission_active == true then
         Wx.finish("missao")
+        -- O relogio anda durante a missao: sem zerar, a volta parecia "o jogador dormiu" e o
+        -- clima mudava em 8 s.
+        Wx.last_clock_mins = -1
         return
     end
     if game_paused then
@@ -4039,6 +4062,49 @@ function Wx.tick(dt: number)
         Wx.hud_hold = math.max(Wx.hud_hold, 9.0)
     end
     vise.log(string.format("ViceWaves clima: %s -> %s (%.0fs, %02dh)", base, next_p, hold, Wx.hud_hour))
+end
+
+-- Batida do carro: o som do mod NAO muda (sem chiado, engasgo ou comentario do DJ).
+-- So anotamos a hora da pancada, porque nela o radio do proprio jogo pode desligar sozinho por um
+-- tempo. O mod entendia "o jogador desligou o radio" e parava a musica; uma estacao escolhida no
+-- F3 nem voltava depois.
+function Guard.note_hit(veh: string)
+    local ok_b, body = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
+    local ok_s, spd = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+    local b = if ok_b and type(body) == "number" then body else nil
+    local s = if ok_s and type(spd) == "number" then spd * 3.6 else nil
+    if Guard.hit_veh == veh then
+        local dented = b ~= nil and Guard.hit_body ~= nil and Guard.hit_body - b >= 2.0
+        local slammed = s ~= nil and Guard.hit_kmh ~= nil and Guard.hit_kmh - s >= 15.0
+        if dented or slammed then
+            Guard.hit_at = ui_pulse_time
+        end
+    end
+    if Guard.hit_veh ~= veh or ui_pulse_time - Guard.hit_ref_at >= 0.25 then
+        Guard.hit_veh = veh
+        Guard.hit_ref_at = ui_pulse_time
+        Guard.hit_body = b
+        Guard.hit_kmh = s
+    end
+end
+
+-- true = o radio do jogo caiu por causa de uma batida: a musica continua como estava.
+-- Vale enquanto o motor funcionar (ou ate 10 s depois da pancada, se ele apagou). Termina quando o
+-- radio do jogo volta ou o jogador sai do carro. Desligar pela roda sem bater segue parando na hora.
+function Guard.hold_radio(veh: string, engine_on: boolean): boolean
+    if Guard.radio_veh ~= veh then
+        Guard.radio_hold = false
+        Guard.radio_was_on = false
+        return false
+    end
+    if not Guard.radio_hold and Guard.radio_was_on and ui_pulse_time - Guard.hit_at <= 3.0 then
+        Guard.radio_hold = true
+        if state.active_station ~= nil then
+            vise.log("ViceWaves batida: o radio do jogo desligou sozinho; a musica do mod continua")
+        end
+    end
+    Guard.radio_was_on = false
+    return Guard.radio_hold == true and (engine_on or ui_pulse_time - Guard.hit_at <= 10.0)
 end
 
 local function poll_game_state(dt: number)
@@ -4176,6 +4242,7 @@ local function poll_game_state(dt: number)
             queued_club_station = nil
         end
 
+        Guard.note_hit(veh)
         if wheel_setup_done then
             local ok_idx, cur_idx = pcall(vise.native.call, "AUDIO::GET_PLAYER_RADIO_STATION_INDEX", "->i32")
             local idx_num = if ok_idx and type(cur_idx) == "number" then cur_idx else 255
@@ -4193,6 +4260,21 @@ local function poll_game_state(dt: number)
                             radio_on = true
                         end
                     end
+                end
+            end
+            if radio_on then
+                Guard.radio_veh = veh
+                Guard.radio_idx = idx_num
+                Guard.radio_hash = if mapped ~= nil then mapped.stock_hash else 0
+                Guard.radio_was_on = true
+                Guard.radio_hold = false
+            elseif Guard.hold_radio(veh, veh_eng_on) then
+                radio_on = true
+                veh_radio_powered = true
+                idx_num = Guard.radio_idx
+                mapped = wheel_by_slot[idx_num]
+                if mapped == nil and Guard.radio_hash ~= 0 then
+                    mapped = wheel_by_hash[Guard.radio_hash]
                 end
             end
             tuned_to_our_slot = mapped ~= nil
@@ -4279,6 +4361,8 @@ local function poll_game_state(dt: number)
         pending_wheel_key = ""
         pending_wheel_timer = 0.0
         car_radio_muted = false
+        Guard.radio_hold = false
+        Guard.radio_was_on = false
 
         local ok_hp, personal_on = pcall(vise.native.call, "AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON", "->b")
         local headphones_native_on = ok_hp and personal_on == true
@@ -4324,6 +4408,15 @@ local function poll_game_state(dt: number)
         end
         if yield_club then
             matched_club = nil
+        end
+        -- Delete dentro da balada: fica parado ate sair dela (antes religava no mesmo instante).
+        if Guard.club_stopped_key ~= nil and not yield_club then
+            if matched_club ~= nil and club_zone_key(matched_club) == Guard.club_stopped_key then
+                matched_club = nil
+            else
+                Guard.club_stopped_key = nil
+                Guard.club_stopped_station = nil
+            end
         end
 
         if matched_club ~= nil and has_ped_pos then
@@ -4584,7 +4677,7 @@ local function poll_game_state(dt: number)
             -- Matches GTA VI's native environment class: VenueAmbient (3) for indoor bars/lounges/shops,
             -- OutdoorPA (4) for outdoor static speakers, SmallSpeaker (2) for dynamic prop boomboxes.
             -- Never repeats the station assigned to a nearby nightclub so outside and inside stay distinct.
-            if not spatial_active and has_ped_pos then
+            if not spatial_active and has_ped_pos and Guard.club_stopped_key == nil then
                 if state.we_vol > 0.002 and state.we_hash ~= 0 then
                     local mapped_we = wheel_by_hash[state.we_hash]
                     if mapped_we ~= nil then
@@ -4972,7 +5065,9 @@ local function poll_game_state(dt: number)
             math.floor(voice_duck * 100 + 0.5), math.floor(out_muffle * 100 + 0.5), out_acoustic_mode, tostring(want_auto_pause)))
     end
 
-    if math.abs(want_duck - last_duck_factor) > 0.015
+    -- So anota como "enviado" o que foi mesmo enviado: antes, o estado calculado enquanto o plugin
+    -- ainda conectava ficava marcado como entregue e nunca chegava ate mudar de novo.
+    if state.connected and (math.abs(want_duck - last_duck_factor) > 0.015
         or math.abs(out_pan - last_sent_pan) > 0.025
         or math.abs(out_muffle - last_sent_muffle) > 0.025
         or out_acoustic_mode ~= last_sent_acoustic_mode
@@ -4987,6 +5082,7 @@ local function poll_game_state(dt: number)
         or want_auto_pause ~= last_auto_pause
         or game_paused ~= last_sent_game_paused
         or car_only ~= last_sent_car_only
+    )
     then
         last_duck_factor = want_duck
         last_sent_pan = out_pan
@@ -5003,7 +5099,7 @@ local function poll_game_state(dt: number)
         last_auto_pause = want_auto_pause
         last_sent_game_paused = game_paused
         last_sent_car_only = car_only
-        if state.connected then
+        do
             emit_cmd({
                 action = "set_duck",
                 factor = want_duck,
@@ -5221,6 +5317,14 @@ local function handle_input()
                 state.we_owned = false
                 f3_manual_owned = true
                 portable_emitter = nil
+                if Guard.club_stopped_key ~= nil then
+                    -- escolheu uma estacao depois do Delete: a balada volta tocando a escolhida
+                    active_club_key = Guard.club_stopped_key
+                    active_club_station = Guard.club_stopped_station
+                    club_entry_fired = true
+                    Guard.club_stopped_key = nil
+                    Guard.club_stopped_station = nil
+                end
                 last_select_req_station = nil
                 last_select_req_timer = 0.0
                 emit_cmd({ action = "select", station = st.id, toggle = true })
@@ -5275,6 +5379,10 @@ local function handle_input()
         f3_manual_owned = false
         last_radio_veh = nil
         portable_emitter = nil
+        if active_club_key ~= nil then
+            Guard.club_stopped_key = active_club_key
+            Guard.club_stopped_station = active_club_station
+        end
         active_club_station = nil
         active_club_key = nil
         club_entry_fired = false
@@ -5405,6 +5513,7 @@ local function handle_input()
             Guard.pic_retry_left = 10
             Guard.pic_retry_timer = 1.5
         end
+        Guard.rescan_pending = MAX_WHEEL_STATIONS > 0
         emit_cmd({ action = "rescan" })
     end
 end
@@ -5714,6 +5823,10 @@ vise.on_unload(function(reason: string)
         set_frontend_radio_mute(false)
         set_world_emitter_mute(false)
         release_entity_radios(true)
+        pcall(neighbor_stop_now)
+        -- O plugin continua carregado: tira dele os nomes e vagas antes de libera-los aqui, para a
+        -- roda do jogo nunca consultar um texto que ja nao existe.
+        emit_cmd({ action = "set_wheel_meta", hashes = {}, song_hash = 0, artist_hash = 0 })
         local g: any = (vise :: any).gameui
         if type(g) == "table" and type(g.text_key_release) == "function" then
             if active_song_key_hash ~= 0 then
@@ -5749,4 +5862,4 @@ vise.on_unload(function(reason: string)
     end
 end)
 
-vise.log("ViceWaves v0.7.0 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.7.5 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

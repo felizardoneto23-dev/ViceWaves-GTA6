@@ -25,8 +25,10 @@ pub const LIVE_CHANNELS: u16 = 2;
 const MAX_RING_SAMPLES: usize = 240_000; // 2.5s @ 48 kHz stereo
 const HIGH_WATER_SAMPLES: usize = 200_000;
 const START_BUFFER_SAMPLES: usize = 43_200; // 0.45s @ 48 kHz stereo
+/// Quanto a thread de audio tira do `ring` por vez (~10 ms): uma trava curta por bloco.
+const LOCAL_BLOCK_SAMPLES: usize = 960;
 const MAX_PLAYLIST_BYTES: usize = 64 * 1024;
-const USER_AGENT: &str = "ViceWaves/0.6.0";
+const USER_AGENT: &str = concat!("ViceWaves/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Default)]
 pub struct LiveStreamMeta {
@@ -181,6 +183,11 @@ impl LiveAgc {
 }
 
 /// Reader wrapper that aborts cleanly when `stop` is raised.
+///
+/// O erro NAO pode ser `ErrorKind::Interrupted`: `Read::read_exact` e o
+/// `MediaSourceStream::read_buf_exact` do symphonia tratam `Interrupted` como "tente de novo".
+/// Com ele, trocar de radio no meio de uma leitura deixava a thread antiga girando para sempre
+/// a 100% de um nucleo.
 struct StoppableReader<R: Read> {
     inner: R,
     stop: Arc<AtomicBool>,
@@ -189,7 +196,7 @@ struct StoppableReader<R: Read> {
 impl<R: Read> Read for StoppableReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.stop.load(Ordering::Acquire) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "stopped"));
         }
         self.inner.read(buf)
     }
@@ -410,6 +417,22 @@ fn resample_stereo_linear(
     prev[1] = src[(frames - 1) * 2 + 1];
 }
 
+/// [`run_single_stream`] a prova de panic: um quadro corrompido que derrube o decodificador vira
+/// "conexao caiu" (reconecta) em vez de matar a thread e deixar so chiado para sempre.
+fn run_stream_guarded(
+    agent: &ureq::Agent,
+    url: &str,
+    stop: &Arc<AtomicBool>,
+    ring: &Arc<Mutex<VecDeque<f32>>>,
+    buffering: &Arc<AtomicBool>,
+    meta: &Arc<Mutex<LiveStreamMeta>>,
+) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_single_stream(agent, url, stop, ring, buffering, meta, 0)
+    }))
+    .unwrap_or(false)
+}
+
 fn run_single_stream(
     agent: &ureq::Agent,
     url: &str,
@@ -506,7 +529,9 @@ fn run_single_stream(
     while !stop.load(Ordering::Acquire) {
         let packet = match format.next_packet() {
             Ok(p) => p,
-            Err(SymphError::ResetRequired) => continue,
+            // ResetRequired: comecou outro fluxo (OGG encadeado, comum em Icecast) com faixa e
+            // decodificador novos. Seguir com os antigos descartava todos os pacotes (mudo para
+            // sempre); sair do laco reconecta em ~1 s e a radio volta.
             Err(_) => break,
         };
         if packet.track_id() != track_id {
@@ -591,6 +616,9 @@ fn run_single_stream(
 /// Rodio `Source` that pulls decoded live radio PCM from a background HTTP/ICY thread.
 pub struct LiveStreamSource {
     ring: Arc<Mutex<VecDeque<f32>>>,
+    /// Bloco ja retirado do `ring` (sempre pares L/R), consumido sem trava amostra a amostra.
+    local: Vec<f32>,
+    local_pos: usize,
     stop: Arc<AtomicBool>,
     buffering: Arc<AtomicBool>,
     noise_state: u32,
@@ -646,14 +674,13 @@ impl LiveStreamSource {
                         if w_stop.load(Ordering::Acquire) {
                             return;
                         }
-                        if run_single_stream(
+                        if run_stream_guarded(
                             &agent,
                             url,
                             &w_stop,
                             &w_ring,
                             &w_buffering,
                             &w_meta,
-                            0,
                         ) {
                             connected = true;
                             break;
@@ -663,14 +690,13 @@ impl LiveStreamSource {
                     if !connected && !w_stop.load(Ordering::Acquire) {
                         if let Some(uuid) = radio_browser_uuid.as_deref() {
                             if let Some(fresh_url) = resolve_radio_browser_uuid(&agent, uuid) {
-                                if run_single_stream(
+                                if run_stream_guarded(
                                     &agent,
                                     &fresh_url,
                                     &w_stop,
                                     &w_ring,
                                     &w_buffering,
                                     &w_meta,
-                                    0,
                                 ) {
                                     connected = true;
                                 }
@@ -682,7 +708,8 @@ impl LiveStreamSource {
                         return;
                     }
 
-                    w_buffering.store(true, Ordering::Release);
+                    // Nao forca o chiado aqui: ainda ha ate ~2 s de musica no `ring`. Quem toca liga
+                    // `buffering` sozinho se o `ring` secar; reconectou antes disso, nem se nota.
                     if connected {
                         backoff_secs = 1;
                     } else {
@@ -698,6 +725,8 @@ impl LiveStreamSource {
         (
             Self {
                 ring,
+                local: Vec::with_capacity(LOCAL_BLOCK_SAMPLES),
+                local_pos: 0,
                 stop,
                 buffering,
                 noise_state: 0x1234_5678,
@@ -707,6 +736,19 @@ impl LiveStreamSource {
             },
             meta,
         )
+    }
+
+    /// Puxa o proximo bloco do `ring`, sempre em quadros estereo inteiros.
+    fn refill_local(&mut self) -> bool {
+        self.local.clear();
+        self.local_pos = 0;
+        let mut guard = self.ring.lock().unwrap_or_else(|p| {
+            self.ring.clear_poison();
+            p.into_inner()
+        });
+        let n = guard.len().min(LOCAL_BLOCK_SAMPLES) & !1;
+        self.local.extend(guard.drain(..n));
+        n > 0
     }
 
     fn next_static_sample(&mut self) -> f32 {
@@ -736,16 +778,25 @@ impl Iterator for LiveStreamSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if self.buffering.load(Ordering::Acquire) {
+        // Termina o quadro de chiado antes de voltar para a musica: trocar no meio do par
+        // invertia os canais esquerdo/direito dali em diante.
+        if self.noise_ch {
             return Some(self.next_static_sample());
         }
-        if let Ok(mut guard) = self.ring.try_lock() {
-            if let Some(s) = guard.pop_front() {
-                return Some(s);
+        // Antes, cada amostra tentava a trava e, se a thread de rede estivesse gravando, saia uma
+        // amostra de chiado no meio da musica (estalo + canais trocados).
+        if self.local_pos >= self.local.len() {
+            if self.buffering.load(Ordering::Acquire) {
+                return Some(self.next_static_sample());
             }
-            self.buffering.store(true, Ordering::Release);
+            if !self.refill_local() {
+                self.buffering.store(true, Ordering::Release);
+                return Some(self.next_static_sample());
+            }
         }
-        Some(self.next_static_sample())
+        let s = self.local[self.local_pos];
+        self.local_pos += 1;
+        Some(s)
     }
 }
 
@@ -813,6 +864,49 @@ mod tests {
         assert_eq!(m.artist, "Queen");
         assert_eq!(m.title, "Radio Ga Ga");
         assert!(m.seq >= 1);
+    }
+
+    /// Regressao: com `Interrupted`, `read_exact` repetia a leitura para sempre depois do stop.
+    #[test]
+    fn stopped_reader_ends_read_exact_instead_of_spinning() {
+        let stop = Arc::new(AtomicBool::new(true));
+        let mut reader = StoppableReader {
+            inner: Cursor::new(vec![0u8; 64]),
+            stop,
+        };
+        let err = reader.read(&mut [0u8; 4]).unwrap_err();
+        assert_ne!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(reader.read_exact(&mut [0u8; 16]).is_err());
+    }
+
+    fn source_with(samples: &[f32]) -> LiveStreamSource {
+        LiveStreamSource {
+            ring: Arc::new(Mutex::new(samples.iter().copied().collect())),
+            local: Vec::new(),
+            local_pos: 0,
+            stop: Arc::new(AtomicBool::new(false)),
+            buffering: Arc::new(AtomicBool::new(false)),
+            noise_state: 0x1234_5678,
+            noise_lp: 0.0,
+            noise_ch: false,
+            noise_last: 0.0,
+        }
+    }
+
+    #[test]
+    fn live_source_keeps_left_right_order_across_underrun() {
+        let music: Vec<f32> = (0..3000).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let mut src = source_with(&music);
+        for i in 0..music.len() {
+            assert_eq!(src.next(), Some(music[i]), "amostra {i}");
+        }
+        // Secou: chiado. Pega so a metade esquerda de um quadro e entao a musica volta.
+        assert!(src.next().unwrap().abs() < 0.1);
+        src.ring.lock().unwrap().extend([0.5, -0.5]);
+        src.buffering.store(false, Ordering::Release);
+        assert!(src.next().unwrap().abs() < 0.1, "completa o quadro de chiado");
+        assert_eq!(src.next(), Some(0.5));
+        assert_eq!(src.next(), Some(-0.5));
     }
 
     #[test]

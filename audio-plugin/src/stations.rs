@@ -245,6 +245,36 @@ pub struct SmartRadioPool {
     pub vinhetas: Vec<VinhetaClip>,
 }
 
+/// Grava ao lado e renomeia: se o jogo cair no meio da gravacao, o arquivo antigo continua inteiro.
+pub(crate) fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    let res = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Le um arquivo de texto editavel pelo jogador, sem o BOM que o Bloco de Notas e o PowerShell
+/// colocam no inicio (o `serde_json` recusa o arquivo inteiro por causa dele).
+pub(crate) fn read_user_text(path: &Path) -> std::io::Result<String> {
+    let raw = fs::read_to_string(path)?;
+    Ok(match raw.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => raw,
+    })
+}
+
+/// Guarda uma copia (`<arquivo>.invalido.bak`) antes de um JSON com erro de digitacao ser
+/// substituido pelo padrao, para o jogador nao perder o que editou.
+pub(crate) fn backup_invalid(path: &Path) {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".invalido.bak");
+    let _ = fs::copy(path, path.with_file_name(name));
+}
+
 fn smart_dir_path(stations_dir: &Path) -> PathBuf {
     stations_dir.join("_smart")
 }
@@ -255,10 +285,16 @@ pub fn load_smart_radio_config(stations_dir: &Path) -> SmartRadioConfig {
         let _ = fs::create_dir_all(smart_dir.join(sub));
     }
     let cfg_path = smart_dir.join("smart_radio.json");
-    if let Ok(raw) = fs::read_to_string(&cfg_path) {
-        if let Ok(parsed) = serde_json::from_str::<SmartRadioConfig>(&raw) {
-            return parsed;
+    match read_user_text(&cfg_path) {
+        Ok(raw) => {
+            if let Ok(parsed) = serde_json::from_str::<SmartRadioConfig>(&raw) {
+                return parsed;
+            }
+            backup_invalid(&cfg_path);
         }
+        // Arquivo existe mas esta em uso/bloqueado: usa o padrao so nesta sessao, sem sobrescrever.
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return SmartRadioConfig::default(),
+        Err(_) => {}
     }
     let def = SmartRadioConfig::default();
     save_smart_radio_config(stations_dir, &def);
@@ -270,7 +306,7 @@ pub fn save_smart_radio_config(stations_dir: &Path, cfg: &SmartRadioConfig) {
     let _ = fs::create_dir_all(&smart_dir);
     let cfg_path = smart_dir.join("smart_radio.json");
     if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = fs::write(cfg_path, json);
+        let _ = write_atomic(&cfg_path, json);
     }
 }
 
@@ -610,7 +646,7 @@ pub fn append_world_radios(stations_dir: &Path, stations: &mut Vec<Station>) {
 
 fn parse_station_ini(path: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(text) = read_user_text(path) else {
         return map;
     };
     for raw_line in text.lines() {
@@ -1572,7 +1608,7 @@ pub fn sync_clubs_json(scripts_dir: &Path, stations_dir: &Path) {
         let _ = fs::write(&clubs_path, DEFAULT_CLUBS_JSON);
     }
 
-    let Ok(clubs_raw) = fs::read_to_string(&clubs_path) else {
+    let Ok(clubs_raw) = read_user_text(&clubs_path) else {
         return;
     };
     let Ok(mut club_entries) = serde_json::from_str::<Vec<serde_json::Value>>(&clubs_raw) else {
@@ -1583,7 +1619,7 @@ pub fn sync_clubs_json(scripts_dir: &Path, stations_dir: &Path) {
     }
     if migrate_shipped_club_rotations(&mut club_entries) {
         if let Ok(fixed) = serde_json::to_string_pretty(&club_entries) {
-            let _ = fs::write(&clubs_path, fixed);
+            let _ = write_atomic(&clubs_path, fixed);
         }
     }
 
@@ -1591,11 +1627,19 @@ pub fn sync_clubs_json(scripts_dir: &Path, stations_dir: &Path) {
     let _ = fs::create_dir_all(&data_dir);
     let data_path = data_dir.join("vicewaves.json");
 
-    let mut root = fs::read_to_string(&data_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .filter(|v| v.is_object())
-        .unwrap_or_else(|| serde_json::json!({}));
+    let mut root = match read_user_text(&data_path) {
+        Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(v) if v.is_object() => v,
+            _ => {
+                backup_invalid(&data_path);
+                serde_json::json!({})
+            }
+        },
+        // Em uso por outro processo: melhor nao mexer do que gravar por cima de tudo que o
+        // jogador configurou (roda, baladas, modos).
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return,
+        Err(_) => serde_json::json!({}),
+    };
 
     let Some(root_obj) = root.as_object_mut() else {
         return;
@@ -1611,7 +1655,7 @@ pub fn sync_clubs_json(scripts_dir: &Path, stations_dir: &Path) {
     if changed || !data_path.exists() {
         root_obj.insert("saved_clubs".to_string(), serde_json::Value::Array(saved));
         if let Ok(json_out) = serde_json::to_string(&root) {
-            let _ = fs::write(&data_path, json_out);
+            let _ = write_atomic(&data_path, json_out);
         }
     }
 }
@@ -1624,14 +1668,18 @@ pub fn upsert_club_in_json(scripts_dir: &Path, stations_dir: &Path, club: serde_
         let _ = fs::write(&clubs_path, DEFAULT_CLUBS_JSON);
     }
 
-    let mut current: Vec<serde_json::Value> = fs::read_to_string(&clubs_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let mut current: Vec<serde_json::Value> = match read_user_text(&clubs_path) {
+        Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|_| {
+            // Antes, um `clubs.json` com erro virava uma lista so com a balada nova.
+            backup_invalid(&clubs_path);
+            Vec::new()
+        }),
+        Err(_) => return,
+    };
 
     if merge_club_entries(&mut current, vec![club], true) {
         if let Ok(txt) = serde_json::to_string_pretty(&current) {
-            let _ = fs::write(&clubs_path, txt);
+            let _ = write_atomic(&clubs_path, txt);
         }
     }
     sync_clubs_json(scripts_dir, stations_dir);
@@ -1649,13 +1697,13 @@ pub fn remove_club_in_json(
     let target_int = interior_id as i64;
     let clubs_path = stations_dir.join("clubs.json");
     if clubs_path.exists() {
-        if let Ok(raw) = fs::read_to_string(&clubs_path) {
+        if let Ok(raw) = read_user_text(&clubs_path) {
             if let Ok(mut current) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
                 let prev_len = current.len();
                 current.retain(|entry| !club_matches_coords(entry, x, y, z, target_int));
                 if current.len() != prev_len {
                     if let Ok(txt) = serde_json::to_string_pretty(&current) {
-                        let _ = fs::write(&clubs_path, txt);
+                        let _ = write_atomic(&clubs_path, txt);
                     }
                 }
             }
@@ -1672,7 +1720,7 @@ pub fn remove_club_in_json(
                         saved_arr.retain(|entry| !club_matches_coords(entry, x, y, z, target_int));
                         if saved_arr.len() != prev_len {
                             if let Ok(json_out) = serde_json::to_string(&root) {
-                                let _ = fs::write(&data_path, json_out);
+                                let _ = write_atomic(&data_path, json_out);
                             }
                         }
                     }
@@ -1685,6 +1733,39 @@ pub fn remove_club_in_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broken_user_files_are_backed_up_and_bom_is_accepted() {
+        let dir = std::env::temp_dir().join(format!("vw_robusto_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (scripts, st) = (dir.join("scripts"), dir.join("scripts").join("vicewaves_stations"));
+        fs::create_dir_all(&st).unwrap();
+
+        // JSON quebrado do jogador: a copia guarda exatamente o que ele escreveu.
+        let broken = r#"[{"name":"Minha Balada","x":1.0,}]"#;
+        fs::write(st.join("clubs.json"), broken).unwrap();
+        let club = serde_json::json!({"name":"Nova","x":5.0,"y":6.0,"z":7.0,"interior_id":0,"station_id":"01"});
+        upsert_club_in_json(&scripts, &st, club);
+        assert_eq!(fs::read_to_string(st.join("clubs.json.invalido.bak")).unwrap(), broken);
+        assert!(serde_json::from_str::<Vec<serde_json::Value>>(
+            &fs::read_to_string(st.join("clubs.json")).unwrap()
+        )
+        .is_ok());
+
+        // BOM do Bloco de Notas nao pode esconder a primeira chave do station.ini.
+        let ini = dir.join("station.ini");
+        fs::write(&ini, "\u{feff}name = Teste\nmode = radio\n").unwrap();
+        let map = parse_station_ini(&ini);
+        assert_eq!(map.get("name").map(String::as_str), Some("Teste"));
+
+        // Gravacao atomica substitui o conteudo e nao deixa sobra.
+        let p = dir.join("a.json");
+        write_atomic(&p, "1").unwrap();
+        write_atomic(&p, "2").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "2");
+        assert!(!dir.join("a.json.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn prettify_strips_numeric_prefix() {

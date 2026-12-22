@@ -340,7 +340,7 @@ cd audio-plugin
 cargo test
 cargo build --release
 cd ..
-.\tools\build-release.ps1 -Version 0.7.4
+.\tools\build-release.ps1 -Version 0.7.5
 ```
 
 ## Licença

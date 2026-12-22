@@ -51,5 +51,5 @@ if (-not $targetEnable) {
     if (-not $vodkaProc -and (Test-Path $asiDisabled)) {
         Move-Item -Force -Path $asiDisabled -Destination $asiActive
     }
-    Write-Host "[ViceWaves] ATIVADO novamente! Dentro do jogo use F8 para ligar/desligar na hora ou F3 para abrir o painel." -ForegroundColor Green
+    Write-Host "[ViceWaves] ATIVADO novamente! Dentro do jogo use Ctrl+F3 para ligar/desligar na hora ou F3 para abrir o painel." -ForegroundColor Green
 }

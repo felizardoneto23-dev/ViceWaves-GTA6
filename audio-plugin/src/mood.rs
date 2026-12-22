@@ -10,12 +10,24 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub type EnergyMap = Arc<Mutex<HashMap<PathBuf, f32>>>;
 
 const CACHE_FILE: &str = ".vicewaves_energia.json";
+/// Marca no cache "ja tentei e nao da para medir" (ilegivel, mudo ou curto demais). Energia de
+/// verdade nunca e negativa. Sem a marca, o mesmo arquivo era decodificado de novo, com o mesmo
+/// panic no log, em toda abertura do jogo.
+const UNMEASURABLE: f32 = -1.0;
+/// Cada varredura nova (ou o encerramento) muda o numero e faz a anterior parar sozinha.
+static SCAN_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Pede para a varredura em andamento parar.
+pub fn stop_energy_scan() {
+    SCAN_GEN.fetch_add(1, Ordering::AcqRel);
+}
 /// Quantas musicas a frente o clima pode olhar. Pequeno de proposito: a fila continua a mesma.
 pub const MOOD_LOOKAHEAD: usize = 3;
 
@@ -154,7 +166,7 @@ fn load_cache(stations_dir: &Path) -> HashMap<String, f32> {
 
 fn save_cache(stations_dir: &Path, map: &HashMap<String, f32>) {
     if let Ok(json) = serde_json::to_string(map) {
-        let _ = std::fs::write(cache_path(stations_dir), json);
+        let _ = crate::stations::write_atomic(&cache_path(stations_dir), json);
     }
 }
 
@@ -168,15 +180,17 @@ fn cache_key(stations_dir: &Path, p: &Path) -> String {
 
 /// Carrega o que ja foi medido e mede o resto numa thread de baixa prioridade.
 pub fn start_energy_scan(stations_dir: PathBuf, paths: Vec<PathBuf>) -> EnergyMap {
+    let my_gen = SCAN_GEN.fetch_add(1, Ordering::AcqRel) + 1;
     let map: EnergyMap = Arc::new(Mutex::new(HashMap::new()));
     let cache = load_cache(&stations_dir);
     let mut missing = Vec::new();
     if let Ok(mut m) = map.lock() {
         for p in &paths {
             match cache.get(&cache_key(&stations_dir, p)) {
-                Some(&e) => {
+                Some(&e) if e >= 0.0 => {
                     m.insert(p.clone(), e);
                 }
+                Some(_) => {} // ja marcado como UNMEASURABLE
                 None => missing.push(p.clone()),
             }
         }
@@ -190,10 +204,25 @@ pub fn start_energy_scan(stations_dir: PathBuf, paths: Vec<PathBuf>) -> EnergyMa
         .spawn(move || {
             let mut cache = cache;
             for (i, p) in missing.iter().enumerate() {
-                if let Some(e) = measure_energy(p) {
-                    cache.insert(cache_key(&stations_dir, p), e);
-                    if let Ok(mut m) = shared.lock() {
-                        m.insert(p.clone(), e);
+                if SCAN_GEN.load(Ordering::Acquire) != my_gen {
+                    return; // o cache desta rodada ja foi salvo a cada 20 faixas
+                }
+                let key = cache_key(&stations_dir, p);
+                match measure_energy(p) {
+                    Some(e) => {
+                        cache.insert(key, e);
+                        if let Ok(mut m) = shared.lock() {
+                            m.insert(p.clone(), e);
+                        }
+                    }
+                    // Sumiu (F11, pack trocado) nao e defeito do arquivo: nao marca.
+                    None if !p.exists() => {}
+                    None => {
+                        crate::queue_error(format!(
+                            "ViceWaves energia: nao consegui medir '{key}' (ilegivel, muda ou curta demais); \
+                             ela segue na radio, so fica fora da escolha por clima"
+                        ));
+                        cache.insert(key, UNMEASURABLE);
                     }
                 }
                 if i % 20 == 19 {
@@ -220,6 +249,31 @@ mod tests {
         assert!(energy_score(0.05, oc).unwrap() < energy_score(0.05, ob).unwrap());
         assert!(energy_score(0.02, ob).unwrap() < energy_score(0.20, ob).unwrap());
         assert!(onset_rate(&[0.0; 10]).is_none());
+    }
+
+    #[test]
+    fn unreadable_track_is_marked_once_and_never_enters_the_map() {
+        let _s = crate::tests::serial(); // a fila de erros e global
+        let dir = std::env::temp_dir().join(format!("vw_energia_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("quebrada.mp3");
+        std::fs::write(&bad, b"isto nao e audio").unwrap();
+
+        // Outros testes tambem iniciam varreduras (e param esta): tenta de novo se preciso.
+        let mut marked = false;
+        for _ in 0..20 {
+            let map = start_energy_scan(dir.clone(), vec![bad.clone()]);
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(map.lock().unwrap().is_empty());
+            if load_cache(&dir).get("quebrada.mp3") == Some(&UNMEASURABLE) {
+                marked = true;
+                break;
+            }
+        }
+        assert!(marked, "falha precisa ir para o cache");
+        assert!(start_energy_scan(dir.clone(), vec![bad]).lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

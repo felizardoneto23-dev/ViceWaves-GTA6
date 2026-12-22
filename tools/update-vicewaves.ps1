@@ -37,6 +37,8 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+# A barra de progresso do PowerShell 5.1 deixa downloads e extracoes muito mais lentos.
+$ProgressPreference = "SilentlyContinue"
 
 if (-not $Verificar -and (Get-Process vodka -ErrorAction SilentlyContinue)) {
     Write-Host "[ERRO] O GTA VI (vodka.exe) esta aberto no momento!" -ForegroundColor Red
@@ -80,7 +82,48 @@ if ([string]::IsNullOrWhiteSpace($ResolvedTarget) -or -not (Test-Path $ResolvedT
     exit 1
 }
 
+if (-not (Test-Path -LiteralPath (Join-Path $ResolvedTarget "vodka.exe"))) {
+    Write-Host "[ERRO] Esta pasta nao tem o vodka.exe: $ResolvedTarget" -ForegroundColor Red
+    Write-Host "O Atualizar_ViceWaves.bat precisa ficar na pasta principal do VODKA. Nada foi alterado." -ForegroundColor Yellow
+    exit 1
+}
+
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# Troca varios arquivos como uma coisa so: se um falhar (antivirus, arquivo em uso, disco cheio),
+# os que ja tinham sido trocados voltam ao que eram e o jogador continua com a versao anterior inteira.
+function Install-FileSet {
+    param([array]$Itens, [string]$PastaCopia)
+
+    New-Item -ItemType Directory -Path $PastaCopia -Force | Out-Null
+    $feitos = @()
+    try {
+        $n = 0
+        foreach ($it in $Itens) {
+            $n++
+            $existia = Test-Path -LiteralPath $it.Para
+            $copia = Join-Path $PastaCopia ("{0}.bak" -f $n)
+            if ($existia) {
+                # Igual ao que ja esta la: nao mexe (inclusive no .bat que esta rodando agora).
+                if ((Get-FileHash -LiteralPath $it.De).Hash -eq (Get-FileHash -LiteralPath $it.Para).Hash) { continue }
+                Copy-Item -LiteralPath $it.Para -Destination $copia -Force
+            }
+            $feitos += @{ Para = $it.Para; Copia = $copia; Existia = $existia }
+            Copy-Item -LiteralPath $it.De -Destination $it.Para -Force
+        }
+    } catch {
+        $motivo = $_.Exception.Message
+        foreach ($f in $feitos) {
+            try {
+                if ($f.Existia) { Copy-Item -LiteralPath $f.Copia -Destination $f.Para -Force }
+                elseif (Test-Path -LiteralPath $f.Para) { Remove-Item -LiteralPath $f.Para -Force }
+            } catch {
+                Write-Host "[AVISO] Nao consegui desfazer: $($f.Para)" -ForegroundColor Yellow
+            }
+        }
+        throw "Nao consegui trocar os arquivos ($motivo). A versao anterior foi restaurada."
+    }
+}
 
 # ---------------------------------------------------------------- MOD
 function Update-Mod {
@@ -96,15 +139,13 @@ function Update-Mod {
     try {
         $Release = Invoke-RestMethod -Uri $ApiUrl -Headers @{ "User-Agent" = "ViceWaves-Updater" }
     } catch {
-        Write-Host "[ERRO] Nao foi possivel consultar o GitHub Releases: $($_.Exception.Message)" -ForegroundColor Red
-        exit 1
+        throw "Nao foi possivel consultar o GitHub Releases: $($_.Exception.Message)"
     }
 
     $LatestTag = [string]$Release.tag_name
     $LatestVer = ($LatestTag -replace '^v', '').Trim()
     if ([string]::IsNullOrWhiteSpace($LatestVer)) {
-        Write-Host "[ERRO] Release encontrada sem tag de versao valida." -ForegroundColor Red
-        exit 1
+        throw "Release encontrada sem tag de versao valida."
     }
 
     if ($Verificar) {
@@ -117,11 +158,17 @@ function Update-Mod {
         Write-Host "[OK] Mod ja esta na versao mais recente (v$LatestVer)!" -ForegroundColor Green
         return
     }
+    # Versao local MAIOR que a do GitHub (teste/ainda nao publicada): nunca rebaixar sem pedido.
+    $vLocal = $null; $vNova = $null
+    if (-not $Force -and [version]::TryParse($LocalVer, [ref]$vLocal) -and [version]::TryParse($LatestVer, [ref]$vNova) -and $vLocal -gt $vNova) {
+        Write-Host "[OK] A versao instalada (v$LocalVer) e mais nova que a do GitHub (v$LatestVer). Nada a fazer." -ForegroundColor Green
+        Write-Host "     Para voltar a versao do GitHub mesmo assim, use -Force." -ForegroundColor Yellow
+        return
+    }
 
     $ZipAsset = $Release.assets | Where-Object { $_.name -like "ViceWaves-v*-windows-x64.zip" } | Select-Object -First 1
     if (-not $ZipAsset) {
-        Write-Host "[ERRO] Arquivo ViceWaves-v*-windows-x64.zip nao encontrado na release v$LatestVer." -ForegroundColor Red
-        exit 1
+        throw "Arquivo ViceWaves-v*-windows-x64.zip nao encontrado na release v$LatestVer."
     }
     $ShaAsset = $Release.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
 
@@ -145,7 +192,11 @@ function Update-Mod {
                     throw "Falha na verificacao SHA-256 ($ActualHash != $ExpectedHash). Atualizacao abortada por seguranca."
                 }
                 Write-Host "[OK] Integridade verificada (SHA-256)." -ForegroundColor Green
+            } else {
+                throw "SHA256SUMS.txt nao cita $($ZipAsset.name). Atualizacao abortada por seguranca."
             }
+        } else {
+            Write-Host "[AVISO] A release nao traz SHA256SUMS.txt; seguindo sem conferir o arquivo." -ForegroundColor Yellow
         }
 
         $ExtractDir = Join-Path $TmpRoot "extracted"
@@ -166,28 +217,29 @@ function Update-Mod {
         $LibDir = Join-Path $ScriptsDir "lib"
         New-Item -ItemType Directory -Path $PluginsDir, $ScriptsDir, $LibDir -Force | Out-Null
 
-        Copy-Item -LiteralPath (Join-Path $PayloadRoot "dist\plugins\vicewaves_audio.asi") -Destination (Join-Path $PluginsDir "vicewaves_audio.asi") -Force
-        Copy-Item -LiteralPath (Join-Path $PayloadRoot "luau\vicewaves.luau") -Destination (Join-Path $ScriptsDir "vicewaves.luau") -Force
-        $NewClubDancers = Join-Path $PayloadRoot "luau\vicewaves_club_dancers.luau"
-        if (Test-Path $NewClubDancers) {
-            Copy-Item -LiteralPath $NewClubDancers -Destination (Join-Path $ScriptsDir "vicewaves_club_dancers.luau") -Force
+        $NewUpdater = Join-Path $PayloadRoot "tools\update-vicewaves.ps1"
+        $Itens = @()
+        foreach ($par in @(
+            @("dist\plugins\vicewaves_audio.asi", (Join-Path $PluginsDir "vicewaves_audio.asi"), $true),
+            @("luau\vicewaves.luau", (Join-Path $ScriptsDir "vicewaves.luau"), $true),
+            @("luau\vicewaves_club_dancers.luau", (Join-Path $ScriptsDir "vicewaves_club_dancers.luau"), $false),
+            @("luau\lib\vicewaves_bridge.luau", (Join-Path $LibDir "vicewaves_bridge.luau"), $false),
+            @("tools\update-vicewaves.ps1", (Join-Path $ScriptsDir "vicewaves_updater.ps1"), $false),
+            @("Atualizar_ViceWaves.bat", (Join-Path $ResolvedTarget "Atualizar_ViceWaves.bat"), $false)
+        )) {
+            $de = Join-Path $PayloadRoot $par[0]
+            if (Test-Path -LiteralPath $de) {
+                $Itens += @{ De = $de; Para = $par[1] }
+            } elseif ($par[2]) {
+                throw "Estrutura do ZIP invalida: $($par[0]) nao encontrado."
+            }
         }
+        Install-FileSet -Itens $Itens -PastaCopia (Join-Path $TmpRoot "anterior")
+
         # Remove eventual script de testes/scanner de versoes antigas
         $OldTelaoScanner = Join-Path $ScriptsDir "vicewaves_telao_scanner.luau"
         if (Test-Path -LiteralPath $OldTelaoScanner) {
             Remove-Item -LiteralPath $OldTelaoScanner -Force -ErrorAction SilentlyContinue
-        }
-        $NewBridge = Join-Path $PayloadRoot "luau\lib\vicewaves_bridge.luau"
-        if (Test-Path $NewBridge) {
-            Copy-Item -LiteralPath $NewBridge -Destination (Join-Path $LibDir "vicewaves_bridge.luau") -Force
-        }
-        $NewUpdater = Join-Path $PayloadRoot "tools\update-vicewaves.ps1"
-        if (Test-Path $NewUpdater) {
-            Copy-Item -LiteralPath $NewUpdater -Destination (Join-Path $ScriptsDir "vicewaves_updater.ps1") -Force
-        }
-        $NewBat = Join-Path $PayloadRoot "Atualizar_ViceWaves.bat"
-        if (Test-Path $NewBat) {
-            Copy-Item -LiteralPath $NewBat -Destination (Join-Path $ResolvedTarget "Atualizar_ViceWaves.bat") -Force
         }
         Set-Content -LiteralPath $VerFile -Value $LatestVer -Encoding ASCII
         $script:NovoAtualizador = if (Test-Path $NewUpdater) { Join-Path $ScriptsDir "vicewaves_updater.ps1" } else { "" }
@@ -296,13 +348,15 @@ function Update-Pack {
     }
 
     $drive = (Get-Item -LiteralPath $ScriptsDir).PSDrive
-    $needed = [double]$m.size_bytes * 2.05
-    if ($drive.Free -lt $needed) {
+    # Falta so o que ainda nao foi baixado, mais o espaco para extrair.
+    $baixado = if (Test-Path -LiteralPath $Part) { [double](Get-Item -LiteralPath $Part).Length } else { 0 }
+    $needed = [double]$m.size_bytes * 2.05 - $baixado
+    if ($null -ne $drive.Free -and $drive.Free -lt $needed) {
         throw ("Espaco insuficiente em $($drive.Name):\ (precisa de ~{0} GB livres, tem {1} GB)." -f [math]::Round($needed / 1GB, 1), [math]::Round($drive.Free / 1GB, 1))
     }
 
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
-    if (-not $curl) { throw "curl.exe nao encontrado (Windows 10 1803+ tem). Baixe manualmente: $($m.page)" }
+    if (-not $curl) { throw "curl.exe nao encontrado (Windows 10 1803+ tem). Baixe o pack manualmente pelo link do Discord." }
 
     $jaCompleto = (Test-Path -LiteralPath $Part) -and ((Get-Item -LiteralPath $Part).Length -eq [int64]$m.size_bytes)
     if ($jaCompleto) {
@@ -376,7 +430,16 @@ function Update-Pack {
 }
 
 $script:NovoAtualizador = ""
-if (-not $SoPack) { Update-Mod }
+$script:ModFalhou = $false
+if (-not $SoPack) {
+    try {
+        Update-Mod
+    } catch {
+        $script:ModFalhou = $true
+        Write-Host "[ERRO] Mod: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "       Nada foi perdido: o mod que voce ja tinha continua instalado. Tente de novo mais tarde." -ForegroundColor Yellow
+    }
+}
 if (-not $SemPack -and -not $Verificar -and $script:NovoAtualizador -and (Test-Path -LiteralPath $script:NovoAtualizador)) {
     # O mod acabou de trazer um atualizador novo: o pack e feito por ele (com as correcoes dele), nao por este.
     $argsPack = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $script:NovoAtualizador, "-Target", $ResolvedTarget, "-SoPack")
@@ -396,3 +459,4 @@ if (-not $SemPack) {
         exit 2
     }
 }
+if ($script:ModFalhou) { exit 1 }

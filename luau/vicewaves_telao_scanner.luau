@@ -1,7 +1,7 @@
 --!strict
 -- ViceWaves — NINE1NINE Luzes Nativas 8 zonas (`F8`, AUTO-ON Modo 1 Hora + Momento!)
 -- Controla os feixes volumetricos, LEDs e coronas REAIS via `vicewaves_audio.asi` (7 hooks, 8 zonas)
--- SEM luzes artificiais `DRAW_LIGHT_WITH_RANGE` + Teletransporte (`Ctrl+F8`) + Mapeador JSON (`F9`).
+-- SEM luzes artificiais `DRAW_LIGHT_WITH_RANGE` + Teletransporte (`Ctrl+F8`) + Mapeador JSON (`Ctrl+F9`).
 
 local ROT_ORDER_ZYX = 2
 local RAY_RANGE = 32.0
@@ -336,7 +336,8 @@ end
 
 vise.on_tick(function(dt)
     if type(vise.input) == "table" and type(vise.input.just_pressed) == "function" then
-        if vise.input.just_pressed("F9") then
+        -- Ctrl+F9: o F9 sozinho e do medidor de desempenho do VODKA, e abrir o medidor disparava o scan.
+        if vise.input.just_pressed("F9") and type(vise.input.is_down) == "function" and vise.input.is_down("CTRL") then
             pcall(run_scan)
         end
         if vise.input.just_pressed("F8") then
@@ -360,4 +361,4 @@ vise.on_unload(function(_reason)
 end)
 
 sync_native_club_light_mode(light_mode)
-log_msg("Luzes Nativas 8 zonas AUTO-ON Modo 1 (sem luzes artificiais, F8) + TP NINE1NINE (Ctrl+F8) + Mapa JSON (F9) carregados")
+log_msg("Luzes Nativas 8 zonas AUTO-ON Modo 1 (sem luzes artificiais, F8) + TP NINE1NINE (Ctrl+F8) + Mapa JSON (Ctrl+F9) carregados")

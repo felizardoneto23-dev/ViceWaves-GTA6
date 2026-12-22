@@ -35,7 +35,8 @@ use vise_abi::{
 };
 
 const PLUGIN_NAME: &[u8] = b"ViceWaves Audio";
-const PLUGIN_VERSION: &[u8] = b"0.7.1";
+/// Vem do `Cargo.toml`: um lugar so para trocar a cada versao.
+const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
@@ -110,7 +111,7 @@ fn lock_state() -> MutexGuard<'static, Option<PluginState>> {
     })
 }
 
-fn queue_error(msg: String) {
+pub(crate) fn queue_error(msg: String) {
     let mut q = PENDING_ERRORS.lock().unwrap_or_else(|p| {
         PENDING_ERRORS.clear_poison();
         p.into_inner()
@@ -497,7 +498,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
         out.abi_major = VISE_ABI_MAJOR;
         out.abi_minor = VISE_ABI_MINOR_MIN;
         out.name = ViseStrView::from_bytes(PLUGIN_NAME);
-        out.version = ViseStrView::from_bytes(PLUGIN_VERSION);
+        out.version = ViseStrView::from_bytes(PLUGIN_VERSION.as_bytes());
         out.author = ViseStrView::from_bytes(PLUGIN_AUTHOR);
     }
 
@@ -636,7 +637,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
     host_ref.log_msg(
         VISE_LOG_INFO,
         &format!(
-            "ViceWaves Audio v0.7.1 inicializado (ABI {}.{}, events={}) | pastas: {}",
+            "ViceWaves Audio v{PLUGIN_VERSION} inicializado (ABI {}.{}, events={}) | pastas: {}",
             host_ref.abi_major,
             host_ref.abi_minor,
             has_events,
@@ -650,6 +651,7 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
 pub extern "C" fn vise_plugin_shutdown(host: *const ViseHostApiV11) {
     ffi_guard("vise_plugin_shutdown", (), || {
         native_meta::uninstall();
+        mood::stop_energy_scan();
         let taken = lock_state().take();
         if let Some(mut st) = taken {
             if !host.is_null() {
@@ -692,13 +694,13 @@ pub extern "C" fn vise_plugin_shutdown(host: *const ViseHostApiV11) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Tests below share the global error queue; run them one at a time.
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    fn serial() -> MutexGuard<'static, ()> {
+    pub(crate) fn serial() -> MutexGuard<'static, ()> {
         TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
     }
 

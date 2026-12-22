@@ -226,7 +226,6 @@ struct SpatialControl {
     dj_mix_in_len_bits: AtomicU32,
     energy_dip_ready: AtomicU32,
     heartbeat: AtomicU64,
-    crash_glitch_seq: AtomicU32,
 }
 
 impl SpatialControl {
@@ -255,7 +254,6 @@ impl SpatialControl {
             dj_mix_in_len_bits: AtomicU32::new(0.0f32.to_bits()),
             energy_dip_ready: AtomicU32::new(0),
             heartbeat: AtomicU64::new(0),
-            crash_glitch_seq: AtomicU32::new(0),
         }
     }
 
@@ -391,14 +389,6 @@ impl SpatialControl {
 
     fn load_heartbeat(&self) -> u64 {
         self.heartbeat.load(Ordering::Relaxed)
-    }
-
-    fn trigger_crash_glitch(&self) {
-        self.crash_glitch_seq.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn load_crash_glitch_seq(&self) -> u32 {
-        self.crash_glitch_seq.load(Ordering::Relaxed)
     }
 
     fn set_vocal_pocket(&self, depth: f32) {
@@ -935,42 +925,6 @@ const VOICE_OVER_DUCK_LEVEL: f32 = 0.35;
 const SCENE_HANDOVER_FADE_SECS: f64 = 1.6;
 /// Depois de o jogador escolher uma radio, o DJ espera isso antes de trocar a musica por cena.
 const SCENE_RESPECT_TUNE_SECS: f64 = 20.0;
-/// Duracao total do "engasgo" do som numa batida forte.
-const CRASH_DIP_SECS: f32 = 0.9;
-
-/// Double electrical cutout + FM static envelope for a `0.48s` car-crash radio glitch.
-/// Returns `(music_gain, static_level)` for normalized `t` in `0.0..=1.0`.
-#[inline]
-fn crash_glitch_envelope(t: f32) -> (f32, f32) {
-    if !(0.0..=1.0).contains(&t) {
-        return (1.0, 0.0);
-    }
-    if t < 0.14 {
-        (0.06, 0.24)
-    } else if t < 0.32 {
-        (0.76, 0.08)
-    } else if t < 0.52 {
-        (0.12, 0.20)
-    } else {
-        let u = smoothstep01((t - 0.52) / 0.48);
-        (0.12 + 0.88 * u, 0.14 * (1.0 - u))
-    }
-}
-
-/// Curva do engasgo: cai rapido (0,08 s) ate 35%, segura um pouco e volta suave.
-fn crash_dip_curve(t: f32) -> f32 {
-    const LOW: f32 = 0.35;
-    if !(0.0..CRASH_DIP_SECS).contains(&t) {
-        return 1.0;
-    }
-    if t < 0.08 {
-        1.0 - (1.0 - LOW) * (t / 0.08)
-    } else if t < 0.25 {
-        LOW
-    } else {
-        LOW + (1.0 - LOW) * smoothstep01((t - 0.25) / (CRASH_DIP_SECS - 0.25))
-    }
-}
 /// ...em uma descida suave dessa duracao...
 /// (1,5 s: descida que se percebe, como mesa de radio; com 0,8 s a voz parecia entrar de uma vez)
 const VOICE_OVER_FADE_SECS: f64 = 1.5;
@@ -1088,6 +1042,7 @@ impl AirJumpTracker {
         });
     }
 
+    #[cfg(test)]
     fn is_crash_suppressed(&self, now: f64) -> bool {
         now < self.crash_suppress_until
     }
@@ -2035,12 +1990,6 @@ struct SpatialSource<S> {
     fm_hp: f32,
     fm_lp: f32,
     pending_right: Option<f32>,
-    last_glitch_seq: u32,
-    glitch_frames_left: u32,
-    glitch_total_frames: u32,
-    glitch_rng: u32,
-    glitch_lp: f32,
-    glitch_hp: f32,
     sidechain_ctrl: Option<Arc<SpatialControl>>,
     out_voice_env: f32,
     smooth_vocal_pocket: f32,
@@ -2077,7 +2026,6 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
         let out_ch = 2;
         let sr = inner.sample_rate();
         let (p0, m0, g0, _mode0, rev0) = ctrl.load_full();
-        let init_glitch_seq = ctrl.load_crash_glitch_seq();
         ctrl.set_pos(start_offset_secs);
         ctrl.set_local_pos(0.0);
         ctrl.set_energy_dip_ready(false);
@@ -2135,12 +2083,6 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             fm_hp: 0.0,
             fm_lp: 0.0,
             pending_right: None,
-            last_glitch_seq: init_glitch_seq,
-            glitch_frames_left: 0,
-            glitch_total_frames: 0,
-            glitch_rng: 0x5EED_C4A5,
-            glitch_lp: 0.0,
-            glitch_hp: 0.0,
             sidechain_ctrl: None,
             out_voice_env: 0.0,
             smooth_vocal_pocket: 0.0,
@@ -3016,35 +2958,6 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             }
         }
 
-        // Audible car-crash radio stutter + bandpass FM static (`engasgo com chiado`).
-        let seq = self.ctrl.load_crash_glitch_seq();
-        if seq != self.last_glitch_seq {
-            self.last_glitch_seq = seq;
-            if target_mode == 0 {
-                self.glitch_total_frames = ((self.sample_rate.max(8_000) as f32) * 0.48) as u32;
-                self.glitch_frames_left = self.glitch_total_frames;
-            }
-        }
-        if self.glitch_frames_left > 0 && self.glitch_total_frames > 0 {
-            let t = 1.0 - (self.glitch_frames_left as f32 / self.glitch_total_frames as f32);
-            let (stutter_g, static_lvl) = crash_glitch_envelope(t);
-            let mut s = self.glitch_rng;
-            s ^= s << 13;
-            s ^= s >> 17;
-            s ^= s << 5;
-            self.glitch_rng = s;
-            let white = ((s & 0xFFFF) as f32 / 32_768.0) - 1.0;
-            let hp_a = one_pole_alpha(1_100.0, self.sample_rate);
-            let lp_a = one_pole_alpha(4_800.0, self.sample_rate);
-            self.glitch_hp += hp_a * (white - self.glitch_hp);
-            let bp_in = white - self.glitch_hp;
-            self.glitch_lp += lp_a * (bp_in - self.glitch_lp);
-            let st = self.glitch_lp * static_lvl;
-            norm_l = soft_limit(norm_l * stutter_g + st);
-            norm_r = soft_limit(norm_r * stutter_g + st * 0.92);
-            self.glitch_frames_left -= 1;
-        }
-
         // Organic weak-signal FM static for tunnels, underground garages, severe storms & dial retuning.
         // Bypassed in ClubPA Mode 1 (nightclub sound systems are never affected by FM reception).
         let target_fm = if target_mode == 1 {
@@ -3657,10 +3570,7 @@ struct EngineState {
     scene_handover_fade: bool,
     /// Energia medida de cada faixa de radio (clima por hora e tempo).
     track_energy: crate::mood::EnergyMap,
-    /// Inicio do "engasgo" do som apos uma batida forte.
-    crash_dip_at: Option<f64>,
     air_jump: AirJumpTracker,
-    last_crash_pulse: u64,
     last_crash_at_secs: f64,
     /// Entrada suave da voz por cima da musica: (de, para, inicio, duracao) do abaixar da musica.
     dj_duck_ramp: Option<(f32, f32, f64, f64)>,
@@ -3861,9 +3771,7 @@ impl EngineState {
             wanted_clear_since_secs: None,
             in_active_chase_scene: false,
             scene_handover_fade: false,
-            crash_dip_at: None,
             air_jump: AirJumpTracker::default(),
-            last_crash_pulse: 0,
             last_crash_at_secs: -999.0,
             dj_duck_ramp: None,
             pending_voice_play_at: None,
@@ -4346,6 +4254,7 @@ impl EngineState {
 
     fn reset_audio_device(&mut self) {
         self.sink = None;
+        self.outgoing_sink = None; // presa na saida antiga: nunca mais tocaria nem terminaria
         self.vinheta_sink = None;
         self.neighbor_sink = None;
         self.neighbor_key = None;
@@ -4368,7 +4277,15 @@ impl EngineState {
             self.last_heartbeat_at = Instant::now();
             return false;
         }
-        if self.sink.is_none() || self.sink.as_ref().map(|s| s.is_paused()).unwrap_or(true) {
+        // A placa sumiu bem na troca de faixa (fone Bluetooth/USB desligado): nao ha sink nem saida.
+        // Antes isso contava como "sem musica" e a radio ficava muda ate escolher outra estacao.
+        let device_lost = self.stream.is_none()
+            && self.sink.is_none()
+            && self.active_station_idx.is_some()
+            && !self.is_effectively_paused();
+        if !device_lost
+            && (self.sink.is_none() || self.sink.as_ref().map(|s| s.is_paused()).unwrap_or(true))
+        {
             // Paused / no music sink: the callback is legitimately silent. Keep the stall timer
             // fresh so un-pausing (menu, leaving/entering a car via `SetDuck`) is never mistaken
             // for a WASAPI stall that tears down and rebuilds the output device.
@@ -4383,6 +4300,11 @@ impl EngineState {
         let Some(sidx) = self.active_station_idx else {
             return false;
         };
+        if self.stations.get(sidx).map(|s| s.is_live).unwrap_or(false) {
+            // Radio ao vivo nao tem faixa para retomar: reabre a saida e reconecta.
+            self.reset_audio_device();
+            return self.play_live_station(sidx, false);
+        }
         let (mode, track) = {
             let Some(st) = self.stations.get(sidx) else {
                 return false;
@@ -4531,24 +4453,8 @@ impl EngineState {
     }
 
     /// Ganho do "engasgo" da batida (1.0 = normal).
-    fn crash_dip_gain(&self) -> f32 {
-        match self.crash_dip_at {
-            Some(t) => crash_dip_curve((self.now_secs() - t) as f32),
-            None => 1.0,
-        }
-    }
-
-    fn tick_crash_dip(&mut self) {
-        if let Some(t) = self.crash_dip_at {
-            if self.now_secs() - t >= CRASH_DIP_SECS as f64 {
-                self.crash_dip_at = None;
-            }
-            self.sync_spatial_controls();
-        }
-    }
-
     fn sync_spatial_controls(&self) {
-        let main_gain = self.duck * self.music_dj_duck * self.crash_dip_gain();
+        let main_gain = self.duck * self.music_dj_duck;
         let is_podcast = self
             .active_station_idx
             .and_then(|i| self.stations.get(i))
@@ -5331,7 +5237,7 @@ impl EngineState {
 
             let slow_mo_cinematic = self.game_ctx.stunt_jump || self.game_ctx.slow_mo;
 
-            // 2. Smart Reactions Without Cutting Music (AirJump, Crash only — speakers & headphones
+            // 2. Smart Reactions Without Cutting Music (AirJump only — speakers & headphones
             // keep the active station's own DJ voice between tracks instead of injecting `_smart` voices mid-song).
             if self.smart_radio_enabled
                 && !slow_mo_cinematic
@@ -5352,14 +5258,6 @@ impl EngineState {
                 ) {
                     self.air_jump.consume_ready();
                     if self.start_smart_vinheta(VinhetaContext::AirJump, 0.28, None) {
-                        self.last_smart_reaction_secs = now;
-                        return true;
-                    }
-                } else if self.game_ctx.crash_pulse > self.last_crash_pulse && self.game_ctx.in_vehicle {
-                    self.last_crash_pulse = self.game_ctx.crash_pulse;
-                    if !self.air_jump.is_crash_suppressed(now)
-                        && self.start_smart_vinheta(VinhetaContext::Crash, 0.28, None)
-                    {
                         self.last_smart_reaction_secs = now;
                         return true;
                     }
@@ -6492,10 +6390,8 @@ impl EngineState {
             }
         }
         if ctx.in_vehicle && ctx.crash_pulse != self.game_ctx.crash_pulse {
+            // Batida nao mexe no som (pedido do autor): so evita comentario de salto logo depois.
             self.last_crash_at_secs = now;
-            // Batida real: duplo engasgo com chiado FM + leve afundada na musica.
-            self.crash_dip_at = Some(now);
-            self.spatial.trigger_crash_glitch();
         }
         if let Some(landed) = self.air_jump.update(
             ctx.in_vehicle,
@@ -6522,9 +6418,6 @@ impl EngineState {
             }
         } else {
             self.headphones_since_secs = None;
-        }
-        if !ctx.in_vehicle {
-            self.last_crash_pulse = ctx.crash_pulse;
         }
         if ctx.hour >= 0 {
             native_meta::set_club_game_hour(ctx.hour);
@@ -6571,6 +6464,11 @@ impl EngineState {
             .active_station_idx
             .and_then(|i| self.stations.get(i))
             .map(|s| s.id.clone());
+        let prev_track = self
+            .active_station_idx
+            .and_then(|i| self.stations.get(i))
+            .and_then(|s| s.tracks.get(self.track_index))
+            .map(|t| t.path.clone());
         self.save_current_progress();
         let unpacked = crate::stations::unpack_dropped_packs(&self.stations_dir);
         crate::stations::sync_clubs_json(&self.scripts_dir, &self.stations_dir);
@@ -6589,6 +6487,19 @@ impl EngineState {
         self.active_station_idx = prev_id
             .as_deref()
             .and_then(|id| self.stations.iter().position(|s| s.id == id));
+        // Musicas novas/removidas mudam a ordem: o indice antigo apontaria para outra faixa
+        // (o "proxima" pulava para o lugar errado). Reencontra a que esta tocando pelo arquivo.
+        if let (Some(i), Some(path)) = (self.active_station_idx, prev_track) {
+            if let Some(pos) = self.stations[i].tracks.iter().position(|t| t.path == path) {
+                self.track_index = pos;
+            }
+        }
+        // Guardava indices da lista antiga de estacoes.
+        self.neighbor_memory.clear();
+        if prev_id.is_some() && self.active_station_idx.is_none() {
+            // A pasta da estacao que tocava foi apagada: sem isto a musica seguia sem dono.
+            self.stop_playback(true);
+        }
         // Force header & tile surfaces to refresh cleanly
         self.last_header_key.clear();
         for k in &mut self.last_tile_keys {
@@ -7626,6 +7537,22 @@ fn audio_thread_main(
             if is_live && engine.poll_live_meta() {
                 dirty = true;
             }
+            // Mesma rede de seguranca das estacoes locais: a saida de som do Windows caiu/trocou.
+            if is_live && !engine.is_effectively_paused() {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    engine.recover_stalled_audio_if_needed()
+                })) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        recovered = true;
+                        dirty = true;
+                    }
+                    Err(_) => {
+                        engine.last_error = Some("Erro recuperado na radio ao vivo".into());
+                        dirty = true;
+                    }
+                }
+            }
             let has_tracks = engine
                 .stations
                 .get(sidx)
@@ -7724,7 +7651,6 @@ fn audio_thread_main(
         if !engine.vm_suspended_paused {
             engine.advance_listen_clock();
             engine.tick_voice_entry();
-            engine.tick_crash_dip();
             engine.tick_neighbor();
         } else {
             engine.last_listen_tick = Instant::now();
@@ -9698,33 +9624,6 @@ mod tests {
             pan_r > pan_l * 0.45 && pan_l > pan_r,
             "expected hard-left source folded toward mono point source (L={pan_l:.4}, R={pan_r:.4})"
         );
-    }
-
-    #[test]
-    fn crash_glitch_stutters_music_and_injects_fm_static() {
-        let (g0, s0) = crash_glitch_envelope(0.05);
-        assert!(g0 < 0.15 && s0 > 0.15, "first cutout must duck and hiss");
-        let (g1, s1) = crash_glitch_envelope(0.20);
-        assert!(g1 > 0.65 && s1 < s0, "brief stutter recovery expected");
-        let (g2, s2) = crash_glitch_envelope(0.40);
-        assert!(g2 < 0.20 && s2 > 0.15, "second cutout must duck and hiss");
-        let (g_end, s_end) = crash_glitch_envelope(1.0);
-        assert!((g_end - 1.0).abs() < 1e-4 && s_end.abs() < 1e-4);
-
-        // Silent input + glitch triggered mid-stream -> outputs genuine audible FM static
-        let sr = 48_000u32;
-        let ctrl = Arc::new(SpatialControl::new());
-        ctrl.set_full(0.0, 0.0, 1.0, 0, 0.0);
-        let data = vec![0.0f32; sr as usize * 2];
-        let mut src = SpatialSource::new(VecStereoSource::new(data, sr), Arc::clone(&ctrl), 0.0, 1.0, false);
-        let _warmup: Vec<f32> = src.by_ref().take(64).collect();
-        ctrl.trigger_crash_glitch();
-        let out: Vec<f32> = src.collect();
-        let first_window = &out[..((sr as f32 * 0.10) as usize * 2)];
-        let rms = (first_window.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>()
-            / first_window.len() as f64)
-            .sqrt() as f32;
-        assert!(rms > 0.02, "expected audible FM static on crash glitch, got rms={rms:.5}");
     }
 
     #[test]
