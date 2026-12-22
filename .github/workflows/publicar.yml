@@ -50,6 +50,8 @@ jobs:
           [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding $false))
       - name: Testar, compilar e empacotar
         run: .\tools\build-release.ps1 -Version $env:VERSAO
+      - name: Testar o atualizador como um jogador
+        run: .\tools\testar-atualizador.ps1 -Version $env:VERSAO
       - uses: actions/upload-artifact@v4
         with:
           name: ViceWaves-${{ inputs.versao }}

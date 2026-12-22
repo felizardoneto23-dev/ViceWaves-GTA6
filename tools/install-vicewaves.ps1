@@ -158,14 +158,14 @@ if (Test-Path $StationsSrc) {
 # 4. Garante enable_overlay = true no vise.ini
 $ViseIni = Join-Path $ResolvedTarget "vise.ini"
 if (Test-Path $ViseIni) {
-    $ini = Get-Content -LiteralPath $ViseIni -Raw
+    $ini = [IO.File]::ReadAllText($ViseIni)
     if ($ini -notmatch 'enable_overlay\s*=\s*true') {
         if ($ini -match 'enable_overlay\s*=\s*false') {
             $ini = $ini -replace 'enable_overlay\s*=\s*false', 'enable_overlay = true'
         } else {
             $ini = $ini.TrimEnd() + "`nenable_overlay = true`n"
         }
-        Set-Content -LiteralPath $ViseIni -Value $ini -Encoding UTF8
+        [IO.File]::WriteAllText($ViseIni, $ini, (New-Object Text.UTF8Encoding $false))   # sem BOM
         Write-Host "[OK] enable_overlay = true ativado no vise.ini" -ForegroundColor Green
     }
 }

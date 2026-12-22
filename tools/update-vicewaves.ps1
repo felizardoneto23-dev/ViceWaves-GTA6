@@ -286,6 +286,14 @@ function Get-PackManifest {
     return $m
 }
 
+# O Google Drive responde com uma pagina (sem erro) quando o limite de downloads do dia acaba.
+# Se isso ficasse no .part, o proximo download continuaria por cima dela e o pack sairia estragado.
+function Test-InicioZip {
+    param([string]$Caminho)
+    $fs = [IO.File]::OpenRead($Caminho)
+    try { return ($fs.ReadByte() -eq 0x50 -and $fs.ReadByte() -eq 0x4B) } finally { $fs.Dispose() }
+}
+
 function Update-Pack {
     Write-Host ""
     $src = Find-PackManifestSource
@@ -347,6 +355,10 @@ function Update-Pack {
         Remove-Item -LiteralPath $Part -Force
     }
 
+    if ((Test-Path -LiteralPath $Part) -and -not (Test-InicioZip $Part)) {
+        Remove-Item -LiteralPath $Part -Force   # sobra de um download que nao era o pack
+    }
+
     $drive = (Get-Item -LiteralPath $ScriptsDir).PSDrive
     # Falta so o que ainda nao foi baixado, mais o espaco para extrair.
     $baixado = if (Test-Path -LiteralPath $Part) { [double](Get-Item -LiteralPath $Part).Length } else { 0 }
@@ -365,6 +377,10 @@ function Update-Pack {
         Write-Host "Baixando o pack (retomavel se a internet cair)..." -ForegroundColor Cyan
         & $curl.Source -L -C - --fail --retry 5 --retry-delay 3 -o $Part ([string]$m.url)
         if ($LASTEXITCODE -ne 0) { throw "Download falhou (curl codigo $LASTEXITCODE). Rode de novo para continuar de onde parou." }
+        if (-not (Test-InicioZip $Part)) {
+            Remove-Item -LiteralPath $Part -Force
+            throw "O Google Drive nao entregou o pack agora (limite de downloads do dia ou link fora do ar). Tente de novo mais tarde ou baixe pelo botao do canal #baixar-packs."
+        }
     }
 
     $got = (Get-Item -LiteralPath $Part).Length

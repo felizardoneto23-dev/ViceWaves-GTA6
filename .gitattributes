@@ -1,0 +1,2 @@
+# O Atualizar_ViceWaves.bat troca a si mesmo enquanto roda: precisa ter sempre os mesmos bytes (CRLF).
+*.bat text eol=crlf
