@@ -23,6 +23,12 @@ int main(int c,char**v){
   struct{float r;int q;uint8_t in;}par={0,1,0};
   float ss[]={0.25f,0.5f,1,1.5f,2,4};
   for(int k=0;k<6;k++) for(float d=0;d<=70;d+=0.25f){ float m2=scale(ss[k],d,0); printf("D %g %g %.7g %.7g\n",ss[k],d,m2,att(m2,&par)); }
+  /* posicao guardada em pedaco + quadrado do mapa (0x04DC3790) */
+  void (MS*mundo)(void*,void*)=(void*)(B+0x04DC3790);
+  srand(3);
+  for(int it=0;it<500;it++){ _Alignas(16) float in[4],out[4]; short c2[2]={(short)(rand()%600-300),(short)(rand()%600-300)};
+    for(int k=0;k<3;k++) in[k]=(rand()/(float)RAND_MAX-0.5f)*32; memcpy(in+3,c2,4); mundo(in,out);
+    printf("P %.9g %.9g %.9g %d %d %.9g %.9g %.9g\n",in[0],in[1],in[2],c2[0],c2[1],out[0],out[1],out[2]); }
   /* mistura fechado/aberto 0x051729D0: voz e som de mentira */
   uint8_t*P=calloc(1,0x9000),*snd=calloc(1,0x1000),*voz=calloc(1,0x1000);
   *(uint64_t*)(img+0x0AB73AA0)=(uint64_t)P; *(uint32_t*)(img+0x0AB73A8C)=0x700; *(uint32_t*)(img+0x0AB73A88)=0x400; *(uint32_t*)(img+0x0764E82C)=0;

@@ -606,6 +606,11 @@
 		G.veh = nil
 		carros = linha(cx, cy, 77, 1, 0.0, -9.0, 400, "aa")
 		rua(4)
+		-- o som do carro dele, por fora, foi aprovado no jogo: os numeros do jogo nao entram nele sozinhos
+		ok(duck().acoustic_mode == 0 and duck().auto_pause == false and duck().factor > 0.1, "mexeu no som aprovado do carro do jogador")
+		Guard.own_game = true
+		ini = G.t
+		rua(4)
 		ok(conta("car_ears", ini) >= 6 and conta("car_ears", ini) <= 10, "posicao do jogador: " .. conta("car_ears", ini))
 		local f = duck()
 		ok(f.acoustic_mode == 6 and f.native_lpf == 400 and f.eq0_hz == 90 and f.eq0_db == 6 and f.native_lq == 0.71, "o carro fechado nao usou os cortes do jogo: modo " .. f.acoustic_mode)
@@ -668,6 +673,7 @@
 		ok(duck().factor > 0.78, "F10 baixa de perto: " .. duck().factor)
 		portable_emitter = nil
 		-- Pegar um carro que vinha tocando: continua na mesma radio. Cada carro com a sua.
+		Guard.own_game = false
 		local velho77, velho78 = wheel_by_slot[3], wheel_by_slot[4]
 		wheel_by_slot[3] = { station_id = "04", stock_hash = 77 } :: any
 		wheel_by_slot[4] = { station_id = "06", stock_hash = 78 } :: any
@@ -730,7 +736,7 @@
 			G.veh = nil
 			G.x -= 3
 			cidade(3)
-			ok(duck().acoustic_mode == 6 and sel() == "06" and duck().auto_pause == false, "volta " .. volta .. ": sai do carro e a radio mudou para " .. tostring(sel()))
+			ok(duck().acoustic_mode == 0 and sel() == "06" and duck().auto_pause == false, "volta " .. volta .. ": sai do carro e a radio mudou para " .. tostring(sel()))
 			G.veh = "npc1"
 			cidade(2)
 			ok(sel() == "06", "voltei para o mesmo carro e trocou")

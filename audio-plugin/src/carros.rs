@@ -98,6 +98,36 @@ pub fn shape_of(s: &[f32; 28], open: f32) -> Option<Shape> {
     })
 }
 
+/// O jogo guarda a posicao em pedacos: x, y e z perto do zero e, nos ultimos 4 bytes, o quadrado do
+/// mapa (dois numeros de 16 bits, 32 m cada). `0x04DC3790` faz esta mesma conta.
+pub fn world_pos(p: [f32; 3], cell: [i16; 2]) -> [f32; 3] {
+    [p[0] + f32::from(cell[0]) * 32.0, p[1] + f32::from(cell[1]) * 32.0, p[2]]
+}
+
+/// Por que um carro nao entrou na lista: sem veiculo, posicao ruim, sem ouvinte, longe, ajuste estranho.
+static SKIPPED: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+
+fn skip(why: usize) {
+    SKIPPED[why].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Resumo para o registro, no maximo um a cada cinco minutos (o primeiro depois de um minuto).
+pub fn health_line() -> Option<String> {
+    static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut next = NEXT.lock().unwrap_or_else(|p| p.into_inner());
+    let now = Instant::now();
+    let due = *next.get_or_insert(now + Duration::from_secs(60));
+    if now < due {
+        return None;
+    }
+    *next = Some(now + Duration::from_secs(300));
+    let n: Vec<String> = SKIPPED.iter().map(|c| c.load(Ordering::Relaxed).to_string()).collect();
+    Some(format!(
+        "ViceWaves carros (resumo): lidos={} sem_veiculo={} posicao={} sem_ouvinte={} longe={} ajuste={}",
+        SEEN.load(Ordering::Relaxed), n[0], n[1], n[2], n[3], n[4]
+    ))
+}
+
 /// Le a fonte de radio de um carro logo depois de o jogo atualiza-la (mesma thread).
 /// `voice_db` e o volume que o jogo pediu para a voz de fora (ja com o giro do motor);
 /// `sound` e o objeto de som, de onde sai a escala de alcance.
@@ -107,10 +137,12 @@ pub fn shape_of(s: &[f32; 28], open: f32) -> Option<Shape> {
 pub unsafe fn observe(emitter: usize, station: u32, voice_db: Option<f32>, sound: usize) {
     let veh = *((emitter + 0x3E8) as *const usize);
     if veh < 0x1_0000 || veh & 7 != 0 {
+        skip(0);
         return;
     }
-    let pos = *((veh + 0x70) as *const [f32; 3]);
+    let pos = world_pos(*((veh + 0x70) as *const [f32; 3]), *((veh + 0x7C) as *const [i16; 2]));
     if !pos.iter().all(|v| v.is_finite()) || pos.iter().map(|v| v * v).sum::<f32>() <= 1.0 {
+        skip(1);
         return;
     }
     let mut t = match TRACKER.try_lock() {
@@ -119,14 +151,21 @@ pub unsafe fn observe(emitter: usize, station: u32, voice_db: Option<f32>, sound
         Err(TryLockError::WouldBlock) => return,
     };
     let now = Instant::now();
-    let Some((ears, heard)) = t.ears else { return };
-    if now.saturating_duration_since(heard) > EARS_EXPIRE || dist2(&pos, &ears) > REACH * REACH {
+    let Some((ears, _)) = t.ears.filter(|e| now.saturating_duration_since(e.1) <= EARS_EXPIRE) else {
+        skip(2);
+        return;
+    };
+    if dist2(&pos, &ears) > REACH * REACH {
+        skip(3);
         return;
     }
     let open = *((emitter + 0x39C) as *const f32);
     let settings = *((emitter + 0x1C8) as *const usize);
     let shape = if settings >= 0x1_0000 { shape_of(&*((settings + 0x30) as *const [f32; 28]), open) } else { None };
-    let Some(mut shape) = shape else { return };
+    let Some(mut shape) = shape else {
+        skip(4);
+        return;
+    };
     // Quanto da voz e "de fora" (o jogo cruza com a de dentro ao entrar e sair do carro).
     let weight = *((emitter + 0x3CC) as *const f32);
     if weight.is_finite() && weight > 1e-4 {
@@ -290,7 +329,9 @@ mod tests {
             b
         };
         let mut veh = Box::new([0.0f32; 64]);
-        (veh[0x70 / 4], veh[0x74 / 4], veh[0x78 / 4]) = (103.0, 200.0, 5.0);
+        // Como no jogo: o carro em (-2253, -5278,5, 5) fica guardado em pedaco + quadrado do mapa.
+        (veh[0x70 / 4], veh[0x74 / 4], veh[0x78 / 4]) = (-13.0, 1.5, 5.0);
+        veh[0x7C / 4] = f32::from_bits(u32::from((-70i16) as u16) | u32::from((-165i16) as u16) << 16);
         let mut em = Box::new([0u64; 0x420 / 8]);
         let base = em.as_mut_ptr() as usize;
         unsafe {
@@ -302,12 +343,13 @@ mod tests {
             observe(base, 77, None, 0);
         }
         assert!(TRACKER.lock().unwrap().cars.is_empty(), "sem saber onde o jogador esta, nao guarda nada");
-        set_ears(100.0, 200.0, 5.0);
+        set_ears(-2256.0, -5278.5, 5.0);
         unsafe { observe(base, 77, Some(-7.0), 0) };
         let line = take_line().expect("um carro perto");
         let f: Vec<&str> = line.split('|').collect();
         assert_eq!(f.len(), 19, "{line}");
-        assert_eq!((f[0], f[3], f[4]), ("103.00", "77", "1"));
+        assert_eq!((f[0], f[3], f[4]), ("-2253.00", "77", "1"));
+        assert_eq!(f[1], "-5278.50");
         assert_eq!(f[6], "-13.02", "volume da voz (-7) com metade do peso (-6,02)");
         assert!(take_line().is_none(), "no maximo dez por segundo");
         // Longe demais: nao interessa.

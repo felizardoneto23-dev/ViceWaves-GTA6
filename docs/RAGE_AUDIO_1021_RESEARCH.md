@@ -123,7 +123,7 @@ O jogo tem **8** tabelas de fonte de radio (todas passam por `0x052682C0`): as 4
 
 | Campo da fonte | O que e |
 |---|---|
-| `+0x3E8` | veiculo (posicao em `veiculo + 0x70`) |
+| `+0x3E8` | veiculo; posicao em `+0x70` (x, y, z) **mais o quadrado do mapa** em `+0x7C`/`+0x7E` (i16, 32 m cada): `0x04DC3790` |
 | `+0x3D7` | radio ligado |
 | `+0x1C0` | estacao |
 | `+0x39C` | aberto, 0 a 1 (vem do componente `0x172FEB5A`, `+0x94`: portas, vidros, capota) |

@@ -458,6 +458,9 @@ extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
                     }
                 }
             }
+            if let Some(line) = carros::health_line() {
+                unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
+            }
             // Os carros com radio perto do jogador, como o proprio jogo os ve.
             if let Some(cars) = carros::take_line() {
                 if let Some(line) = carros::first_seen_line(&cars) {

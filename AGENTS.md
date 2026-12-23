@@ -165,3 +165,5 @@ Guia completo (passo a passo, headers Bink 2, mapa de zonas, armadilhas ja desca
 - `vicewaves.luau` esta com 258 KB; o limite do VISE e 262 KB. O proximo bloco grande precisa ir para outro arquivo.
 - **Radio de cada carro:** da rua sai so radio que esta na roda, no ponto do relogio dela (`advance_radio_clock`). `vicewaves:cars` leva `k`/`s` (carro e radio que tocam na rua); `Guard.heard` guarda por carro e `Guard.same_radio` passa o carro para ela na entrada (`AUDIO::_CHANGE_ENTITY_RADIO_STATION`), nunca em missao. Se o jogo recusar, vale a do mod ate a roda girar.
 - **Som dentro do carro:** `Guard.voices` (`[V]`, salvo em `som_por_carro`) vem desligado = limpo como o jogo. O modo acustico 0 sem numeros nao corta nada.
+- **Posicao de entidade na memoria e compactada** (`x + i16[+0x7C]*32`, `y + i16[+0x7E]*32`). Ler so x/y deixou a leitura dos carros morta no primeiro teste no jogo (23/12/2026). O registro agora diz: `ViceWaves carros (resumo)` e `ViceWaves rua`.
+- **Carro do jogador ouvido de fora:** `Guard.own_game = false`. O som do mod (portas, porta-malas) foi aprovado por ele no jogo; os numeros do jogo valem so para os carros dos outros.

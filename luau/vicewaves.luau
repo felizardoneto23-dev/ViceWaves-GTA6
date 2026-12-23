@@ -2233,6 +2233,7 @@ function Guard.box_seen(now: { number })
 	end
 end
 Guard.cars, Guard.cars_at, Guard.cars_live, Guard.ears_t = {}, -9.0, false, 0.0
+Guard.own_game = false -- o carro do jogador, por fora, fica com o som do mod: aprovado no jogo em 23/12/2026
 Guard.lq, Guard.hq = 0.0, 0.0
 function Guard.cars_read(text: any)
 	Guard.cars, Guard.cars_at = {}, Guard.clock
@@ -3648,6 +3649,7 @@ local function game_neighbor(dt: number, px: number, py: number, pz: number, own
 		local h = Guard.heard[c[19]]
 		emit_cmd({ action = "neighbor_play", key = c[19], x = c[1], y = c[2], station = if h ~= nil then h[1] else nil })
 		neighbor_sent_key = c[19]
+		vise.log(string.format("ViceWaves rua: carro %s a %.0f m (%.1f, %.1f), estacao 0x%08X, %d por perto", c[19], d, c[1], c[2], c[4], #Guard.cars))
 	end
 end
 
@@ -6028,7 +6030,7 @@ local function poll_game_state(dt: number)
 								local voice = if Guard.voices then Guard.voice_now(last_radio_veh) else Guard.VOICES.comum
 								veh_bass = math.floor(math.min(veh_bass * voice.trunk, 9.0) + 0.5)
 								-- `gc`: a fonte de radio desse carro no proprio jogo. Com ela, os numeros sao os dele.
-								local gc = Guard.car_at(vx, vy, vz)
+								local gc = if Guard.own_game then Guard.car_at(vx, vy, vz) else nil
 								local veh_range = if gc ~= nil then 60.0 else CAR_EXTERIOR_RANGE + veh_open * (18.0 + voice.reach)
 								local d, g_val, p_val, m_val = compute_spatial_3d(
 									vx,
