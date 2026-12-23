@@ -27,6 +27,7 @@
 --     F11                   Rescan station folders live
 --     M                     Boate em missao: som original do jogo (padrao) ou estacoes do mod
 --     K                     Clima Dinamico: chuva, temporal de fim de tarde, neblina, furacao raro (fora de missao)
+--     E                     Imersao: chiado na batida, ouvido de balada, rua vazia na chuva
 --     Q                     Roda do carro: so as 4 escolhidas (1-4) -> todas do mod -> so as originais do jogo
 --     Backspace / F3 / B    Close grid
 
@@ -4458,10 +4459,83 @@ function Guard.car_mouths(veh: string, px: number, py: number, pz: number, whole
 	return open, math.floor(bass + 0.5)
 end
 
--- Batida do carro: o som do mod NAO muda (sem chiado, engasgo ou comentario do DJ).
+-- Batida do carro: a musica do mod NUNCA para por causa dela (o chiado curto e do Guard.crash_force).
 -- So anotamos a hora da pancada, porque nela o radio do proprio jogo pode desligar sozinho por um
 -- tempo. O mod entendia "o jogador desligou o radio" e parava a musica; uma estacao escolhida no
 -- F3 nem voltava depois.
+-- ---------------------------------------------------------------------------
+-- Imersao: o som reage ao corpo e ao mundo. [E] no F3 liga e desliga tudo.
+-- Regra da casa: nada aqui para, pausa ou troca a musica. So mexe em volume e abafado, dentro de
+-- limites pequenos, e tudo volta sozinho ao normal.
+-- ---------------------------------------------------------------------------
+Guard.im = {
+	on = vise.storage.get("imersao") ~= false,
+	peak = 0.0, x = 0.0, y = 0.0, z = 0.0, veh = nil, crash_cd = 0.0, crash_heat = 0.0,
+	loud = 0.0, away = 0.0, ear = 0.0, ear_cd = 0.0,
+	crowd = 1.0,
+}
+
+-- Forca da batida (0 = nao bateu). Pancada e perder mais de 16 km/h de uma vez, bem mais rapido
+-- do que qualquer freada. Teleporte, troca de carro e jogo engasgado nao contam.
+function Guard.crash_force(im: any, veh: any, speed: number, x: number, y: number, z: number, dt: number): number
+	im.crash_cd = math.max(0.0, im.crash_cd - dt)
+	im.crash_heat = math.max(0.0, im.crash_heat - dt / 25.0)
+	local step = math.sqrt((x - im.x) ^ 2 + (y - im.y) ^ 2 + (z - im.z) ^ 2)
+	local jumped = im.veh ~= veh or step > im.peak * dt * 3.0 + 12.0
+	im.x, im.y, im.z, im.veh = x, y, z, veh
+	if jumped or not (speed >= 0.0) then
+		im.peak = if speed >= 0.0 then speed else 0.0
+		return 0.0
+	end
+	local before = im.peak
+	im.peak = math.max(speed, before - 40.0 * dt)
+	local lost = im.peak - speed
+	if before < 7.0 or lost < 4.5 then
+		return 0.0
+	end
+	im.peak = speed
+	if im.crash_cd > 0.0 then
+		return 0.0
+	end
+	-- Quem bate o tempo todo nao pode ouvir chiado o tempo todo.
+	im.crash_heat += 1.0
+	im.crash_cd = 3.0 + 6.0 * math.max(0.0, im.crash_heat - 1.0)
+	return math.clamp(0.35 + (lost - 4.5) / 16.0, 0.35, 1.0)
+end
+
+-- Ouvido de balada: depois de uns minutos de som alto, a rua fica um pouco abafada por 20 s.
+-- Devolve quanto abafar e por quanto multiplicar o volume.
+function Guard.ear_step(im: any, in_club_sound: boolean, dt: number): (number, number)
+	im.ear_cd = math.max(0.0, im.ear_cd - dt)
+	if in_club_sound then
+		im.loud = math.min(600.0, im.loud + dt)
+		im.away = 0.0
+		im.ear = 0.0
+	else
+		im.away += dt
+		if im.away >= 1.5 and im.loud > 0.0 then
+			if im.loud >= 180.0 and im.ear_cd <= 0.0 then
+				im.ear = math.clamp(im.loud / 480.0, 0.4, 1.0)
+				im.ear_cd = 1200.0
+				im.loud = 0.0
+			elseif im.away >= 60.0 then
+				im.loud = 0.0
+			end
+		end
+		im.ear = math.max(0.0, im.ear - dt / 22.0)
+	end
+	return 0.32 * im.ear, 1.0 - 0.14 * im.ear
+end
+
+-- Chuva tira gente da rua, aos poucos; quando passa, as pessoas voltam. Boate, loja e missao nunca
+-- mudam (so mexe em quem anda sem rumo). Devolve a parte das pessoas que fica.
+function Guard.crowd_step(im: any, rain: number, free: boolean, dt: number): number
+	local target = if free and im.on then 1.0 - 0.55 * math.clamp((rain - 0.15) / 0.6, 0.0, 1.0) else 1.0
+	local speed = if target < im.crowd then dt / 45.0 else dt / 30.0
+	im.crowd = if target < im.crowd then math.max(target, im.crowd - speed) else math.min(target, im.crowd + speed)
+	return im.crowd
+end
+
 function Guard.note_hit(veh: string)
 	local ok_b, body = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
 	local ok_s, spd = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
@@ -5385,6 +5459,14 @@ local function poll_game_state(dt: number)
 	if in_vehicle and veh ~= nil then
 		local ok_vs, vs = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
 		car_stopped = not (ok_vs and type(vs) == "number" and vs >= 1.5)
+		if Guard.im.on and ok_vs and type(vs) == "number" and has_ped_pos and not game_paused then
+			local force = Guard.crash_force(Guard.im, veh, vs, px, py, pz, dt)
+			if force > 0.0 and state.connected and veh_audio_active then
+				emit_cmd({ action = "car_crash", force = force })
+			end
+		end
+	else
+		Guard.im.veh = nil
 	end
 	local player_dead = false
 	if ped ~= nil and vise.native.handle_valid(ped) then
@@ -5408,6 +5490,10 @@ local function poll_game_state(dt: number)
 			out_acoustic_mode = 0
 			local veh_open = if veh ~= nil then state.veh_openness(veh) else 0.0
 			out_reverb = if veh_open < 0.35 then 0.045 * (1.0 - veh_open * 2.0) else 0.0
+			if Guard.im.on then
+				-- Chuva forte no teto: o radio sobe um pouco para continuar perto.
+				base_gain *= 1.0 + 0.10 * clamp((Wx.rain - 0.2) / 0.6, 0.0, 1.0) * clamp(1.0 - veh_open, 0.0, 1.0)
+			end
 			-- Realistic FM signal in tunnels, underground garages, severe storms & dial retuning.
 			-- Podcasts (Bluetooth/offline episodes) remain 100% immune.
 			local target_fm = 0.0
@@ -5475,6 +5561,20 @@ local function poll_game_state(dt: number)
 		out_muffle = math.max(out_muffle, 0.90 * Guard.sunk)
 		base_gain *= 1.0 - 0.45 * Guard.sunk
 		out_reverb *= 1.0 - Guard.sunk
+	end
+
+	if not game_paused then
+		local ear_muffle, ear_gain = Guard.ear_step(Guard.im,
+			spatial_active and not in_vehicle and out_acoustic_mode == 1 and base_gain >= 0.6, dt)
+		if Guard.im.on and not grid_open and not want_auto_pause and ear_muffle > 0.01 then
+			out_muffle = math.max(out_muffle, ear_muffle)
+			base_gain *= ear_gain
+		end
+		local crowd = Guard.crowd_step(Guard.im, Wx.rain,
+			state.mission_active ~= true and cur_interior == 0 and active_club_station == nil, dt)
+		if crowd < 0.985 then
+			pcall(vise.native.call, "PED::_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", crowd)
+		end
 	end
 
 	if not grid_open and not in_vehicle and car_only and not spatial_active and f3_manual_owned then
@@ -5864,6 +5964,17 @@ local function handle_input()
 				then "Som original do jogo nas missoes (fora delas, toca o mod)"
 				else "Mod toca na boate mesmo durante missao",
 			accent = if mission_original_sound then "#22c55e" else "#f59e0b",
+		})
+	elseif key_pressed("E") then
+		Guard.im.on = not Guard.im.on
+		vise.storage.set("imersao", Guard.im.on)
+		emit_cmd({
+			action = "show_toast",
+			title = "Imersao [E]",
+			subtitle = if Guard.im.on
+				then "Ligada: chiado na batida, ouvido de balada e rua vazia na chuva"
+				else "Desligada: som e ruas como antes",
+			accent = if Guard.im.on then "#22c55e" else "#94a3b8",
 		})
 	elseif key_pressed("K") then
 		Wx.boost = not Wx.boost

@@ -211,6 +211,8 @@ struct SpatialControl {
     native_lpf_hz: AtomicU32,
     native_hpf_hz: AtomicU32,
     fm_static_bits: AtomicU32,
+    /// Batida do carro: contador nos bits altos, forca (0 a 255) nos baixos.
+    crash_bits: AtomicU32,
     eq0_hz: AtomicU32,
     eq0_db_bits: AtomicU32,
     eq0_q_bits: AtomicU32,
@@ -239,6 +241,7 @@ impl SpatialControl {
             native_lpf_hz: AtomicU32::new(0),
             native_hpf_hz: AtomicU32::new(0),
             fm_static_bits: AtomicU32::new(0.0f32.to_bits()),
+            crash_bits: AtomicU32::new(0),
             eq0_hz: AtomicU32::new(0),
             eq0_db_bits: AtomicU32::new(0.0f32.to_bits()),
             eq0_q_bits: AtomicU32::new(1.0f32.to_bits()),
@@ -289,6 +292,18 @@ impl SpatialControl {
 
     fn load_fm_static(&self) -> f32 {
         f32::from_bits(self.fm_static_bits.load(Ordering::Relaxed))
+    }
+
+    /// Uma batida: o radio chia por menos de um segundo. So avisa que aconteceu; a duracao e contada
+    /// dentro do som, entao nao existe "desligar o chiado" para se perder pelo caminho.
+    fn crash(&self, force: f32) {
+        let level = (force.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let seq = (self.crash_bits.load(Ordering::Relaxed) >> 8).wrapping_add(1) & 0x00FF_FFFF;
+        self.crash_bits.store((seq << 8) | level, Ordering::Relaxed);
+    }
+
+    fn load_crash(&self) -> u32 {
+        self.crash_bits.load(Ordering::Relaxed)
     }
 
     fn set_native_eq(&self, eq: (u16, f32, f32, u16, f32, f32)) {
@@ -1522,6 +1537,11 @@ fn select_podcast_vinheta_idx(
     pick_from_scored(&scored, rng_state)
 }
 
+/// Hora do relogio do PC, em segundos.
+fn unix_now_secs() -> f64 {
+    std::time::UNIX_EPOCH.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
 /// Onde a musica gancho comeca: 2% a 8% da faixa (pega a introducao, ainda soa "ao vivo").
 fn hook_start_offset(dur: f64, rand: u64) -> f64 {
     if dur <= 24.0 {
@@ -1555,6 +1575,21 @@ impl RadioClock {
         let at = (cur + 1).min(self.order.len());
         self.order.insert(at, tidx);
         self.cursor = at;
+    }
+
+    /// `tidx` toca agora, no lugar da que estava na vez; a que estava na vez vem mais tarde.
+    fn bring(&mut self, tidx: usize) -> bool {
+        let len = self.order.len();
+        if len == 0 {
+            return false;
+        }
+        let cur = self.cursor % len;
+        self.cursor = cur;
+        match (cur..len).find(|&k| self.order[k] == tidx) {
+            Some(k) => self.order.swap(cur, k),
+            None => self.order.insert(cur, tidx),
+        }
+        true
     }
 }
 
@@ -2012,6 +2047,12 @@ struct SpatialSource<S> {
     last_eq_cfg: (u16, i32, i32, u16, i32, i32),
     smooth_fm_static: f32,
     fm_rng: u32,
+    crash_seen: u32,
+    crash_left: u32,
+    crash_total: u32,
+    crash_force: f32,
+    crash_env: f32,
+    crash_gate: f32,
     fm_hp: f32,
     fm_lp: f32,
     pending_right: Option<f32>,
@@ -2054,6 +2095,7 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
         ctrl.set_pos(start_offset_secs);
         ctrl.set_local_pos(0.0);
         ctrl.set_energy_dip_ready(false);
+        let crash_seen = ctrl.load_crash(); // batida antiga nao chia na musica nova
         Self {
             inner,
             in_channels: in_ch,
@@ -2105,6 +2147,12 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             last_eq_cfg: (0, 0, 100, 0, 0, 100),
             smooth_fm_static: 0.0,
             fm_rng: 0xA51F_91D3,
+            crash_seen,
+            crash_left: 0,
+            crash_total: 1,
+            crash_force: 0.0,
+            crash_env: 0.0,
+            crash_gate: 0.0,
             fm_hp: 0.0,
             fm_lp: 0.0,
             pending_right: None,
@@ -3024,6 +3072,42 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             norm_r = soft_limit((norm_r * (1.0 - mono_blend) + m * mono_blend) * sig_keep + hiss * 0.94);
         }
 
+        // Batida: o radio falha e chia por menos de 1 s. A musica continua por baixo o tempo todo
+        // (nunca menos de 58% do volume) e a contagem termina sozinha, venha ou nao outro comando.
+        let crash = self.ctrl.load_crash();
+        if crash != self.crash_seen {
+            self.crash_seen = crash;
+            if target_mode == 0 {
+                self.crash_force = (crash & 0xFF) as f32 / 255.0;
+                self.crash_total = (sr_f * (0.30 + 0.50 * self.crash_force)) as u32 + 1;
+                self.crash_left = self.crash_total;
+                self.crash_gate = 1.0;
+            }
+        }
+        if self.crash_left > 0 || self.crash_env > 0.002 {
+            self.crash_left = self.crash_left.saturating_sub(1);
+            let left = self.crash_left as f32 / self.crash_total as f32;
+            let target = left.sqrt() * (0.45 + 0.55 * self.crash_force);
+            self.crash_env += (1.0 / (0.004 * sr_f)).min(1.0) * (target - self.crash_env);
+            let mut s = self.fm_rng;
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            self.fm_rng = s;
+            // O mau contato: abre e fecha ao acaso, umas 30 vezes por segundo.
+            if (s >> 8) as f32 / 16_777_216.0 < 30.0 / sr_f {
+                self.crash_gate = if s & 1 == 0 { 1.0 } else { 0.15 };
+            }
+            let white = ((s & 0xFFFF) as f32 / 32_768.0) - 1.0;
+            self.fm_hp += one_pole_alpha(700.0, self.sample_rate) * (white - self.fm_hp);
+            self.fm_lp += one_pole_alpha(6_500.0, self.sample_rate) * (white - self.fm_hp - self.fm_lp);
+            let depth = self.crash_env * self.crash_gate;
+            let keep = 1.0 - 0.42 * depth;
+            let hiss = self.fm_lp * (0.16 * depth);
+            norm_l = soft_limit(norm_l * keep + hiss);
+            norm_r = soft_limit(norm_r * keep + hiss * 0.94);
+        }
+
         // Clean stereo path inside vehicle cabin / headphones (or dead-ahead on dancefloor)
         if self.smooth_pan.abs() < 0.003 && self.smooth_muffle < 0.003 {
             self.lp_l = norm_l;
@@ -3322,6 +3406,11 @@ pub enum PlayerCmd {
     NeighborPlay {
         key: String,
     },
+    /// O carro bateu (`force` de 0 a 1): o radio chia por um instante.
+    CarCrash {
+        #[serde(default)]
+        force: f32,
+    },
     NeighborSpatial {
         #[serde(default)]
         gain: f32,
@@ -3583,6 +3672,8 @@ struct EngineState {
     station_left_at: HashMap<String, Instant>,
     /// Musicas ja ouvidas, entre sessoes (ver `rotation`).
     heard: crate::rotation::Heard,
+    /// A musica daquela noite: o que tocava nos momentos fortes (ver `memories`).
+    memories: crate::memories::Memories,
     /// Musica tocando e quantos segundos dela foram ouvidos (NaN = ja anotada).
     hearing: (PathBuf, f64),
     high_speed_since_secs: Option<f64>,
@@ -3812,6 +3903,7 @@ impl EngineState {
             hooked_this_session: HashSet::new(),
             station_left_at: HashMap::new(),
             heard: crate::rotation::Heard::load(&heard_dir),
+            memories: crate::memories::Memories::load(&heard_dir),
             hearing: (PathBuf::new(), 0.0),
             high_speed_since_secs: None,
             rain_since_secs: None,
@@ -4145,7 +4237,54 @@ impl EngineState {
         if playing && dt > 0.0 && dt < 5.0 {
             self.listen_session_secs += dt;
             self.note_heard(dt);
+            self.note_moment(dt);
         }
+    }
+
+    /// Momentos fortes do jogo: guarda a musica que toca ou pede a de uma noite parecida. So mexe na
+    /// proxima da fila; o que esta tocando segue intacto.
+    fn note_moment(&mut self, dt: f64) {
+        let scene = crate::memories::Scene {
+            hour: self.game_ctx.hour,
+            raining: self.game_ctx.rain >= 0.22,
+            wanted: self.game_ctx.wanted,
+            driving: self.game_ctx.in_vehicle,
+            speed_kmh: self.game_ctx.speed_kmh,
+        };
+        let on_air = self
+            .active_station_idx
+            .and_then(|i| self.stations.get(i))
+            .filter(|s| !s.is_live && s.mode == StationMode::Radio && !self.is_vinheta)
+            .zip(self.playing_track.as_ref())
+            .map(|(s, (_, t))| crate::memories::OnAir {
+                station: &s.id,
+                key: crate::rotation::track_key(&t.path),
+                // `hearing` vira NaN depois que a musica conta como ouvida (1 minuto).
+                heard_secs: if self.hearing.0 != t.path {
+                    0.0
+                } else if self.hearing.1.is_nan() {
+                    60.0
+                } else {
+                    self.hearing.1
+                },
+            });
+        let _ = self.memories.step(&scene, on_air, dt, unix_now_secs());
+    }
+
+    /// Poe a lembranca na vez, sem jogar fora nada da fila.
+    fn seat_memory(&mut self, sidx: usize, clock: &mut RadioClock) -> bool {
+        let Some(st) = self.stations.get(sidx) else {
+            return false;
+        };
+        let find = |key: u64| st.tracks.iter().position(|t| crate::rotation::track_key(&t.path) == key);
+        let Some(tidx) = self
+            .memories
+            .take_next(&st.id, unix_now_secs(), |k| find(k).is_some())
+            .and_then(find)
+        else {
+            return false;
+        };
+        clock.bring(tidx)
     }
 
     /// Conta a musica como ouvida depois de 1 minuto (ou 40% dela). Trocar de estacao procurando o
@@ -6056,6 +6195,9 @@ impl EngineState {
     /// Clima: se a hora/tempo pedem uma musica mais calma ou mais agitada, troca a proxima da
     /// fila por uma das seguintes que combine melhor (sempre da mesma estacao).
     fn apply_mood_to_queue(&mut self, sidx: usize, clock: &mut RadioClock) {
+        if self.seat_memory(sidx, clock) {
+            return;
+        }
         let raining = self.rain_since_secs.is_some();
         // Calma fora de lugar (dubstep triste, por exemplo) espera a madrugada ou a chuva.
         if self.game_ctx.hour >= 0 && !crate::rotation::calm_hour(self.game_ctx.hour, raining) {
@@ -7270,6 +7412,17 @@ impl EngineState {
                 } else {
                     self.neighbor_sink = None;
                     self.neighbor_start(&key, true);
+                }
+            }
+            PlayerCmd::CarCrash { force } => {
+                self.last_crash_at_secs = self.now_secs();
+                let podcast = self
+                    .active_station_idx
+                    .and_then(|i| self.stations.get(i))
+                    .is_none_or(|s| s.mode != StationMode::Radio);
+                if self.mod_enabled && !podcast && force.is_finite() && force > 0.0 {
+                    self.spatial.crash(force);
+                    self.outgoing_spatial.crash(force);
                 }
             }
             PlayerCmd::NeighborSpatial { gain, pan, muffle } => {
@@ -10351,6 +10504,96 @@ mod tests {
         assert!(car_dry < 1e-6, "expected silence with fm_static=0, got {car_dry}");
         assert!(car_tunnel > 0.002, "expected audible FM static in tunnel, got {car_tunnel}");
         assert!(club_tunnel < 1e-6, "ClubPA mode must bypass FM tunnel static, got {club_tunnel}");
+    }
+
+    /// O defeito antigo: bater o carro calava a musica por 30, 40 segundos. Aqui o carro bate de todo
+    /// jeito (uma vez, em rajada, sem parar, na troca de musica) e a musica nunca some, nunca fica
+    /// presa no chiado e volta identica a que tocaria sem batida nenhuma.
+    #[test]
+    fn batida_chia_e_a_musica_nunca_para() {
+        let sr = 48_000usize;
+        let secs = 12usize;
+        let music: Vec<f32> = (0..sr * secs)
+            .flat_map(|i| {
+                let t = i as f32 / sr as f32;
+                let v = 0.22 * (t * 110.0 * std::f32::consts::TAU).sin() + 0.10 * (t * 440.0 * std::f32::consts::TAU).sin();
+                [v, v * 0.9]
+            })
+            .collect();
+        let run = |mode: u8, hits: &dyn Fn(usize) -> Option<f32>| -> Vec<f32> {
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, 0.0, 1.0, mode, 0.0);
+            ctrl.crash(1.0); // batida antiga, antes desta musica entrar: nao pode chiar
+            let mut src =
+                SpatialSource::new(VecStereoSource::new(music.clone(), sr as u32), ctrl.clone(), 0.0, secs as f64, false)
+                    .with_static_gain(Some(1.0));
+            let mut out = Vec::with_capacity(music.len());
+            for frame in 0..sr * secs {
+                if let Some(f) = hits(frame) {
+                    ctrl.crash(f);
+                }
+                out.push(src.next().expect("a musica acabou antes da hora"));
+                out.push(src.next().expect("a musica acabou antes da hora"));
+            }
+            out
+        };
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+        let dry = run(0, &|_| None);
+        let win = sr / 10 * 2; // janelas de 0,1 s
+        let check = |out: &[f32], from: usize, nome: &str| {
+            assert!(out.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{nome}: som invalido");
+            for k in from..(secs * 10 - 5) {
+                let (a, b) = (rms(&out[k * win..(k + 1) * win]), rms(&dry[k * win..(k + 1) * win]));
+                assert!(a >= b * 0.55, "{nome}: a musica sumiu em {:.1}s ({a} de {b})", k as f32 / 10.0);
+                assert!(a <= b * 1.9, "{nome}: estourou em {:.1}s ({a} de {b})", k as f32 / 10.0);
+            }
+        };
+        // Uma batida forte aos 3 s: muda o som na hora e em 1 s volta a ser exatamente a musica.
+        let one = run(0, &|f| (f == 3 * sr).then_some(1.0));
+        check(&one, 5, "uma batida");
+        let diff = |a: &[f32], from: f32, to: f32| {
+            let (i, j) = ((from * sr as f32) as usize * 2, (to * sr as f32) as usize * 2);
+            rms(&a[i..j].iter().zip(&dry[i..j]).map(|(x, y)| x - y).collect::<Vec<_>>())
+        };
+        assert!(diff(&one, 0.0, 3.0) < 1e-6, "chiou sem bater");
+        assert!(diff(&one, 3.02, 3.4) > 0.012, "nao da para ouvir a batida: {}", diff(&one, 3.02, 3.4));
+        assert!(diff(&one, 4.1, 11.9) < 1e-5, "o chiado ficou preso: {}", diff(&one, 4.1, 11.9));
+        // Batida leve dura menos.
+        let soft = run(0, &|f| (f == 3 * sr).then_some(0.1));
+        assert!(diff(&soft, 3.5, 11.9) < 1e-5);
+        // Raspando na parede: 40 batidas por segundo durante 5 s.
+        let many = run(0, &|f| ((2 * sr..7 * sr).contains(&f) && f % (sr / 40) == 0).then_some(1.0));
+        check(&many, 5, "raspando");
+        assert!(diff(&many, 8.1, 11.9) < 1e-5, "ficou chiando depois de parar de bater");
+        // Fora do carro (boate, caixinha, fone) a batida nao faz nada.
+        for mode in [1u8, 2, 3, 4, 5] {
+            let calm = run(mode, &|_| None);
+            let hit = run(mode, &|f| (f % sr == 0).then_some(1.0));
+            assert!(calm == hit, "modo {mode} chiou");
+        }
+    }
+
+    #[test]
+    fn lembranca_entra_na_vez_sem_perder_musica() {
+        let clock = |order: Vec<usize>, cursor| RadioClock {
+            order,
+            cursor,
+            track_started_at: Instant::now(),
+            paused_elapsed: None,
+        };
+        // Ainda ia tocar: troca de lugar, nada se perde.
+        let mut c = clock(vec![4, 1, 3, 0, 2], 1);
+        assert!(c.bring(0));
+        assert_eq!((c.order[c.cursor], c.order.clone()), (0, vec![4, 0, 3, 1, 2]));
+        // Ja tocou nesta fila: entra a mais, as outras continuam todas.
+        let mut c = clock(vec![4, 1, 3, 0, 2], 3);
+        assert!(c.bring(4));
+        assert_eq!((c.order[c.cursor], c.order.clone()), (4, vec![4, 1, 3, 4, 0, 2]));
+        // Cursor alem do fim e fila vazia.
+        let mut c = clock(vec![2, 0, 1], 7);
+        assert!(c.bring(1));
+        assert_eq!(c.order[c.cursor], 1);
+        assert!(!clock(vec![], 0).bring(1));
     }
 
     #[test]

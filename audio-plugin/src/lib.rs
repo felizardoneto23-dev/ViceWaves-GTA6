@@ -15,6 +15,7 @@ pub mod mood;
 pub mod native_meta;
 pub mod player;
 pub mod rotation;
+mod memories;
 pub mod stations;
 pub mod stream;
 pub mod ui_render;
