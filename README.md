@@ -125,6 +125,16 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 
 ---
 
+## Novidades da v0.7.8 — Cada Carro com Seu Som, Mais Leve e Mais Rápido
+
+- **Consertos:** música em `.m4a` agora abre; FLAC, OGG e MP3 variável entram no ponto certo da rádio, sem cortar o fim; bater o carro só faz o rádio chiar por um instante, sem calar a música.
+- **Mais rápido e mais leve:** trocar de rádio não espera mais o disco, a próxima música entra quase na hora e o mod trabalha menos enquanto você dirige.
+- **Cada carro com seu som:** carro velho e moto com som de caixinha, SUV e picape com grave, esportivo com som limpo. Carro muito amassado treme o alto-falante.
+- **Vento e raio:** em moto e conversível o vento cobre a música conforme a velocidade; na tempestade o rádio estala.
+- **Imersão:** a rua fica abafada por uns segundos ao sair da balada, a chuva forte esvazia a rua aos poucos (fora das missões), e a música de uma noite marcante pode voltar dias depois. **`E`** no `F3` liga e desliga esses efeitos.
+
+---
+
 ## Novidades da v0.7.7 — Clima com História, Músicas Conhecidas e Som do Carro
 
 - **Baladas:** acabou o corte seco no meio da música, e quase todas tocam até o fim.
@@ -373,7 +383,7 @@ cd audio-plugin
 cargo test
 cargo build --release
 cd ..
-.\tools\build-release.ps1 -Version 0.7.7
+.\tools\build-release.ps1 -Version 0.7.8
 ```
 
 ## Licença

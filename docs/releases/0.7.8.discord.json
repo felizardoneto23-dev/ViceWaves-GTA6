@@ -1,0 +1,44 @@
+{
+  "atualizacoes": {
+    "embeds": [
+      {
+        "title": "ViceWaves v0.7.8 — Cada Carro com Seu Som, Mais Leve e Mais Rápido",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.7.8",
+        "color": 2278750,
+        "description": "Cada carro ganhou o seu som, trocar de rádio ficou mais rápido e músicas que eram puladas agora tocam.",
+        "fields": [
+          {
+            "name": "🔧 Consertos",
+            "value": "• Música em `.m4a` agora abre (muitas eram puladas sem aviso).\n• FLAC, OGG e MP3 variável entram no ponto certo, sem cortar o fim.\n• Bater o carro não cala mais a música: o rádio só chia por um instante."
+          },
+          {
+            "name": "⚡ Mais leve e mais rápido",
+            "value": "• Trocar de rádio e pular música ficou mais rápido.\n• O mod trabalha menos enquanto você dirige."
+          },
+          {
+            "name": "🚗 Cada carro com seu som",
+            "value": "• Carro velho e moto: caixinha. SUV e picape: grave. Esportivo: som limpo.\n• Carro amassado treme o alto-falante.\n• Moto e conversível: o vento cobre a música."
+          },
+          {
+            "name": "🌧️ Clima no som",
+            "value": "• O rádio estala na tempestade.\n• Chuva forte esvazia a rua aos poucos (missões não mudam)."
+          },
+          {
+            "name": "🌃 Imersão",
+            "value": "• Saindo da balada, a rua fica abafada por uns segundos.\n• A música de uma noite marcante pode voltar dias depois.\n• Para desligar os efeitos: `F3` e depois `E`."
+          },
+          {
+            "name": "🔄 Como atualizar",
+            "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (na pasta do jogo, ao lado do `vodka.exe`).\nO **Pack Completo v0.7.0** é o atual, não precisa baixar as músicas de novo."
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.7.8 • GTA VI (VODKA / VISE)"
+        }
+      }
+    ]
+  },
+  "anuncios": {
+    "content": "📢 **ViceWaves v0.7.8 já está no ar!** Cada carro ganhou o seu som, trocar de rádio ficou mais rápido e músicas que eram puladas agora tocam.\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+  }
+}
