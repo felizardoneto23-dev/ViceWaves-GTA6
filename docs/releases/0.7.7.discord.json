@@ -1,0 +1,40 @@
+{
+  "atualizacoes": {
+    "embeds": [
+      {
+        "title": "ViceWaves v0.7.7 — Clima com História, Músicas Conhecidas e Som do Carro",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.7.7",
+        "color": 2278750,
+        "description": "A boate não corta mais a música, as conhecidas tocam mais, o clima ganhou história e o carro solta som pelas portas.",
+        "fields": [
+          {
+            "name": "🪩 Baladas",
+            "value": "• Acabou o corte seco: uma música se mistura na outra, e a nova começa do início.\n• Elas não são mais trocadas aos 2:42; quase todas tocam até o fim."
+          },
+          {
+            "name": "🎵 Músicas",
+            "value": "• As conhecidas ficam espalhadas o tempo todo.\n• O mod lembra o que você já ouviu, mesmo fechando o jogo, e começa pelas menos tocadas.\n• Música triste no dubstep, só de madrugada ou com chuva."
+          },
+          {
+            "name": "🌧️ Clima",
+            "value": "• Cada dia tem uma história: praia, temporal à tarde, noite de chuva, neblina, furacão raro.\n• O céu muda um passo de cada vez.\n• A chuva avisa antes de cair, e a música pode chamar a chuva.\n• Missões ficam com o clima original.\n• `F6`: o primeiro toque só mostra a escolha."
+          },
+          {
+            "name": "🚗 Som do carro e do mundo",
+            "value": "• Portas e porta-malas soltam som para o lado deles, e aberto vai mais longe.\n• O radinho para quando você se afasta.\n• De fone, a caixa da rua não troca a sua estação.\n• Debaixo d'água o som abafa."
+          },
+          {
+            "name": "🔄 Como atualizar",
+            "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (na pasta do jogo, ao lado do `vodka.exe`).\nO **Pack Completo v0.7.0** é o atual, não precisa baixar as músicas de novo."
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.7.7 • GTA VI (VODKA / VISE)"
+        }
+      }
+    ]
+  },
+  "anuncios": {
+    "content": "📢 **ViceWaves v0.7.7 já está no ar!** A boate não corta mais a música no meio, as conhecidas tocam mais, o clima ganhou história e o porta-malas aberto virou caixa de som.\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+  }
+}

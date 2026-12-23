@@ -411,7 +411,7 @@ impl SpatialControl {
 }
 
 #[inline]
-fn xorshift64(state: &mut u64) -> u64 {
+pub(crate) fn xorshift64(state: &mut u64) -> u64 {
     let mut x = (*state).max(1);
     x ^= x >> 12;
     x ^= x << 25;
@@ -438,7 +438,7 @@ fn fold_latin_char(ch: char) -> char {
 /// Normalizes an artist tag into its primary artist key so solo tracks and collabs
 /// (`"Linkin Park"` + `"Linkin Park & Jay-Z"`, `"Wesley Safadão"` + `"Wesley Safadão & Garota Safada"`)
 /// are separated naturally in radio rotation.
-fn primary_artist_key(artist: &str, fallback_idx: usize) -> String {
+pub(crate) fn primary_artist_key(artist: &str, fallback_idx: usize) -> String {
     let folded: String = artist
         .trim()
         .to_lowercase()
@@ -477,7 +477,7 @@ fn primary_artist_key(artist: &str, fallback_idx: usize) -> String {
 }
 
 /// Lowercases, trims, and strips Portuguese/Latin diacritics for accent-insensitive track matching.
-fn fold_query_text(s: &str) -> String {
+pub(crate) fn fold_query_text(s: &str) -> String {
     s.trim()
         .to_lowercase()
         .chars()
@@ -563,7 +563,7 @@ fn resolve_track_query_candidates(
 /// - Preserves `hits/` ("Primeira Fileira") focus (`2 hits : 1 deep cut`) while jointly tracking
 ///   artist cooldowns across both pools so the same artist never collides across `hits/` and main.
 /// - Avoids repeating the previous cycle's tail artists or tracks at the start of the new cycle.
-fn build_smart_radio_order(
+pub(crate) fn build_smart_radio_order(
     tracks: &[TrackInfo],
     rng: &mut u64,
     avoid_tail_artists: &[String],
@@ -1540,6 +1540,24 @@ struct RadioClock {
     paused_elapsed: Option<f64>,
 }
 
+impl RadioClock {
+    /// Passa para `tidx` agora sem jogar fora o que ainda ia tocar. (Antes o cursor pulava ate a
+    /// posicao dela na fila, e tudo que estava no caminho ficava sem tocar.)
+    fn jump_to(&mut self, tidx: usize) {
+        let len = self.order.len().max(1);
+        let cur = self.cursor % len;
+        if self.order.get(cur) == Some(&tidx) {
+            return;
+        }
+        if let Some(ahead) = (cur + 1..self.order.len()).find(|&k| self.order[k] == tidx) {
+            self.order.remove(ahead);
+        }
+        let at = (cur + 1).min(self.order.len());
+        self.order.insert(at, tidx);
+        self.cursor = at;
+    }
+}
+
 /// Calibrated master headroom matching GTA VI's native in-car radio bus (`World Wide FM` / `Flash FM`).
 /// Combined with a smoother `powf(1.15)` perceptual curve so 70–85% sounds rich without a sudden spike at 100%,
 /// while Dialogue Ducking drops playback gracefully whenever characters or NPCs speak.
@@ -1677,10 +1695,14 @@ const CLUB_SUB_HZ: f32 = 102.0;
 const CLUB_SUB_MIX: f32 = 0.63;
 
 /// Auto-DJ Club Mix timing parameters (2:50 hard cap + 8s Equal-Power Bass-Swap).
-const CLUB_MAX_PLAY_SECS: f64 = 170.0;
 const CLUB_CROSSFADE_SECS: f64 = 8.0;
+/// A partir daqui a pista pode trocar, mas so logo depois de um auge (nunca no meio dele, nem no
+/// respiro que vem antes do drop).
 const CLUB_SMART_WINDOW_START_SECS: f64 = 135.0;
-const CLUB_HARD_MIXOUT_START_SECS: f64 = CLUB_MAX_PLAY_SECS - CLUB_CROSSFADE_SECS;
+/// Daqui em diante basta a musica nao estar no auge. Quase toda musica acaba antes disto.
+const CLUB_LONG_SECS: f64 = 225.0;
+/// Versao estendida que nunca sai do auge: troca de qualquer jeito, em cima da batida.
+const CLUB_HARD_MIXOUT_START_SECS: f64 = 285.0;
 
 const CLUB_COMB_TUNING: [f32; 4] = [1116.0, 1188.0, 1277.0, 1356.0];
 const CLUB_ALLPASS_TUNING: [f32; 2] = [556.0, 441.0];
@@ -2881,6 +2903,13 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                 norm_l = soft_limit(norm_l * (1.0 - rev_mix * 0.10) + wet_l * rev_mix);
                 norm_r = soft_limit(norm_r * (1.0 - rev_mix * 0.10) + wet_r * rev_mix);
             }
+        } else if target_mode == 0 && self.smooth_muffle >= 0.10 {
+            // Carro ouvido da rua: e um ponto no mundo, nao um fone. O estereo largo da musica (feito
+            // para quem esta dentro) fecha conforme a lataria e a distancia abafam.
+            let narrow = ((self.smooth_muffle - 0.10) / 0.25).clamp(0.0, 1.0) * 0.85;
+            let mono = 0.5 * (norm_l + norm_r);
+            norm_l += (mono - norm_l) * narrow;
+            norm_r += (mono - norm_r) * narrow;
         } else if target_mode == 0 && self.smooth_muffle < 0.10 {
             // Subtle closed car cabin reflection when doors/roof are closed.
             let rev_mix = self.smooth_reverb.clamp(0.0, 0.08);
@@ -3550,6 +3579,12 @@ struct EngineState {
     station_tuned_at_secs: f64,
     /// Estacoes (por id) que ja abriram com musica gancho nesta sessao do jogo.
     hooked_this_session: HashSet<String>,
+    /// Quando o jogador saiu de cada estacao (voltar bem depois recomeca com uma fila nova).
+    station_left_at: HashMap<String, Instant>,
+    /// Musicas ja ouvidas, entre sessoes (ver `rotation`).
+    heard: crate::rotation::Heard,
+    /// Musica tocando e quantos segundos dela foram ouvidos (NaN = ja anotada).
+    hearing: (PathBuf, f64),
     high_speed_since_secs: Option<f64>,
     rain_since_secs: Option<f64>,
     driving_since_secs: Option<f64>,
@@ -3618,7 +3653,8 @@ fn should_start_club_crossfade(
     duration: f64,
     elapsed: f64,
     local_played: f64,
-    energy_dip_ready: bool,
+    // Acabou de passar um auge? / Esta no auge agora? / Em cima do primeiro tempo do compasso?
+    (after_peak, in_peak, on_bar): (bool, bool, bool),
 ) -> bool {
     if !in_club || is_vinheta || !has_sink || has_outgoing || duration < 25.0 {
         return false;
@@ -3630,10 +3666,14 @@ fn should_start_club_crossfade(
     if !can_cut {
         return false;
     }
-    if local_played >= CLUB_HARD_MIXOUT_START_SECS && rem > 1.0 {
-        return true;
+    // Falta pouco: deixa terminar inteira em vez de cortar faltando meio minuto.
+    if !on_bar || rem < 40.0 {
+        return false;
     }
-    if local_played >= CLUB_SMART_WINDOW_START_SECS && energy_dip_ready && rem > 1.0 {
+    if local_played >= CLUB_HARD_MIXOUT_START_SECS
+        || (local_played >= CLUB_LONG_SECS && !in_peak)
+        || (local_played >= CLUB_SMART_WINDOW_START_SECS && after_peak)
+    {
         return true;
     }
     false
@@ -3684,6 +3724,7 @@ impl EngineState {
             .flat_map(|s| s.tracks.iter().map(|t| t.path.clone()))
             .collect();
         let track_energy = crate::mood::start_energy_scan(stations_dir.clone(), radio_paths);
+        let heard_dir = stations_dir.clone();
 
         let mut engine = Self {
             track_energy,
@@ -3769,6 +3810,9 @@ impl EngineState {
             last_any_vinheta_secs: -999.0,
             station_tuned_at_secs: 0.0,
             hooked_this_session: HashSet::new(),
+            station_left_at: HashMap::new(),
+            heard: crate::rotation::Heard::load(&heard_dir),
+            hearing: (PathBuf::new(), 0.0),
             high_speed_since_secs: None,
             rain_since_secs: None,
             driving_since_secs: None,
@@ -3866,26 +3910,42 @@ impl EngineState {
         (avoid_artists, avoid_tracks)
     }
 
-    /// Musica gancho: na PRIMEIRA sintonia da sessao de uma estacao FM com faixas em `hits/`,
-    /// o "ao vivo" recomeca pelos hits (2 hits : 1 faixa comum, ver `build_smart_radio_order`)
-    /// e o primeiro entra quase do comeco, para prender o jogador logo de cara.
+    /// Fila nova da estacao: menos ouvidas primeiro, conhecidas espalhadas (ver `rotation::plan`).
+    fn plan_station(&mut self, sidx: usize, avoid_artists: &[String], avoid_tracks: &[usize]) -> Vec<usize> {
+        let now = self.listen_now();
+        crate::rotation::plan(
+            &self.stations[sidx].tracks,
+            &self.heard,
+            now,
+            &mut self.rng_state,
+            avoid_artists,
+            avoid_tracks,
+        )
+    }
+
+    /// Musica gancho: na PRIMEIRA sintonia da sessao, ou voltando depois de `RETUNE_SECS` fora, a
+    /// estacao recomeca com uma conhecida quase do comeco, para prender o jogador logo de cara.
     fn seat_hook_clock_on_first_tune(&mut self, sidx: usize) {
+        const RETUNE_SECS: u64 = 720;
         let Some(st) = self.stations.get(sidx) else {
             return;
         };
-        if st.mode != StationMode::Radio || st.tracks.len() < 2 || !st.tracks.iter().any(|t| t.is_hit) {
+        if st.mode != StationMode::Radio
+            || !st.shuffle
+            || st.tracks.len() < 2
+            || !st.tracks.iter().any(|t| crate::rotation::tag_of(t).known)
+        {
             return;
         }
-        if !self.hooked_this_session.insert(st.id.clone()) {
+        let long_away = self
+            .station_left_at
+            .get(&st.id)
+            .is_some_and(|at| at.elapsed().as_secs() >= RETUNE_SECS);
+        if !self.hooked_this_session.insert(st.id.clone()) && !long_away {
             return;
         }
         let (avoid_artists, avoid_tracks) = self.recent_avoid_lists(sidx);
-        let order = build_smart_radio_order(
-            &self.stations[sidx].tracks,
-            &mut self.rng_state,
-            &avoid_artists,
-            &avoid_tracks,
-        );
+        let order = self.plan_station(sidx, &avoid_artists, &avoid_tracks);
         let first_dur = Self::effective_radio_track_dur(&self.stations[sidx].tracks[order[0]]);
         let offset = hook_start_offset(first_dur, self.next_rand());
         let now = Instant::now();
@@ -3914,12 +3974,7 @@ impl EngineState {
             }
             let (order, cursor) = if shuffle && n_tracks > 1 {
                 let (avoid_artists, avoid_tracks) = self.recent_avoid_lists(sidx);
-                let ord = build_smart_radio_order(
-                    &self.stations[sidx].tracks,
-                    &mut self.rng_state,
-                    &avoid_artists,
-                    &avoid_tracks,
-                );
+                let ord = self.plan_station(sidx, &avoid_artists, &avoid_tracks);
                 (ord, 0usize)
             } else {
                 let ord: Vec<usize> = (0..n_tracks).collect();
@@ -3955,7 +4010,7 @@ impl EngineState {
 
         // Extract clock temporarily so we can freely use `self.rng_state` on playlist wrap
         let mut clock = self.radio_clocks.get_mut(sidx)?.take()?;
-        if clock.order.len() != n_tracks {
+        if clock.order.is_empty() || clock.order.iter().any(|&i| i >= n_tracks) {
             self.radio_clocks[sidx] = Some(clock);
             self.rebuild_radio_clocks();
             clock = self.radio_clocks.get_mut(sidx)?.take()?;
@@ -3992,14 +4047,9 @@ impl EngineState {
             if clock.cursor >= clock.order.len() {
                 clock.cursor = 0;
                 if shuffle && n_tracks > 2 {
-                    let tracks = &self.stations[sidx].tracks;
-                    let (avoid_artists, avoid_tracks) = extract_tail_history(tracks, &clock.order);
-                    clock.order = build_smart_radio_order(
-                        tracks,
-                        &mut self.rng_state,
-                        &avoid_artists,
-                        &avoid_tracks,
-                    );
+                    let (avoid_artists, avoid_tracks) =
+                        extract_tail_history(&self.stations[sidx].tracks, &clock.order);
+                    clock.order = self.plan_station(sidx, &avoid_artists, &avoid_tracks);
                 }
             }
             guard += 1;
@@ -4094,6 +4144,25 @@ impl EngineState {
         // Um salto grande (thread parada, PC suspenso) nao e escuta de verdade.
         if playing && dt > 0.0 && dt < 5.0 {
             self.listen_session_secs += dt;
+            self.note_heard(dt);
+        }
+    }
+
+    /// Conta a musica como ouvida depois de 1 minuto (ou 40% dela). Trocar de estacao procurando o
+    /// que ouvir nao gasta a musica.
+    fn note_heard(&mut self, dt: f64) {
+        let Some((_, track)) = self.playing_track.as_ref().filter(|_| !self.is_vinheta) else {
+            return;
+        };
+        if self.hearing.0 != track.path {
+            self.hearing = (track.path.clone(), 0.0);
+        }
+        self.hearing.1 += dt;
+        let need = if track.duration_secs > 0.0 { (track.duration_secs * 0.4).min(60.0) } else { 60.0 };
+        if self.hearing.1 >= need {
+            self.hearing.1 = f64::NAN;
+            let now = self.listen_base_secs + self.listen_session_secs;
+            self.heard.mark(&self.hearing.0, now);
         }
     }
 
@@ -5441,6 +5510,12 @@ impl EngineState {
         self.flush_persisted_state(true);
     }
 
+    /// `(acabou de passar um auge, esta no auge, pode trocar agora)` da musica no ar. Aqui so sabemos
+    /// quando ela respira: fora disso conta como auge e segue tocando.
+    fn read_club_exit(&mut self) -> (bool, bool, bool) {
+        (false, !self.spatial.is_energy_dip_ready(), true)
+    }
+
     fn start_club_crossfade(&mut self) {
         let played_now = self.spatial.load_local_pos().max(0.05);
         self.spatial
@@ -5862,6 +5937,9 @@ impl EngineState {
         self.active_live_meta_seq = 0;
         self.save_current_progress();
         self.station_tuned_at_secs = self.now_secs();
+        if let Some(old) = self.active_station_idx.and_then(|i| self.stations.get(i)) {
+            self.station_left_at.insert(old.id.clone(), Instant::now());
+        }
 
         if self.stations[new_idx].is_live {
             self.active_station_idx = Some(new_idx);
@@ -5979,6 +6057,23 @@ impl EngineState {
     /// fila por uma das seguintes que combine melhor (sempre da mesma estacao).
     fn apply_mood_to_queue(&mut self, sidx: usize, clock: &mut RadioClock) {
         let raining = self.rain_since_secs.is_some();
+        // Calma fora de lugar (dubstep triste, por exemplo) espera a madrugada ou a chuva.
+        if self.game_ctx.hour >= 0 && !crate::rotation::calm_hour(self.game_ctx.hour, raining) {
+            if let Some(st) = self.stations.get(sidx) {
+                let calm = |i: usize| st.tracks.get(i).is_some_and(|t| crate::rotation::tag_of(t).calm);
+                let len = clock.order.len();
+                let cur = clock.cursor % len.max(1);
+                if len > 0 && calm(clock.order[cur]) {
+                    let was = crate::rotation::tag_of(&st.tracks[clock.order[cur]]).known;
+                    let ok = |k: &usize| !calm(clock.order[*k]);
+                    let same = |k: &usize| crate::rotation::tag_of(&st.tracks[clock.order[*k]]).known == was;
+                    let next = (cur + 1..len).filter(ok).find(same).or_else(|| (cur + 1..len).find(ok));
+                    if let Some(k) = next {
+                        clock.order.swap(cur, k);
+                    }
+                }
+            }
+        }
         let Some(target) =
             crate::mood::mood_target(self.game_ctx.hour, raining, self.game_ctx.speed_kmh)
         else {
@@ -6015,6 +6110,12 @@ impl EngineState {
         }
     }
 
+    fn can_mix_into(&self, sidx: usize) -> bool {
+        self.stations
+            .get(sidx)
+            .is_some_and(|s| !s.is_live && s.mode == StationMode::Radio && !s.tracks.is_empty())
+    }
+
     fn step_track_by(&mut self, delta: isize, allow_vinheta: bool) {
         if delta == 0 {
             return;
@@ -6035,11 +6136,7 @@ impl EngineState {
                                 self.track_index = target_tidx;
                                 self.user_paused = false;
                                 if let Some(Some(clock)) = self.radio_clocks.get_mut(target_sidx) {
-                                    if let Some(cpos) =
-                                        clock.order.iter().position(|&id| id == target_tidx)
-                                    {
-                                        clock.cursor = cpos;
-                                    }
+                                    clock.jump_to(target_tidx);
                                     clock.paused_elapsed = None;
                                     clock.track_started_at = Instant::now();
                                 }
@@ -6062,8 +6159,22 @@ impl EngineState {
                 }
             }
             if let Some(next_st) = self.pending_next_station.take() {
-                self.select_station_inner(&next_st, false, false);
-                return;
+                // Troca de repertorio da casa no meio da mixagem: `select_station_inner` derrubaria a
+                // musica que esta saindo e entraria na nova ja pela metade (o corte seco na pista).
+                let mixable = self
+                    .stations
+                    .iter()
+                    .position(|s| s.id == next_st)
+                    .filter(|&i| self.pending_club_mix_in && self.can_mix_into(i));
+                let Some(new_idx) = mixable else {
+                    self.select_station_inner(&next_st, false, false);
+                    return;
+                };
+                self.save_current_progress();
+                self.active_station_idx = Some(new_idx);
+                self.user_paused = false;
+                self.station_tuned_at_secs = self.now_secs();
+                self.seat_hook_clock_on_first_tune(new_idx);
             }
         }
         let Some(sidx) = self.active_station_idx else {
@@ -6168,15 +6279,9 @@ impl EngineState {
                 if delta > 0 && raw_next >= len_i {
                     clock.cursor = raw_next.rem_euclid(len_i) as usize;
                     if shuffle && len > 2 {
-                        let tracks = &self.stations[sidx].tracks;
                         let (avoid_artists, avoid_tracks) =
-                            extract_tail_history(tracks, &clock.order);
-                        clock.order = build_smart_radio_order(
-                            tracks,
-                            &mut self.rng_state,
-                            &avoid_artists,
-                            &avoid_tracks,
-                        );
+                            extract_tail_history(&self.stations[sidx].tracks, &clock.order);
+                        clock.order = self.plan_station(sidx, &avoid_artists, &avoid_tracks);
                     }
                 } else {
                     clock.cursor = raw_next.rem_euclid(len_i) as usize;
@@ -6186,7 +6291,7 @@ impl EngineState {
                 }
                 clock.track_started_at = Instant::now();
                 clock.paused_elapsed = None;
-                let idx = clock.order[clock.cursor % len];
+                let idx = clock.order[clock.cursor % clock.order.len().max(1)];
                 chosen = Some(idx);
                 self.radio_clocks[sidx] = Some(clock);
             }
@@ -6268,9 +6373,7 @@ impl EngineState {
         self.track_index = track_idx;
 
         if let Some(Some(clock)) = self.radio_clocks.get_mut(play_idx) {
-            if let Some(cpos) = clock.order.iter().position(|&id| id == track_idx) {
-                clock.cursor = cpos;
-            }
+            clock.jump_to(track_idx);
             clock.paused_elapsed = None;
             clock.track_started_at = Instant::now()
                 .checked_sub(Duration::from_secs_f64(start_secs.max(0.0)))
@@ -7661,6 +7764,7 @@ fn audio_thread_main(
                     if engine.update_dynamic_vinheta() {
                         d = true;
                     }
+                    let club_exit = engine.read_club_exit();
                     if should_start_club_crossfade(
                         engine.auto_dj_rules(),
                         engine.is_vinheta,
@@ -7669,7 +7773,7 @@ fn audio_thread_main(
                         engine.current_duration,
                         engine.current_elapsed(),
                         engine.spatial.load_local_pos(),
-                        engine.spatial.is_energy_dip_ready(),
+                        club_exit,
                     ) {
                         engine.start_club_crossfade();
                         d = true;
@@ -9544,20 +9648,20 @@ mod tests {
     #[test]
     fn club_crossfade_triggers_only_in_club_near_outro_window() {
         // Not in club -> false
-        assert!(!should_start_club_crossfade((false, false), false, true, false, 180.0, 177.0, 177.0, false));
+        assert!(!should_start_club_crossfade((false, false), false, true, false, 180.0, 177.0, 177.0, (false, false, true)));
         // Vinheta playing -> false
-        assert!(!should_start_club_crossfade((true, true), true, true, false, 180.0, 177.0, 177.0, false));
+        assert!(!should_start_club_crossfade((true, true), true, true, false, 180.0, 177.0, 177.0, (false, false, true)));
         // No active sink or already crossfading -> false
-        assert!(!should_start_club_crossfade((true, true), false, false, false, 180.0, 177.0, 177.0, false));
-        assert!(!should_start_club_crossfade((true, true), false, true, true, 180.0, 177.0, 177.0, false));
+        assert!(!should_start_club_crossfade((true, true), false, false, false, 180.0, 177.0, 177.0, (false, false, true)));
+        assert!(!should_start_club_crossfade((true, true), false, true, true, 180.0, 177.0, 177.0, (false, false, true)));
         // Track too short -> false
-        assert!(!should_start_club_crossfade((true, true), false, true, false, 20.0, 17.0, 17.0, false));
+        assert!(!should_start_club_crossfade((true, true), false, true, false, 20.0, 17.0, 17.0, (false, false, true)));
         // Too early (> 8.5s left, < 2:15 played) or too late (<= 0.8s left) -> false
-        assert!(!should_start_club_crossfade((true, true), false, true, false, 140.0, 128.0, 128.0, false));
-        assert!(!should_start_club_crossfade((true, true), false, true, false, 140.0, 139.4, 139.4, false));
+        assert!(!should_start_club_crossfade((true, true), false, true, false, 140.0, 128.0, 128.0, (false, false, true)));
+        assert!(!should_start_club_crossfade((true, true), false, true, false, 140.0, 139.4, 139.4, (false, false, true)));
         // Right in the 8s DJ mix outro window (8.5s >= rem > 0.8s) -> true
-        assert!(should_start_club_crossfade((true, true), false, true, false, 140.0, 132.0, 132.0, false));
-        assert!(should_start_club_crossfade((true, true), false, true, false, 140.0, 138.0, 138.0, false));
+        assert!(should_start_club_crossfade((true, true), false, true, false, 140.0, 132.0, 132.0, (false, false, true)));
+        assert!(should_start_club_crossfade((true, true), false, true, false, 140.0, 138.0, 138.0, (false, false, true)));
     }
 
     #[test]
@@ -9626,17 +9730,27 @@ mod tests {
     }
 
     #[test]
-    fn club_crossfade_caps_long_tracks_at_2m50_and_exits_early_on_breakdown() {
-        // 6-min Extended Mix at 2:10 even with energy dip -> wait until 2:15
-        assert!(!should_start_club_crossfade((true, true), false, true, false, 360.0, 150.0, 130.0, true));
-        // 6-min Extended Mix at 2:20 with breakdown dip -> smooth smart exit!
-        assert!(should_start_club_crossfade((true, true), false, true, false, 360.0, 160.0, 140.0, true));
-        // 6-min Extended Mix at 2:20 without dip -> keep playing until 2:42
-        assert!(!should_start_club_crossfade((true, true), false, true, false, 360.0, 160.0, 140.0, false));
-        // 6-min Extended Mix at 2:42 (162s played) -> hard mix-out so track ends by 2:50 (170s)
-        assert!(should_start_club_crossfade((true, true), false, true, false, 360.0, 182.0, 162.0, false));
-        // Same track in CarCabin (not club) -> never cut early!
-        assert!(!should_start_club_crossfade((false, false), false, true, false, 360.0, 182.0, 162.0, true));
+    fn club_troca_so_depois_do_auge_e_em_cima_da_batida() {
+        let go = |at: f64, dur: f64, exit| should_start_club_crossfade((true, true), false, true, false, dur, at, at, exit);
+        // Versao de 6 min, 2:20: so sai logo depois de um auge, nunca dentro dele.
+        assert!(go(140.0, 360.0, (true, false, true)));
+        assert!(!go(140.0, 360.0, (false, false, true)));
+        assert!(!go(140.0, 360.0, (false, true, true)));
+        // Fora do primeiro tempo do compasso espera.
+        assert!(!go(140.0, 360.0, (true, false, false)));
+        // Antes de 2:15 nunca corta.
+        assert!(!go(130.0, 360.0, (true, false, true)));
+        // Aos 2:42 (onde cortava sempre) segue tocando.
+        assert!(!go(162.0, 360.0, (false, true, true)));
+        // Musica comum de 3:20: faltando menos de 40 s, toca ate o fim e mixa no final.
+        assert!(!go(165.0, 200.0, (true, false, true)));
+        assert!(go(192.0, 200.0, (false, true, false)));
+        // Muito longa: 3:45 fora do auge; 4:45 de qualquer jeito.
+        assert!(go(226.0, 420.0, (false, false, true)));
+        assert!(!go(226.0, 420.0, (false, true, true)));
+        assert!(go(286.0, 420.0, (false, true, true)));
+        // No carro nunca corta.
+        assert!(!should_start_club_crossfade((false, false), false, true, false, 360.0, 182.0, 162.0, (true, false, true)));
     }
 
     #[test]
@@ -9648,11 +9762,11 @@ mod tests {
         assert_eq!(auto_dj_rules_for(StationMode::Podcast, true, true), (false, false));
         // Caixinha aos 2:45 de uma musica de 6 min: segue tocando; so mixa perto do fim.
         let speaker = auto_dj_rules_for(radio, true, false);
-        assert!(!should_start_club_crossfade(speaker, false, true, false, 360.0, 165.0, 165.0, true));
-        assert!(should_start_club_crossfade(speaker, false, true, false, 360.0, 353.0, 353.0, false));
+        assert!(!should_start_club_crossfade(speaker, false, true, false, 360.0, 165.0, 165.0, (true, false, true)));
+        assert!(should_start_club_crossfade(speaker, false, true, false, 360.0, 353.0, 353.0, (false, false, true)));
         // Episodio de 1 h na caixinha: antes pulava para o proximo aos 2:42.
         let pod = auto_dj_rules_for(StationMode::Podcast, true, false);
-        assert!(!should_start_club_crossfade(pod, false, true, false, 3600.0, 200.0, 200.0, true));
+        assert!(!should_start_club_crossfade(pod, false, true, false, 3600.0, 200.0, 200.0, (true, false, true)));
     }
 
     #[test]
@@ -9874,6 +9988,35 @@ mod tests {
 
         let cmd_m: PlayerCmd = serde_json::from_str(r#"{"action":"set_wheel_meta"}"#).unwrap();
         assert!(matches!(cmd_m, PlayerCmd::SetWheelMeta { hashes: None, .. }));
+    }
+
+    /// Troca de repertorio na pista: a radio nova assume pela mixagem, com a musica do comeco. Antes
+    /// passava por `select_station_inner`, que derrubava a que estava saindo e entrava pela metade.
+    #[test]
+    fn troca_de_repertorio_na_pista_nao_corta() {
+        let tmp = std::env::temp_dir().join(format!("vw_troca_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        for st in ["06_Baile_da_Rua", "05_Brasilidades_FM"] {
+            let d = tmp.join(st);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("station.ini"), "name = X\nmode = radio\nshuffle = true\n").unwrap();
+            for i in 0..6 {
+                std::fs::write(d.join(format!("A{i} - M{i}.wav")), b"x").unwrap();
+            }
+        }
+        let mut engine = EngineState::new(tmp.clone(), tmp.clone());
+        let at = |e: &EngineState, id: &str| e.stations.iter().position(|s| s.id == id).unwrap();
+        let (old, new) = (at(&engine, "06_Baile_da_Rua"), at(&engine, "05_Brasilidades_FM"));
+        engine.active_station_idx = Some(old);
+        engine.pending_next_station = Some("05_Brasilidades_FM".into());
+        let before = Arc::as_ptr(&engine.spatial);
+        engine.start_club_crossfade();
+        assert_eq!(engine.active_station_idx, Some(new));
+        assert!(engine.pending_next_station.is_none());
+        assert_eq!(Arc::as_ptr(&engine.outgoing_spatial), before, "a que sai continua no canal dela");
+        let clock = engine.radio_clocks[new].as_ref().unwrap();
+        assert!(clock.track_started_at.elapsed().as_secs() < 2, "a nova comeca do inicio");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
