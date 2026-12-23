@@ -212,6 +212,49 @@
 		ok(conta("car_wear", ini) == 0, "mandou vento sem precisar")
 	end
 
+	-- 8) Leveza sem perder resposta: porta aberta aparece em 0,1 s, e a lista de radios acompanha mudancas.
+	do
+		entra_porta = 0.0
+		N["VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO"] = function(_, d) return if d == 5 then entra_porta else 0.0 end
+		G.veh, G.speed, G.classe, G.body = "porta", 0.0, 1, 1.0
+		anda(2)
+		local fechado = duck().reverb
+		ok(fechado > 0.02, "cabine fechada sem eco: " .. fechado)
+		entra_porta = 1.0
+		anda(0.1)
+		ok(state.veh_openness("porta") > 0.8 and duck().reverb < 0.005, "a porta demorou a valer")
+		entra_porta = 0.0
+		anda(0.1)
+		ok(state.veh_openness("porta") == 0.0, "a porta fechou e o mod nao viu")
+		-- cada carro tem as suas portas, mesmo perguntando de varios ao mesmo tempo
+		N["VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO"] = function(v, d) return if v == "c3" and d == 0 then 1.0 else 0.0 end
+		anda(0.1)
+		for volta = 1, 3 do
+			for i = 1, 12 do ok((state.veh_openness("c" .. i) > 0.5) == (i == 3), "porta do carro errado: c" .. i) end
+		end
+		local cont, velho = 0, vise.native.call
+		vise.native.call = function(...) cont += 1; return velho(...) end
+		G.speed = 20.0
+		anda(10)
+		vise.native.call = velho
+		ok(cont / 600 < 34, "perguntas ao jogo por quadro: " .. cont / 600)
+
+		local function linha(i: number, nome: string, gen: number): string
+			return `ST|0{i}|{nome}|s|radio|#ff4d94|{i}|50|8|3|1.5|{gen}|Cat{i}|0|1|0`
+		end
+		local cab = "A=04\nN=x\nP=1\nE=1\nD=200\nI=0\nL=50\n"
+		apply_wire_state(cab .. linha(1, "Um", 1) .. "\n" .. linha(2, "Dois", 1) .. "\n" .. linha(3, "Tres", 1))
+		local antes = state.stations
+		apply_wire_state(cab .. linha(1, "Um", 1) .. "\n" .. linha(2, "Dois", 1) .. "\n" .. linha(3, "Tres", 1))
+		ok(state.stations == antes and #antes == 3, "remontou a lista sem precisar")
+		apply_wire_state(cab .. linha(1, "Um", 1) .. "\n" .. linha(2, "Dois", 2) .. "\n" .. linha(3, "Tres", 1))
+		ok(state.stations[2].tile_gen == 2 and state.stations[1].name == "Um" and #state.stations == 3, "capa nova nao chegou")
+		apply_wire_state(cab .. linha(1, "Um", 1) .. "\n" .. linha(3, "Tres", 1))
+		ok(#state.stations == 2 and #categories == 3, "radio removida continua na lista")
+		apply_wire_state(cab .. linha(3, "Tres", 1) .. "\n" .. linha(1, "Um", 1))
+		ok(state.stations[1].id == "03" and state.stations[2].id == "01", "ordem trocada nao chegou")
+	end
+
 	for _, l in G.logs do
 		if string.find(l[2], "aviso recuperado", 1, true) then
 			erros += 1

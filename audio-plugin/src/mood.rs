@@ -5,10 +5,8 @@
 //! em `.vicewaves_energia.json`. A comparacao e sempre DENTRO da estacao (percentil), entao numa
 //! radio de eletronica "calma" quer dizer a eletronica mais calma, nunca uma musica triste.
 
-use rodio::{Decoder, Source};
+use rodio::Source;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,12 +32,7 @@ pub const MOOD_LOOKAHEAD: usize = 3;
 /// Mede quao agitada e uma faixa: variacao de volume entre blocos de ~23 ms (batidas, ataques)
 /// dividida pelo volume medio. Musica lisa e calma da numero baixo; batida marcada, alto.
 pub fn measure_energy(path: &Path) -> Option<f32> {
-    let file = File::open(path).ok()?;
-    let dec = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        Decoder::new(BufReader::new(file)).ok()
-    }))
-    .ok()
-    .flatten()?;
+    let dec = crate::decode::open(path, 0).ok()?;
     let (ch, sr) = (dec.channels().max(1) as usize, dec.sample_rate().max(1) as usize);
     let total = dec.total_duration().map(|d| d.as_secs_f64()).unwrap_or(0.0);
     // Pula a introducao (25% ou ate 40 s) e mede 30 s do corpo da musica.

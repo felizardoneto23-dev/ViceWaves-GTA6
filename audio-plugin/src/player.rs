@@ -20,11 +20,11 @@ use crate::ui_render::{
     SlotModalRenderArgs, TileRenderArgs, ToastRenderArgs, TILE_DIM,
 };
 use image::RgbaImage;
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use crate::decode::MusicFile;
+use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -1642,8 +1642,7 @@ pub fn render_offline_car(
     } else {
         None
     };
-    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let dec = Decoder::new(BufReader::new(file)).map_err(|e| format!("{}: {e}", path.display()))?;
+    let dec = crate::decode::open(path, 0)?;
     let dur = dec
         .total_duration()
         .map(|d| d.as_secs_f64())
@@ -2086,7 +2085,66 @@ impl CarWear {
     }
 }
 
+/// Os coeficientes dos filtros. Cada um custa uma exponencial, e antes varios eram refeitos a cada
+/// amostra (ate 48 mil vezes por segundo) com o mesmo resultado.
+struct Coefs {
+    rate: u32,
+    hp: (f32, f32),
+    hf: (f32, f32),
+    c700: f32,
+    c900: f32,
+    c1100: f32,
+    c1200: f32,
+    c1400: f32,
+    c3600: f32,
+    c4500: f32,
+    c5200: f32,
+    c6500: f32,
+    csub: f32,
+}
+
+impl Coefs {
+    fn new(rate: u32) -> Self {
+        let c = |hz: f32| one_pole_alpha(hz, rate);
+        Self {
+            rate,
+            hp: (-1.0, 0.0),
+            hf: (-1.0, 0.0),
+            c700: c(700.0),
+            c900: c(900.0),
+            c1100: c(1_100.0),
+            c1200: c(1_200.0),
+            c1400: c(1_400.0),
+            c3600: c(3_600.0),
+            c4500: c(4_500.0),
+            c5200: c(5_200.0),
+            c6500: c(6_500.0),
+            csub: c(CLUB_SUB_HZ),
+        }
+    }
+
+    #[inline]
+    fn hp(&mut self, hz: f32) -> f32 {
+        if self.hp.0 != hz {
+            let sr = self.rate.max(8_000) as f32;
+            self.hp = (hz, (1.0 - (-core::f32::consts::TAU * hz / sr).exp()).clamp(0.001, 0.25));
+        }
+        self.hp.1
+    }
+
+    #[inline]
+    fn hf(&mut self, hz: f32) -> f32 {
+        if self.hf.0 != hz {
+            self.hf = (hz, one_pole_alpha(hz, self.rate));
+        }
+        self.hf.1
+    }
+}
+
 struct SpatialSource<S> {
+    coef: Coefs,
+    /// Entrada da musica desde o comeco (s). Curta quando o jogador apertou "proxima".
+    fade_in_secs: f64,
     inner: S,
     in_channels: u16,
     out_channels: u16,
@@ -2195,6 +2253,8 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
         let crash_seen = ctrl.load_crash(); // batida antiga nao chia na musica nova
         let zap_seen = ctrl.zap_bits.load(Ordering::Relaxed);
         Self {
+            coef: Coefs::new(sr),
+            fade_in_secs: 1.10,
             inner,
             in_channels: in_ch,
             out_channels: out_ch,
@@ -2471,12 +2531,7 @@ fn voice_static_gain(kms: f32) -> f32 {
 }
 
 fn measure_file_kms(path: &std::path::Path, max_secs: f64) -> Option<f32> {
-    let file = File::open(path).ok()?;
-    let dec = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        Decoder::new(BufReader::new(file)).ok()
-    }))
-    .ok()
-    .flatten()?;
+    let dec = crate::decode::open(path, 0).ok()?;
     let (ch, sr) = (dec.channels(), dec.sample_rate());
     let max = (max_secs * sr as f64) as usize * ch as usize;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -2638,7 +2693,7 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             } else if self.start_offset_secs > 1.0 {
                 0.045
             } else {
-                1.10
+                self.fade_in_secs
             };
             if local_secs < fi_len {
                 smoothstep01((local_secs / fi_len) as f32)
@@ -2759,7 +2814,8 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         //    * Mode 3 (VenueAmbient): 105 Hz HPF + 9.2 kHz ceiling/wall PA (or live RAGE cutoffs)
         //    * Mode 4 (OutdoorPA):    135 Hz HPF + 11.8 kHz open-air PA (or live RAGE cutoffs)
         //    * Mode 5 (Headphones):   24 Hz HPF + 19.5 kHz transparent personal stereo
-        let hpf_alpha = |hz: f32| (1.0 - (-core::f32::consts::TAU * hz / sr_f).exp()).clamp(0.001, 0.25);
+        let coef = &mut self.coef;
+        let mut hpf_alpha = |hz: f32| coef.hp(hz);
         let (hp_coeff, hf_cut_hz) = match target_mode {
             1 => ((176.0 / sr_f).clamp(0.002, 0.06), 18_500.0),
             2 => {
@@ -2804,7 +2860,7 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                 (hpf_alpha(hp_hz), lp_hz)
             }
         };
-        let hf_alpha = one_pole_alpha(hf_cut_hz, self.sample_rate);
+        let hf_alpha = self.coef.hf(hf_cut_hz);
         self.hp_l += hp_coeff * (raw_l - self.hp_l);
         self.hp_r += hp_coeff * (raw_r - self.hp_r);
         let mut clean_l = raw_l - self.hp_l;
@@ -2836,21 +2892,21 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         let (body_l, body_r) = match target_mode {
             2 => {
                 // Subtle midrange radio-body split (~900 Hz) for a genuine table-speaker timbre.
-                let mid_alpha = one_pole_alpha(900.0, self.sample_rate);
+                let mid_alpha = self.coef.c900;
                 self.spk_mid_l += mid_alpha * (self.fm_l - self.spk_mid_l);
                 self.spk_mid_r += mid_alpha * (self.fm_r - self.spk_mid_r);
                 (self.fm_l - self.spk_mid_l, self.fm_r - self.spk_mid_r)
             }
             3 => {
                 // Warm architectural ceiling/wall PA presence (~1.2 kHz).
-                let mid_alpha = one_pole_alpha(1_200.0, self.sample_rate);
+                let mid_alpha = self.coef.c1200;
                 self.spk_mid_l += mid_alpha * (self.fm_l - self.spk_mid_l);
                 self.spk_mid_r += mid_alpha * (self.fm_r - self.spk_mid_r);
                 (self.fm_l - self.spk_mid_l, self.fm_r - self.spk_mid_r)
             }
             4 => {
                 // Light open-air PA projection (~1.4 kHz).
-                let mid_alpha = one_pole_alpha(1_400.0, self.sample_rate);
+                let mid_alpha = self.coef.c1400;
                 self.spk_mid_l += mid_alpha * (self.fm_l - self.spk_mid_l);
                 self.spk_mid_r += mid_alpha * (self.fm_r - self.spk_mid_r);
                 (self.fm_l - self.spk_mid_l, self.fm_r - self.spk_mid_r)
@@ -2861,13 +2917,13 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         let (club_air_hi_l, club_air_hi_r) = if target_mode == 1 {
             // Two cascaded one-poles (12 dB/oct) at 102 Hz for clean mono-coherent chest thump
             // + 4.5 kHz line-array presence split so highs sparkle cleanly on the dancefloor.
-            let sub_alpha = one_pole_alpha(CLUB_SUB_HZ, self.sample_rate);
+            let sub_alpha = self.coef.csub;
             self.sub1_l += sub_alpha * (clean_l - self.sub1_l);
             self.sub1_r += sub_alpha * (clean_r - self.sub1_r);
             self.sub_l += sub_alpha * (self.sub1_l - self.sub_l);
             self.sub_r += sub_alpha * (self.sub1_r - self.sub_r);
 
-            let air_alpha = one_pole_alpha(4_500.0, self.sample_rate);
+            let air_alpha = self.coef.c4500;
             self.club_air_l += air_alpha * (self.fm_l - self.club_air_l);
             self.club_air_r += air_alpha * (self.fm_r - self.club_air_r);
             (self.fm_l - self.club_air_l, self.fm_r - self.club_air_r)
@@ -3120,8 +3176,8 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             };
             self.smooth_vocal_pocket += vp_a * (target_vp - self.smooth_vocal_pocket);
             if self.smooth_vocal_pocket > 0.004 {
-                let a_lo = one_pole_alpha(900.0, self.sample_rate);
-                let a_hi = one_pole_alpha(3_600.0, self.sample_rate);
+                let a_lo = self.coef.c900;
+                let a_hi = self.coef.c3600;
                 self.vp_lo_l += a_lo * (norm_l - self.vp_lo_l);
                 self.vp_lo_r += a_lo * (norm_r - self.vp_lo_r);
                 self.vp_hi_l += a_hi * (norm_l - self.vp_hi_l);
@@ -3166,8 +3222,8 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             s ^= s << 5;
             self.fm_rng = s;
             let white = ((s & 0xFFFF) as f32 / 32_768.0) - 1.0;
-            let hp_a = one_pole_alpha(900.0, self.sample_rate);
-            let lp_a = one_pole_alpha(5_200.0, self.sample_rate);
+            let hp_a = self.coef.c900;
+            let lp_a = self.coef.c5200;
             self.fm_hp += hp_a * (white - self.fm_hp);
             let bp = white - self.fm_hp;
             self.fm_lp += lp_a * (bp - self.fm_lp);
@@ -3212,7 +3268,7 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             }
             self.zap_amp *= 1.0 - (1.0 / (0.035 * sr_f)).min(0.5);
             let white = ((s & 0xFFFF) as f32 / 32_768.0) - 1.0;
-            self.zap_hp += one_pole_alpha(1_100.0, self.sample_rate) * (white - self.zap_hp);
+            self.zap_hp += self.coef.c1100 * (white - self.zap_hp);
             let crack = (white - self.zap_hp) * 0.13 * self.zap_amp;
             let keep = 1.0 - 0.30 * self.zap_amp;
             norm_l = soft_limit(norm_l * keep + crack);
@@ -3246,8 +3302,8 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                 self.crash_gate = if s & 1 == 0 { 1.0 } else { 0.15 };
             }
             let white = ((s & 0xFFFF) as f32 / 32_768.0) - 1.0;
-            self.fm_hp += one_pole_alpha(700.0, self.sample_rate) * (white - self.fm_hp);
-            self.fm_lp += one_pole_alpha(6_500.0, self.sample_rate) * (white - self.fm_hp - self.fm_lp);
+            self.fm_hp += self.coef.c700 * (white - self.fm_hp);
+            self.fm_lp += self.coef.c6500 * (white - self.fm_hp - self.fm_lp);
             let depth = self.crash_env * self.crash_gate;
             let keep = 1.0 - 0.42 * depth;
             let hiss = self.fm_lp * (0.16 * depth);
@@ -3691,25 +3747,22 @@ pub struct PlaybackSnapshot {
 
 pub struct AudioEngine {
     cmd_tx: Sender<PlayerCmd>,
-    state_rx: Receiver<String>,
     join: Option<JoinHandle<()>>,
 }
 
 impl AudioEngine {
     pub fn start(scripts_dir: PathBuf, stations_dir: PathBuf, poll_storage: bool) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<PlayerCmd>();
-        let (state_tx, state_rx) = mpsc::channel::<String>();
 
         let join = thread::Builder::new()
             .name("vicewaves-audio".to_string())
             .spawn(move || {
-                audio_thread_main(scripts_dir, stations_dir, poll_storage, cmd_rx, state_tx)
+                audio_thread_main(scripts_dir, stations_dir, poll_storage, cmd_rx)
             })
             .ok();
 
         Self {
             cmd_tx,
-            state_rx,
             join,
         }
     }
@@ -3719,14 +3772,6 @@ impl AudioEngine {
     }
 
     /// Drains queued state JSON payloads and returns only the newest one so the UI stays fresh.
-    pub fn poll_latest_state(&self) -> Option<String> {
-        let mut latest = None;
-        while let Ok(msg) = self.state_rx.try_recv() {
-            latest = Some(msg);
-        }
-        latest
-    }
-
     pub fn shutdown(&mut self) {
         let _ = self.cmd_tx.send(PlayerCmd::Shutdown);
         if let Some(j) = self.join.take() {
@@ -3886,6 +3931,8 @@ struct EngineState {
     vinheta_is_podcast_intro: bool,
     vinheta_handover_started: bool,
     state_save_dirty: bool,
+    save_now: bool,
+    quick_start: bool,
     last_state_save_at: Instant,
     /// Pre-measured static gain per voice clip path (`None` = could not measure -> AGC).
     voice_gain_cache: HashMap<PathBuf, Option<f32>>,
@@ -4109,6 +4156,8 @@ impl EngineState {
             vinheta_is_podcast_intro: false,
             vinheta_handover_started: false,
             state_save_dirty: false,
+            save_now: false,
+            quick_start: false,
             last_state_save_at: Instant::now(),
             voice_gain_cache: HashMap::new(),
         };
@@ -4563,29 +4612,10 @@ impl EngineState {
         g
     }
 
-    fn open_decoder_at(
-        path: &std::path::Path,
-        byte_offset: u64,
-    ) -> Result<Decoder<BufReader<File>>, String> {
-        use std::io::{Seek, SeekFrom};
-        let mut file = File::open(path).map_err(|e| format!("Não abriu {}: {e}", path.display()))?;
-        if byte_offset > 0 {
-            file.seek(SeekFrom::Start(byte_offset))
-                .map_err(|e| format!("Não abriu {}: {e}", path.display()))?;
-        }
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Decoder::new(BufReader::new(file))
-        })) {
-            Ok(Ok(dec)) => Ok(dec),
-            Ok(Err(e)) => Err(format!("Formato inválido em {}: {e}", path.display())),
-            Err(_) => Err(format!("Decodificador falhou em {}", path.display())),
-        }
-    }
-
     /// Abre o arquivo; se for um MP3 que o decodificador recusa logo no inicio (tipico de rip cortado
     /// no meio do stream: `invalid main_data offset`), tenta de novo pulando os primeiros quadros.
-    fn open_decoder_safe(path: &std::path::Path) -> Result<Decoder<BufReader<File>>, String> {
-        let first_err = match Self::open_decoder_at(path, 0) {
+    fn open_decoder_safe(path: &std::path::Path) -> Result<MusicFile, String> {
+        let first_err = match crate::decode::open(path, 0) {
             Ok(d) => return Ok(d),
             Err(e) => e,
         };
@@ -4597,56 +4627,13 @@ impl EngineState {
         if is_mp3 {
             if let Ok(head) = read_head(path, MP3_RESYNC_SCAN_BYTES) {
                 for off in mp3_frame_offsets(&head, &MP3_RESYNC_FRAMES) {
-                    if let Ok(d) = Self::open_decoder_at(path, off) {
+                    if let Ok(d) = crate::decode::open(path, off) {
                         return Ok(d);
                     }
                 }
             }
         }
         Err(first_err)
-    }
-
-    fn try_seek_safe(decoder: &mut Decoder<BufReader<File>>, secs: f64, path: &std::path::Path) -> bool {
-        // OGG: o rodio 0.20 entrega o arquivo ao symphonia sem o tamanho em bytes, e o leitor de OGG
-        // do symphonia 0.5 precisa dele para pular (demuxer.rs: `phys_byte_range_end.unwrap()`): todo
-        // pulo dava panic e a musica recomecava do 0:00. Aqui o pulo e feito decodificando e
-        // descartando as amostras ate o ponto pedido (Vorbis decodifica muito mais rapido que o tempo
-        // real, entao 2 min de musica somem em uma fracao de segundo).
-        let is_ogg = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("ogg") || e.eq_ignore_ascii_case("oga"))
-            .unwrap_or(false);
-        if is_ogg {
-            return Self::skip_decoded(decoder, secs);
-        }
-        matches!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                decoder.try_seek(Duration::from_secs_f64(secs))
-            })),
-            Ok(Ok(()))
-        )
-    }
-
-    /// Avanca `secs` segundos decodificando e jogando fora as amostras. false se o arquivo acabou antes.
-    fn skip_decoded(decoder: &mut Decoder<BufReader<File>>, secs: f64) -> bool {
-        if !(secs > 0.0) {
-            return true;
-        }
-        let per_sec = decoder.sample_rate() as f64 * decoder.channels().max(1) as f64;
-        let mut left = (secs * per_sec) as u64;
-        // um quadro de canais inteiro por vez, para nao trocar esquerda/direita
-        left -= left % decoder.channels().max(1) as u64;
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            while left > 0 {
-                if decoder.next().is_none() {
-                    return false;
-                }
-                left -= 1;
-            }
-            true
-        }))
-        .unwrap_or(false)
     }
 
     fn reset_audio_device(&mut self) {
@@ -4800,7 +4787,7 @@ impl EngineState {
         if from_middle {
             // Carro ja estava tocando antes de voce chegar: entra no meio da musica.
             let frac = 0.15 + (xorshift64(&mut self.rng_state) % 55) as f64 / 100.0;
-            let _ = Self::try_seek_safe(&mut dec, dur * frac, &track.path);
+            let _ = dec.jump(dur * frac);
         }
         let Some(sink) = self.stream_handle.as_ref().and_then(|h| Sink::try_new(h).ok()) else {
             return;
@@ -5802,7 +5789,8 @@ impl EngineState {
     }
 
     fn flush_persisted_state(&mut self, force: bool) {
-        if force || (self.state_save_dirty && self.last_state_save_at.elapsed() >= Duration::from_secs(2)) {
+        if force || self.save_now || (self.state_save_dirty && self.last_state_save_at.elapsed() >= Duration::from_secs(2)) {
+            self.save_now = false;
             self.update_persisted_state_in_mem();
             save_persisted_state(&self.stations_dir, &self.persisted);
             self.state_save_dirty = false;
@@ -5810,8 +5798,11 @@ impl EngineState {
         }
     }
 
+    /// Anota onde a musica parou. O arquivo e gravado no fim da volta do motor, DEPOIS de o som
+    /// comecar: gravar aqui segurava cada troca de estacao ate o disco (e o antivirus) responder.
     fn save_current_progress(&mut self) {
-        self.flush_persisted_state(true);
+        self.mark_state_dirty();
+        self.save_now = true;
     }
 
     /// `(acabou de passar um auge, esta no auge, pode trocar agora)` da musica no ar. Aqui so sabemos
@@ -5977,7 +5968,7 @@ impl EngineState {
 
         let mut actual_offset = 0.0;
         if target_seek > 1.0 {
-            if Self::try_seek_safe(&mut decoder, target_seek, &track.path) {
+            if decoder.jump(target_seek) {
                 actual_offset = target_seek;
             } else if let Ok(fresh) = Self::open_decoder_safe(&track.path) {
                 // Fallback to clean start at 0:00 if rodio/symphonia rejected or panicked during seek
@@ -5995,7 +5986,7 @@ impl EngineState {
                 detect_leading_silence_secs(&track.path)
             };
             if cue_skip >= 1.2 && cue_skip < known_dur - 15.0 {
-                if Self::try_seek_safe(&mut decoder, cue_skip, &track.path) {
+                if decoder.jump(cue_skip) {
                     actual_offset = cue_skip;
                 } else if let Ok(fresh) = Self::open_decoder_safe(&track.path) {
                     decoder = fresh;
@@ -6044,6 +6035,10 @@ impl EngineState {
             smooth_fade && !is_vinheta,
         )
         .with_static_gain(voice_gain);
+        // Apertou "proxima": a musica entra na hora, sem subir devagar.
+        if std::mem::take(&mut self.quick_start) && !is_vinheta {
+            spatial_decoder.fade_in_secs = QUICK_FADE_IN_SECS;
+        }
         if !is_vinheta {
             spatial_decoder = spatial_decoder.with_sidechain(Arc::clone(&self.vinheta_spatial));
         }
@@ -7440,19 +7435,25 @@ impl EngineState {
                 self.forced_next_track = None;
                 self.podcast_pending_episode = None;
                 self.clear_vinheta();
+                self.quick_start = true;
                 self.step_track(true, false);
+                self.quick_start = false;
             }
             PlayerCmd::Prev => {
                 self.forced_next_track = None;
                 self.podcast_pending_episode = None;
                 self.clear_vinheta();
+                self.quick_start = true;
                 self.step_track(false, false);
+                self.quick_start = false;
             }
             PlayerCmd::StepDelta { delta } => {
                 self.forced_next_track = None;
                 self.podcast_pending_episode = None;
                 self.clear_vinheta();
+                self.quick_start = true;
                 self.step_track_by(delta, false);
+                self.quick_start = false;
             }
             PlayerCmd::Seek { delta } => self.seek_delta(delta),
             PlayerCmd::Volume { value } => {
@@ -7976,7 +7977,6 @@ fn audio_thread_main(
     stations_dir: PathBuf,
     poll_storage: bool,
     cmd_rx: Receiver<PlayerCmd>,
-    state_tx: Sender<String>,
 ) {
     let mut engine = EngineState::new(scripts_dir.clone(), stations_dir);
     let mut storage_poller = if poll_storage {
@@ -7988,7 +7988,6 @@ fn audio_thread_main(
     engine.sync_ui_surfaces();
     let initial = engine.snapshot();
     publish_state(&initial);
-    let _ = state_tx.send(serde_json::to_string(&initial).unwrap_or_else(|_| "{}".into()));
 
     let mut last_tick_emit = Instant::now();
     let mut last_autosave = Instant::now();
@@ -8010,6 +8009,7 @@ fn audio_thread_main(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 engine.stop_playback(false);
+                engine.flush_persisted_state(true);
                 break;
             }
         }
@@ -8022,6 +8022,7 @@ fn audio_thread_main(
                     Ok(true) => dirty = true,
                     Ok(false) => {
                         engine.stop_playback(false);
+                engine.flush_persisted_state(true);
                         return;
                     }
                     Err(_) => {
@@ -8042,6 +8043,7 @@ fn audio_thread_main(
                     Ok(true) => dirty = true,
                     Ok(false) => {
                         engine.stop_playback(false);
+                engine.flush_persisted_state(true);
                         break;
                     }
                     Err(_) => {
@@ -8203,7 +8205,6 @@ fn audio_thread_main(
                 engine.sync_ui_surfaces();
                 let snap = engine.snapshot();
                 publish_state(&snap);
-                let _ = state_tx.send(serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
             }));
             last_tick_emit = Instant::now();
         }
@@ -8214,6 +8215,8 @@ fn audio_thread_main(
     }
 }
 
+/// Quanto a musica demora a subir quando o jogador pediu a troca (era 1,1 s, soava como atraso).
+const QUICK_FADE_IN_SECS: f64 = 0.12;
 const MP3_RESYNC_SCAN_BYTES: usize = 512 * 1024;
 /// Quantas faixas seguintes tentar quando a escolhida nao abre (evita laco com pasta toda quebrada).
 const MAX_UNPLAYABLE_SKIPS: usize = 6;
@@ -8363,11 +8366,11 @@ mod tests {
                 | ((head[8] & 0x7F) as usize) << 7
                 | (head[9] & 0x7F) as usize);
         }
-        println!("offset 0           -> {:?}", EngineState::open_decoder_at(path, 0).map(|_| "ok"));
+        println!("offset 0           -> {:?}", crate::decode::open(path, 0).map(|_| "ok"));
         let mut idx = 0usize;
         while let Some(l) = head.get(p..p + 4).and_then(mp3_frame_len) {
             if idx < 6 || idx % 40 == 0 {
-                let r = EngineState::open_decoder_at(path, p as u64);
+                let r = crate::decode::open(path, p as u64);
                 println!("quadro {idx:>4} @ {p:>7} -> {:?}", r.map(|_| "ok"));
             }
             p += l;
@@ -8402,7 +8405,7 @@ mod tests {
                             problem = Some("decodificou 0 amostras".into());
                         } else if let Ok(mut d2) = EngineState::open_decoder_safe(&t.path) {
                             // o radio entra no meio da faixa: seek que falha cai no inicio (ok), mas panico/erro nao
-                            if !EngineState::try_seek_safe(&mut d2, 60.0, &t.path) && t.duration_secs > 70.0 {
+                            if !d2.jump(60.0) && t.duration_secs > 70.0 {
                                 problem = Some("nao conseguiu pular para 1:00".into());
                             }
                         }
@@ -10349,6 +10352,39 @@ mod tests {
         assert_eq!(Arc::as_ptr(&engine.outgoing_spatial), before, "a que sai continua no canal dela");
         let clock = engine.radio_clocks[new].as_ref().unwrap();
         assert!(clock.track_started_at.elapsed().as_secs() < 2, "a nova comeca do inicio");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Trocar de estacao nao espera o disco: anota na memoria e grava depois, com a posicao da antiga.
+    #[test]
+    fn posicao_e_gravada_depois_do_som_e_nunca_se_perde() {
+        let tmp = std::env::temp_dir().join(format!("vw_test_grava_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        for d in ["01_A", "02_B"] {
+            let d = tmp.join(d);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("station.ini"), "name = X\nmode = podcast\n").unwrap();
+            for i in 0..6 {
+                std::fs::write(d.join(format!("A{i} - M{i}.wav")), b"x").unwrap();
+            }
+        }
+        let mut engine = EngineState::new(tmp.clone(), tmp.clone());
+        engine.stations.retain(|s| s.id == "01_A" || s.id == "02_B");
+        let file = tmp.join(".vicewaves_state.json");
+        let _ = std::fs::remove_file(&file);
+        engine.active_station_idx = engine.stations.iter().position(|s| s.id == "01_A");
+        engine.track_index = 4;
+        engine.save_current_progress();
+        assert!(!file.exists(), "gravou no disco antes da musica");
+        engine.active_station_idx = engine.stations.iter().position(|s| s.id == "02_B");
+        engine.track_index = 1;
+        engine.flush_persisted_state(false);
+        let saved = crate::stations::load_persisted_state(&tmp);
+        assert_eq!(saved.progress["01_A"].track_index, 4);
+        assert_eq!(saved.last_station.as_deref(), Some("02_B"));
+        let _ = std::fs::remove_file(&file);
+        engine.flush_persisted_state(false);
+        assert!(!file.exists(), "ficou gravando sem parar");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

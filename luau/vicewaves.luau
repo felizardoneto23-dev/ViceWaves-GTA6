@@ -255,38 +255,6 @@ local state: PlaybackState = {
 	last_sent_eq1_db = 0.0,
 	fm_static_smooth = 0.0,
 	tunnel_hold = 0.0,
-	veh_openness = function(veh: string?): number
-		if veh == nil or not vise.native.handle_valid(veh) then
-			return 0.0
-		end
-		local ok_cls, cls = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
-		if ok_cls and type(cls) == "number" and (cls == 8 or cls == 13 or cls == 14) then
-			return 1.0
-		end
-		local open = 0.0
-		local ok_conv, is_conv = pcall(vise.native.call, "VEHICLE::IS_VEHICLE_A_CONVERTIBLE", "h,b->b", veh, false)
-		if ok_conv and is_conv == true then
-			local ok_rs, rs = pcall(vise.native.call, "VEHICLE::GET_CONVERTIBLE_ROOF_STATE", "h->i32", veh)
-			if ok_rs and type(rs) == "number" and (rs == 1 or rs == 2 or rs == 3) then
-				open = math.max(open, 0.90)
-			end
-		end
-		for _, door in ipairs({ 0, 1, 2, 3, 5 }) do -- 4 e o capo: nao deixa som sair da cabine
-			local ok_da, ratio = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", veh, door)
-			if ok_da and type(ratio) == "number" and ratio > 0.02 then
-				open = math.max(open, math.clamp(ratio, 0.0, 1.0) * (if door == 5 then 0.85 else 0.92))
-			end
-			local ok_dd, dmg = pcall(vise.native.call, "VEHICLE::IS_VEHICLE_DOOR_DAMAGED", "h,i32->b", veh, door)
-			if ok_dd and dmg == true then
-				open = math.max(open, 0.85)
-			end
-		end
-		local ok_wi, intact = pcall(vise.native.call, "VEHICLE::ARE_ALL_VEHICLE_WINDOWS_INTACT", "h->b", veh)
-		if ok_wi and intact == false then
-			open = math.min(1.0, open + 0.25)
-		end
-		return math.clamp(open, 0.0, 1.0)
-	end,
 	wheel_mode = if vise.storage.get("wheel_mode") == "todas"
 		or vise.storage.get("wheel_mode") == "original"
 		or vise.storage.get("wheel_mode") == "mundo"
@@ -386,6 +354,89 @@ local game_timer_frozen_secs = 0.0
 -- de verdade (posicao parada), devolvemos o som original. Pior caso vira radio do jogo, nunca silencio.
 -- Rede de seguranca do silencio (tabela unica: o script esta no limite de 200 locais do Luau).
 local Guard: any = { SECS = 3.0, last_elapsed = -1.0, last_track = -1, stalled_secs = 0.0, tripped = false, hit_at = -99.0, hit_ref_at = 0.0 }
+Guard.frame, Guard.clock, Guard.memo, Guard.st_known, Guard.st_next = 0, 0.0, {}, {}, {}
+-- A mesma pergunta varias vezes no mesmo quadro: o jogo responde uma vez so. Com `secs`, a resposta
+-- vale por esse tempo (so para o que muda devagar).
+function Guard.ask(name: string, sig: string, h: any, secs: number?): (boolean, any)
+	local m = Guard.memo[name]
+	if m == nil then
+		m = { f = -1, at = -1.0 }
+		Guard.memo[name] = m
+	elseif m.h == h and (m.f == Guard.frame or (secs ~= nil and Guard.clock - m.at < secs and Guard.clock >= m.at)) then
+		return m.ok, m.v
+	end
+	local ok, v
+	if h ~= nil then
+		ok, v = pcall(vise.native.call, name, sig, h)
+	else
+		ok, v = pcall(vise.native.call, name, sig)
+	end
+	m.f, m.at, m.h, m.ok, m.v = Guard.frame, Guard.clock, h, ok, v
+	return ok, v
+end
+
+Guard.doors_seen, Guard.doors_n = {}, 0
+-- Portas do carro (abertura 0..1 e arrancada), perguntadas ao jogo no maximo 15 vezes por segundo.
+-- Eram 10 perguntas por quadro so nisto, e a porta nao abre mais rapido do que isso.
+function Guard.doors(veh: string): any
+	local now = Guard.clock
+	local d: any = Guard.doors_seen[veh]
+	if d ~= nil and now - d.at < 0.066 then
+		return d
+	end
+	if d == nil then
+		Guard.doors_n += 1
+		if Guard.doors_n > 6 then -- carros antigos: esquece todos e recomeca
+			Guard.doors_seen, Guard.doors_n = {}, 1
+		end
+		local ok_cls, cls = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
+		local ok_conv, is_conv = pcall(vise.native.call, "VEHICLE::IS_VEHICLE_A_CONVERTIBLE", "h,b->b", veh, false)
+		d = {
+			at = 0.0, open = 0.0, ratio = {}, gone = {},
+			bare = ok_cls and type(cls) == "number" and (cls == 8 or cls == 13 or cls == 14),
+			conv = ok_conv and is_conv == true,
+		}
+		Guard.doors_seen[veh] = d
+	end
+	d.at = now
+	if d.bare then
+		d.open = 1.0
+	end
+	local open = 0.0
+	for _, door in ipairs({ 0, 1, 2, 3, 5 }) do -- 4 e o capo: nao deixa som sair da cabine
+		local ok_da, ratio = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", veh, door)
+		local ok_dd, dmg = pcall(vise.native.call, "VEHICLE::IS_VEHICLE_DOOR_DAMAGED", "h,i32->b", veh, door)
+		d.ratio[door] = if ok_da and type(ratio) == "number" then math.clamp(ratio, 0.0, 1.0) else 0.0
+		d.gone[door] = ok_dd and dmg == true
+		if d.ratio[door] > 0.02 then
+			open = math.max(open, d.ratio[door] * (if door == 5 then 0.85 else 0.92))
+		end
+		if d.gone[door] then
+			open = math.max(open, 0.85)
+		end
+	end
+	if d.bare then
+		return d
+	end
+	if d.conv then
+		local ok_rs, rs = pcall(vise.native.call, "VEHICLE::GET_CONVERTIBLE_ROOF_STATE", "h->i32", veh)
+		if ok_rs and type(rs) == "number" and (rs == 1 or rs == 2 or rs == 3) then
+			open = math.max(open, 0.90)
+		end
+	end
+	local ok_wi, intact = pcall(vise.native.call, "VEHICLE::ARE_ALL_VEHICLE_WINDOWS_INTACT", "h->b", veh)
+	if ok_wi and intact == false then
+		open = math.min(1.0, open + 0.25)
+	end
+	d.open = math.clamp(open, 0.0, 1.0)
+	return d
+end
+function state.veh_openness(veh: string?): number
+	if veh == nil or not vise.native.handle_valid(veh) then
+		return 0.0
+	end
+	return Guard.doors(veh).open
+end
 local loading_screen_active = true
 local post_load_grace = 1.25
 local last_duck_factor = -1.0
@@ -1135,9 +1186,17 @@ end
 local function apply_wire_state(raw: string)
 	local stations: { StationSummary } = {}
 	local kv: { [string]: string } = {}
+	Guard.st_next = {}
 
 	for line in string.gmatch(raw, "[^\n]+") do
 		if string.sub(line, 1, 3) == "ST|" then
+			-- A lista de radios quase nunca muda: a linha igual a da vez passada reaproveita a tabela.
+			local known = Guard.st_known[line]
+			if known ~= nil then
+				table.insert(stations, known)
+				Guard.st_next[line] = known
+				continue
+			end
 			local parts = split_pipe(line)
 			if #parts >= 12 then
 				local slot_num = tonumber(parts[7])
@@ -1164,6 +1223,7 @@ local function apply_wire_state(raw: string)
 					tile_gen = tonumber(parts[12]) or 0,
 					is_live = parts[16] == "1",
 				})
+				Guard.st_next[line] = stations[#stations]
 			end
 		else
 			local eq = string.find(line, "=", 1, true)
@@ -1281,8 +1341,15 @@ local function apply_wire_state(raw: string)
 		state.stations_dir = kv["R"]
 	end
 	state.error = opt_str("X")
-	state.stations = stations
-	rebuild_categories()
+	Guard.st_known = Guard.st_next
+	local changed = #stations ~= #state.stations
+	for i, st in ipairs(stations) do
+		changed = changed or state.stations[i] ~= st -- tabela nova ou ordem nova
+	end
+	if changed then
+		state.stations = stations
+		rebuild_categories()
+	end
 	ensure_selection_bounds()
 
 	if new_clubs_gen > last_seen_clubs_gen then
@@ -2615,15 +2682,15 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
 	-- subir e descer entre uma frase e outra.
 	local moving_away = false
 	if veh ~= nil then
-		local ok_mv, mv = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+		local ok_mv, mv = Guard.ask("ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
 		moving_away = ok_mv and type(mv) == "number" and mv > 7.0
 	end
 	local voice_recent = voice_quiet_secs < (if moving_away then 1.5 else 3.5)
 
 	-- O aviso de "cena" vale assim que a camera de gameplay realmente saiu (mesmo no inicio mudo
 	-- ou em carro em movimento durante a cutscene).
-	local ok_cs, cs_on = pcall(vise.native.call, "ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
-	local ok_gc, gc_on = pcall(vise.native.call, "CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
+	local ok_cs, cs_on = Guard.ask("ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
+	local ok_gc, gc_on = Guard.ask("CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
 	local cam_not_gameplay = ok_gc and gc_on == false
 	local cs_real = ok_cs and cs_on == true and cam_not_gameplay
 	if cs_real then
@@ -3227,7 +3294,7 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
 	local stunt_jump = false
 	local slow_mo = false
 	if in_vehicle and veh ~= nil and vise.native.handle_valid(veh) then
-		local ok_s, spd = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+		local ok_s, spd = Guard.ask("ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
 		if ok_s and type(spd) == "number" and spd > 0.0 then
 			speed_kmh = spd * 3.6
 		end
@@ -3632,7 +3699,7 @@ function Wx.poll_hud(dt: number)
 	if ok_m and type(m) == "number" then
 		Wx.hud_min = m
 	end
-	local ok_gc, gc_on = pcall(vise.native.call, "CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
+	local ok_gc, gc_on = Guard.ask("CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
 	Wx.hud_cam_ok = (not ok_gc) or (gc_on == true)
 
 	-- Gatilhos contextuais para aparecer sozinho junto do HUD do jogo
@@ -4433,10 +4500,9 @@ function Guard.car_mouths(veh: string, px: number, py: number, pz: number, whole
 	end
 	local len = math.max(0.1, math.sqrt(x * x + y * y))
 	local best, doors, trunk = 0.0, 0.0, 0.0
+	local seen = Guard.doors(veh)
 	for _, m in ipairs(Guard.MOUTHS) do
-		local ok_r, r = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", veh, m[1])
-		local ok_d, gone = pcall(vise.native.call, "VEHICLE::IS_VEHICLE_DOOR_DAMAGED", "h,i32->b", veh, m[1])
-		local ratio = if ok_d and gone == true then 1.0 elseif ok_r and type(r) == "number" then clamp(r, 0.0, 1.0) else 0.0
+		local ratio = if seen.gone[m[1]] then 1.0 else seen.ratio[m[1]]
 		if ratio > 0.02 then
 			-- Uma fresta ja deixa passar bastante: a raiz faz o som "abrir" logo no comeco do movimento.
 			local size = math.sqrt(ratio) * m[4]
@@ -4559,7 +4625,7 @@ function Guard.voice_now(veh: string): any
 		Guard.voice_veh = veh
 		local ok_c, class = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
 		local ok_t, top = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED", "h->f32", veh)
-		local ok_b, body = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
+		local ok_b, body = Guard.ask("VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
 		local ok_m, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
 		Guard.voice = Guard.voice_of(ok_c and class, ok_t and top)
 		vise.log(string.format("ViceWaves carro: som %s (modelo=%s tipo=%s maxima=%s lataria=%s)", Guard.voice.nome,
@@ -4626,8 +4692,8 @@ function Guard.crowd_step(im: any, rain: number, free: boolean, dt: number): num
 end
 
 function Guard.note_hit(veh: string)
-	local ok_b, body = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
-	local ok_s, spd = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+	local ok_b, body = Guard.ask("VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
+	local ok_s, spd = Guard.ask("ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
 	local b = if ok_b and type(body) == "number" then body else nil
 	local s = if ok_s and type(spd) == "number" then spd * 3.6 else nil
 	if Guard.hit_veh == veh then
@@ -5544,13 +5610,13 @@ local function poll_game_state(dt: number)
 	local car_rattle, car_wind = 0.0, 0.0
 
 	-- Cutscene / inicio de missao original: pausa suave para nao tocar musica do mod por cima da cena
-	local ok_cs, cs_on = pcall(vise.native.call, "ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
-	local ok_gc, gc_on = pcall(vise.native.call, "CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
+	local ok_cs, cs_on = Guard.ask("ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
+	local ok_gc, gc_on = Guard.ask("CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
 	local ok_fg, fg_on = pcall(vise.native.call, "AUDIO::_IS_FOREGROUND_MUSIC_EVENT_ACTIVE", "->b")
 	local cam_not_gameplay = ok_gc and gc_on == false
 	local car_stopped = (not in_vehicle) or (veh == nil)
 	if in_vehicle and veh ~= nil then
-		local ok_vs, vs = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+		local ok_vs, vs = Guard.ask("ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
 		car_stopped = not (ok_vs and type(vs) == "number" and vs >= 1.5)
 		if Guard.im.on and ok_vs and type(vs) == "number" and has_ped_pos and not game_paused then
 			local force = Guard.crash_force(Guard.im, veh, vs, px, py, pz, dt)
@@ -5587,8 +5653,8 @@ local function poll_game_state(dt: number)
 				local voice = Guard.voice_now(veh)
 				out_native_hpf, out_native_lpf = voice.hpf, voice.lpf
 				out_eq0_hz, out_eq0_db, out_eq0_q = voice.eq[1], voice.eq[2], voice.eq[3]
-				local ok_b, body = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
-				local ok_v, v = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+				local ok_b, body = Guard.ask("VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
+				local ok_v, v = Guard.ask("ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
 				car_rattle = Guard.rattle_of(ok_b and body)
 				car_wind = Guard.wind_of(veh_open, if ok_v and type(v) == "number" then v * 3.6 else 0.0)
 				local storm = Wx.hud_kind == "storm" or Wx.hud_kind == "thunder" or Wx.hud_kind == "hail_storm" or Wx.hud_kind == "hurricane"
@@ -5609,7 +5675,12 @@ local function poll_game_state(dt: number)
 			local target_fm = 0.0
 			if state.active_mode ~= "podcast" and has_ped_pos then
 				if cur_interior == 0 then
-					local ok_out, outside = pcall(vise.native.call, "INTERIOR::IS_COLLISION_MARKED_OUTSIDE", "v3->b", px, py, pz + 0.5)
+					-- 10 vezes por segundo bastam: o tunel so conta depois de 0,35 s dentro dele.
+					if (state.outside_at or -1.0) + 0.1 <= Guard.clock then
+						state.outside_at = Guard.clock
+						state.outside_ok, state.outside = pcall(vise.native.call, "INTERIOR::IS_COLLISION_MARKED_OUTSIDE", "v3->b", px, py, pz + 0.5)
+					end
+					local ok_out, outside = state.outside_ok, state.outside
 					if ok_out and outside == false then
 						state.tunnel_hold = (state.tunnel_hold or 0.0) + dt
 						if state.tunnel_hold >= 0.35 then
@@ -5623,7 +5694,7 @@ local function poll_game_state(dt: number)
 					state.tunnel_hold = 0.0
 				end
 				if target_fm < 0.16 then
-					local ok_rl, rl = pcall(vise.native.call, "MISC::GET_RAIN_LEVEL", "->f32")
+					local ok_rl, rl = Guard.ask("MISC::GET_RAIN_LEVEL", "->f32", nil, 0.5)
 					if ok_rl and type(rl) == "number" and rl > 0.65 then
 						target_fm = math.max(target_fm, 0.16 * clamp((rl - 0.65) / 0.35, 0.0, 1.0))
 					end
@@ -5663,7 +5734,7 @@ local function poll_game_state(dt: number)
 	-- Debaixo d'agua o ouvido so pega o grave abafado, venha de onde vier (carro afundado incluso).
 	local sunk = false
 	if ped ~= nil and not grid_open and not want_auto_pause and vise.native.handle_valid(ped) then
-		local ok_uw, uw = pcall(vise.native.call, "PED::IS_PED_SWIMMING_UNDER_WATER", "h->b", ped)
+		local ok_uw, uw = Guard.ask("PED::IS_PED_SWIMMING_UNDER_WATER", "h->b", ped, 0.1)
 		sunk = ok_uw and uw == true
 	end
 	Guard.sunk = (Guard.sunk or 0.0) + ((if sunk then 1.0 else 0.0) - (Guard.sunk or 0.0)) * clamp(dt * 5.0, 0.0, 1.0)
@@ -6450,6 +6521,8 @@ end
 
 vise.on_tick(function(dt: number)
 	ui_pulse_time += dt
+	Guard.clock = ui_pulse_time
+	Guard.frame += 1
 	if toast_timer > 0 then
 		toast_timer = math.max(0, toast_timer - dt)
 	end

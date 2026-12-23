@@ -15,6 +15,7 @@ pub mod mood;
 pub mod native_meta;
 pub mod player;
 pub mod rotation;
+mod decode;
 mod memories;
 pub mod stations;
 pub mod stream;
@@ -42,7 +43,6 @@ const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
-const EVENT_STATE: &str = "vicewaves:state";
 const EVENT_BEAT: &str = "vicewaves:beat";
 const EVENT_CLUB_LIGHTS: &str = "vicewaves:club_lights";
 
@@ -387,7 +387,7 @@ extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
     ffi_guard("on_tick", (), || {
         record_game_tick();
         native_meta::tick_club_light_clock(dt_seconds);
-        let (host_ptr, has_events, latest_json, scripts_dir) = {
+        let (host_ptr, has_events, scripts_dir) = {
             let guard = lock_state();
             let Some(st) = guard.as_ref() else {
                 return;
@@ -395,7 +395,6 @@ extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
             (
                 st.host,
                 st.has_events,
-                st.engine.poll_latest_state(),
                 st.scripts_dir.clone(),
             )
         };
@@ -437,19 +436,6 @@ extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
         }
 
         if has_events {
-            if let Some(json) = latest_json {
-                unsafe {
-                    let host13 = &*(host_ptr as *const ViseHostApiV13);
-                    if let Some(emit) = host13.emit_event {
-                        emit(
-                            host13.v11.ctx,
-                            ViseStrView::from_str_borrowed(EVENT_STATE),
-                            ViseStrView::from_str_borrowed(&json),
-                            VISE_EVENT_EMIT_DEFERRED | VISE_EVENT_EMIT_EXCLUDE_SELF,
-                        );
-                    }
-                }
-            }
             if BEAT_TICK.fetch_add(1, Ordering::Relaxed) % 2 == 0 {
                 let (bass, air, beat) = player::latest_live_beat();
                 let active = bass > 0.005 || air > 0.005 || beat > 0.005;
