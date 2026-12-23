@@ -112,3 +112,40 @@ Do **NOT** read `+0x42C..+0x434` on `STATIC_C` or `DYNAMIC_PROP`! Only valid on 
 4. **Podcasts are immune to FM static** — force `fm_static = 0.0` when `StationMode::Podcast`.
 5. **Luau file-level local cap** — `luau/vicewaves.luau` sits at `237` unindented `^local ` declarations; never add new file-level `local` declarations (store state on `state` or inside `do ... end` blocks).
 6. **Live World Radio wire budget** — `bridge.rs` uses `CHUNK_COUNT = 6` (`23.4 KB`). Keep `WE=` trailing fields compact.
+
+---
+
+## Carro, NPCs e queda com a distancia (analise de 23/12/2026)
+
+O jogo tem **8** tabelas de fonte de radio (todas passam por `0x052682C0`): as 4 ja conhecidas e
+`0x061D8DD0` (base), `0x061D9010` (ligada a uma pessoa), `0x061D9250` (base "presa a uma entidade") e
+**`0x061D94A0` = carro**. Codigo do mod: `audio-plugin/src/carros.rs`.
+
+| Campo da fonte | O que e |
+|---|---|
+| `+0x3E8` | veiculo (posicao em `veiculo + 0x70`) |
+| `+0x3D7` | radio ligado |
+| `+0x1C0` | estacao |
+| `+0x39C` | aberto, 0 a 1 (vem do componente `0x172FEB5A`, `+0x94`: portas, vidros, capota) |
+| `+0x1C8` | bloco de ajustes, pares fechado/aberto a partir de `+0x30` |
+| `+0x3CC` / `+0x3D0` | peso da voz de fora / de dentro (cruza ao entrar e sair) |
+
+Bloco (`0x051729D0`): `30` volume dB, `38` envio, `40` LPF, `48` Q, `50/58/60` faixa 1 (Hz/dB/Q),
+`68/70/78` faixa 2, `80` HPF, `88` Q, `90` oclusao, `98` dB pelo giro do motor (curva `A0`). Frequencias
+misturam por oitavas: `n = log2(f/20000)/11,5134 + 1`.
+
+**NPCs** (`0x00224C20`, componente `Radio` `0x6E24E5B7`): o jogo sorteia por carro se o radio esta
+ligado, a estacao e o quanto esta aberto. O mod le o resultado em vez de sortear.
+
+**Distancia** (`0x04DAFB70` + `0x04DB0410`): escala `s` do som (objeto de som `+0x6C`):
+`s < 1: m = d/s`; `d <= 5: m = d`; senao `m = 5 + (d-5)/s`. Volume 0 dB ate `m = 5`; depois
+`-20*log10(m) - 8 + 24,954*(1-(m-5)/50)`, o reforco acaba em 55 m. Teto 0, piso -100 dB.
+Em ambiente fechado o jogo soma `10*log10(Q/(4*pi*m^2) + 4/R)`; `R` vem da sala e nao e usado no mod.
+
+**Dentro do carro e no fone** (`0x0042B830`) o jogo so mexe no volume: nenhum filtro.
+
+Prova: `ferramentas/prova_jogo/` roda as funcoes do proprio executavel (do dono do jogo, nunca no
+repositorio) e compara: 1.686 distancias (pior caso 0,03 dB) e 400 misturas (so arredondamento).
+
+Ainda nao medido: a diferenca entre a radio de dentro e a da rua na mesa de som do jogo
+(`Guard.car_gain` usa 0,7).

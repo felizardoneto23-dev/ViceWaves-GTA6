@@ -549,6 +549,119 @@
 		hora(1, 12)
 	end
 
+	-- 13) Carros ouvidos da rua com os numeros do proprio jogo (evento `vicewaves:cars`).
+	do
+		local function perto(a: number, b: number, folga: number) return math.abs(a - b) <= folga end
+		-- a curva: referencia calculada direto das constantes do executavel
+		for _, r in ipairs({ { 0, 0 }, { 5, 0 }, { 10, -5.5414 }, { 20, -16.5528 }, { 30, -25.0654 }, { 55, -42.8073 }, { 100, -48.0 } }) do
+			local db = 20 * math.log10(Guard.game_gain(r[1], 1.0))
+			ok(perto(db, r[2], 0.01), string.format("a %d m deu %.3f dB em vez de %.3f", r[1], db, r[2]))
+		end
+		ok(Guard.game_gain(15, 2.0) == Guard.game_gain(10, 1.0) and Guard.game_gain(10, 0.5) == Guard.game_gain(20, 1.0), "escala de alcance")
+		local antes = 2.0
+		for i = 0, 700 do
+			local g = Guard.game_gain(i / 10, 1.0)
+			ok(g <= antes and g > 0, "a curva subiu em " .. i / 10)
+			antes = g
+		end
+		local coords, est = N["ENTITY::GET_ENTITY_COORDS"], N["AUDIO::_GET_ENTITY_RADIO_STATION"]
+		local cx, cy = G.x + 3, G.y
+		N["ENTITY::GET_ENTITY_COORDS"] = function(h) if h == "ped" then return G.x, G.y, G.z end return cx, cy, G.z end
+		N["AUDIO::_GET_ENTITY_RADIO_STATION"] = function() return 77 end
+		wheel_by_hash[77] = { station_id = "04", stock_hash = 77 } :: any
+		local function linha(x: number, y: number, hash: number, on: number, aberto: number, db: number, lpf: number, id: string): string
+			return string.format("%.2f|%.2f|%.2f|%d|%d|%.3f|%.2f|%d|0.71|%d|0.71|90|6.0|1.00|0|0.0|1.00|1.000|%s", x, y, G.z, hash, on, aberto, db, lpf, 0, id)
+		end
+		local carros = ""
+		local vez = 0.0
+		local function rua(secs: number)
+			anda(secs, function(dt)
+				vez -= dt
+				if vez <= 0 then
+					vez = 0.1
+					EV["vicewaves:cars"]({ c = carros })
+				end
+			end)
+		end
+		local function ult(acao: string): any
+			for i = #G.cmds, 1, -1 do if G.cmds[i].c.action == acao then return G.cmds[i].c end end
+			return nil
+		end
+		G.veh, G.speed, G.sem_fone, G.radio_on = "meu", 0.0, true, true
+		state.active_station, state.playing, state.paused = "04", true, false
+		anda(3)
+		local ini = G.t
+		G.veh = nil
+		carros = linha(cx, cy, 77, 1, 0.0, -9.0, 400, "aa")
+		rua(4)
+		ok(conta("car_ears", ini) >= 6 and conta("car_ears", ini) <= 10, "posicao do jogador: " .. conta("car_ears", ini))
+		local f = duck()
+		ok(f.acoustic_mode == 6 and f.native_lpf == 400 and f.eq0_hz == 90 and f.eq0_db == 6 and f.native_lq == 0.71, "o carro fechado nao usou os cortes do jogo: modo " .. f.acoustic_mode)
+		local esp = 0.7 * 10 ^ (-9 / 20)
+		ok(perto(f.factor, esp, 0.04), "volume do carro fechado: " .. f.factor .. " esperado " .. esp)
+		carros = linha(cx, cy, 77, 1, 1.0, 0.0, 0, "aa")
+		rua(3)
+		ok(duck().native_lpf == 0 and duck().factor > f.factor * 2, "abrir o carro nao soltou o som")
+		-- 30 metros: a mesma queda do jogo
+		G.x -= 27
+		rua(3)
+		local d30 = math.sqrt((3 + 27) ^ 2 + (4 * 0.35) ^ 2)
+		ok(perto(duck().factor, 0.7 * Guard.game_gain(d30, 1.0), 0.02), "a 30 m: " .. duck().factor)
+		G.x += 27
+		-- sem os dados do jogo volta o jeito antigo, sem cortar a musica
+		rua(1)
+		anda(3)
+		ok(duck().acoustic_mode == 0 and duck().auto_pause == false, "sem os dados do jogo o carro emudeceu")
+		-- vizinhos: so carro ligado e na nossa vaga; o meu nunca conta como vizinho
+		G.radio_on = false
+		rua(3)
+		ini = G.t
+		carros = linha(cx, cy, 77, 1, 0, -9, 400, "aa") .. ";" .. linha(G.x + 9, G.y, 5, 1, 0, -6, 500, "bb") .. ";" .. linha(G.x + 12, G.y, 77, 0, 0, -6, 500, "cc")
+		last_radio_veh = "meu"
+		G.radio_on = true
+		rua(3)
+		ok(conta("neighbor_play", ini) == 0, "tocou carro desligado, original ou o seu")
+		carros ..= ";" .. linha(G.x + 14, G.y, 77, 1, 0.4, -6, 900, "dd")
+		rua(2)
+		local v = ult("neighbor_spatial")
+		ok(ult("neighbor_play") ~= nil and ult("neighbor_play").key == "dd" and v.mode == 6 and v.lpf == 900 and v.eq[1] == 90, "vizinho nao veio do jogo")
+		ok(v.gain > 0.05 and v.gain < 0.35, "volume do vizinho: " .. v.gain)
+		-- outro um pouco mais perto nao rouba a vez; bem mais perto, sim
+		carros ..= ";" .. linha(G.x + 12.5, G.y, 77, 1, 0.4, -6, 900, "ee")
+		rua(2)
+		ok(ult("neighbor_play").key == "dd", "pulou de carro a toa")
+		carros ..= ";" .. linha(G.x + 5, G.y + 3, 77, 1, 0.4, -6, 900, "ff")
+		ini = G.t
+		rua(3)
+		ok(ult("neighbor_play").key == "ff" and conta("neighbor_stop", ini) == 1 and conta("neighbor_play", ini) == 1, "nao trocou para o carro mais perto")
+		carros = ""
+		ini = G.t
+		rua(2)
+		ok(conta("neighbor_stop", ini) == 1, "os carros foram embora e o som ficou")
+		for _, lixo in ipairs({ "x", "1|2|3", ";;;", string.rep("nan|", 18) .. "z", "" }) do
+			EV["vicewaves:cars"]({ c = lixo })
+			anda(0.2)
+		end
+		EV["vicewaves:cars"]("lixo")
+		anda(0.5)
+		-- caixa F10: sem limite brusco e com o corte da caixinha do jogo
+		last_radio_veh = nil
+		G.veh = nil
+		portable_emitter = { x = G.x + 4, y = G.y, z = G.z, interior_id = 0, from_native_selector = false } :: any
+		anda(2)
+		ok(duck().acoustic_mode == 2 and duck().native_lpf == 0, "a F10 mudou sem ter visto a caixinha")
+		Guard.box_seen({ 4200, 180, 900, 3, 1, 0, 0, 1 })
+		anda(2)
+		ok(duck().native_lpf == 4200 and duck().native_hpf == 180 and duck().eq0_db == 3 and #G.store["caixinha"] == 8, "a F10 nao soa como a caixinha")
+		ok(duck().factor > 0.78, "F10 baixa de perto: " .. duck().factor)
+		portable_emitter = nil
+		N["ENTITY::GET_ENTITY_COORDS"], N["AUDIO::_GET_ENTITY_RADIO_STATION"] = coords, est
+		wheel_by_hash[77] = nil
+		G.sem_fone, G.radio_on = nil, true
+		Guard.cars_live = false
+		state.active_station, state.playing, state.paused = "04", true, false
+	end
+
 	-- 12) Peso: com tudo ligado, dirigindo e na rua.
 	do
 		G.veh, G.speed = "porta", 20.0

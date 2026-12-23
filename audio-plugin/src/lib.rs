@@ -11,6 +11,7 @@
 //! * automatic audio-engine restarts are bounded by [`RestartLimiter`] (no restart loop).
 
 pub mod bridge;
+mod carros;
 mod forecast;
 mod regions;
 pub mod mood;
@@ -47,6 +48,7 @@ const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 const EVENT_CMD: &str = "vicewaves:cmd";
 const EVENT_BEAT: &str = "vicewaves:beat";
 const EVENT_KICK: &str = "vicewaves:kick";
+const EVENT_CARS: &str = "vicewaves:cars";
 const EVENT_CLUB_LIGHTS: &str = "vicewaves:club_lights";
 
 static BEAT_TICK: AtomicU32 = AtomicU32::new(0);
@@ -451,6 +453,24 @@ extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
                             host13.v11.ctx,
                             ViseStrView::from_str_borrowed(EVENT_KICK),
                             ViseStrView::from_str_borrowed(&kjson),
+                            VISE_EVENT_EMIT_DEFERRED | VISE_EVENT_EMIT_EXCLUDE_SELF,
+                        );
+                    }
+                }
+            }
+            // Os carros com radio perto do jogador, como o proprio jogo os ve.
+            if let Some(cars) = carros::take_line() {
+                if let Some(line) = carros::first_seen_line(&cars) {
+                    unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
+                }
+                let cjson = format!("{{\"c\":\"{cars}\"}}");
+                unsafe {
+                    let host13 = &*(host_ptr as *const ViseHostApiV13);
+                    if let Some(emit) = host13.emit_event {
+                        emit(
+                            host13.v11.ctx,
+                            ViseStrView::from_str_borrowed(EVENT_CARS),
+                            ViseStrView::from_str_borrowed(&cjson),
                             VISE_EVENT_EMIT_DEFERRED | VISE_EVENT_EMIT_EXCLUDE_SELF,
                         );
                     }

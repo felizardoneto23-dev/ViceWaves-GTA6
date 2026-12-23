@@ -138,7 +138,7 @@ fn classify_club_video_cue(station_id: &str, title: &str, artist: &str, filename
 }
 
 /// Lock-free real-time 3D spatial audio parameters (`pan` in `-1..+1`, `muffle` in `0..1`, `gain` in `0..1.25`,
-/// `acoustic_mode`: `0 = CarCabin`, `1 = ClubPA`, `2 = SmallSpeaker`, `reverb` in `0..0.45`)
+/// `acoustic_mode`: `0 = CarCabin`, `1 = ClubPA`, `2 = SmallSpeaker`, `6 = carro ouvido de fora`, `reverb` in `0..0.45`)
 /// shared between the engine command handler and the active `rodio` playback stream.
 /// Nightclub 2x2 DJ Setlist Mixer: alternates 2 famous international club hits <-> 2 Brazilian funks.
 fn is_dance_nightclub_station_id(id: &str) -> bool {
@@ -267,6 +267,9 @@ struct SpatialControl {
     /// Alto-falante solto de carro amassado e vento de cabine aberta (0 a 1).
     rattle_bits: AtomicU32,
     wind_bits: AtomicU32,
+    /// Forma do corte grave/agudo do jogo (0 = padrao).
+    native_lq_bits: AtomicU32,
+    native_hq_bits: AtomicU32,
     eq0_hz: AtomicU32,
     eq0_db_bits: AtomicU32,
     eq0_q_bits: AtomicU32,
@@ -299,6 +302,8 @@ impl SpatialControl {
             zap_bits: AtomicU32::new(0),
             rattle_bits: AtomicU32::new(0),
             wind_bits: AtomicU32::new(0),
+            native_lq_bits: AtomicU32::new(0.0f32.to_bits()),
+            native_hq_bits: AtomicU32::new(0.0f32.to_bits()),
             eq0_hz: AtomicU32::new(0),
             eq0_db_bits: AtomicU32::new(0.0f32.to_bits()),
             eq0_q_bits: AtomicU32::new(1.0f32.to_bits()),
@@ -325,7 +330,7 @@ impl SpatialControl {
         self.gain_bits
             .store(gain.clamp(0.0, 1.65).to_bits(), Ordering::Relaxed);
         self.acoustic_mode
-            .store((acoustic_mode as u32).min(5), Ordering::Relaxed);
+            .store((acoustic_mode as u32).min(6), Ordering::Relaxed);
         self.reverb_bits
             .store(reverb.clamp(0.0, 0.45).to_bits(), Ordering::Relaxed);
     }
@@ -333,6 +338,18 @@ impl SpatialControl {
     fn set_native_filters(&self, lpf_hz: u32, hpf_hz: u32) {
         self.native_lpf_hz.store(lpf_hz, Ordering::Relaxed);
         self.native_hpf_hz.store(hpf_hz, Ordering::Relaxed);
+    }
+
+    fn set_native_q(&self, q: (f32, f32)) {
+        self.native_lq_bits.store(q.0.clamp(0.0, 10.0).to_bits(), Ordering::Relaxed);
+        self.native_hq_bits.store(q.1.clamp(0.0, 10.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn load_native_q(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.native_lq_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.native_hq_bits.load(Ordering::Relaxed)),
+        )
     }
 
     fn load_native_filters(&self) -> (u32, u32) {
@@ -412,7 +429,7 @@ impl SpatialControl {
             f32::from_bits(self.pan_bits.load(Ordering::Relaxed)),
             f32::from_bits(self.muffle_bits.load(Ordering::Relaxed)),
             f32::from_bits(self.gain_bits.load(Ordering::Relaxed)),
-            self.acoustic_mode.load(Ordering::Relaxed).min(5) as u8,
+            self.acoustic_mode.load(Ordering::Relaxed).min(6) as u8,
             f32::from_bits(self.reverb_bits.load(Ordering::Relaxed)),
         )
     }
@@ -1266,7 +1283,7 @@ fn refuses_bulletin(stations_dir: &Path, st: &Station) -> bool {
 /// Personal listening (`CarCabin = 0`, `Headphones = 5`) allows DJ voices.
 /// Nightclubs (`in_club`, `ClubPA = 1`) and world/venue speakers (`2..=4`) play non-stop music.
 fn allow_vinhetas_for_mode(in_club: bool, acoustic_mode: u8) -> bool {
-    !in_club && matches!(acoustic_mode, 0 | 5)
+    !in_club && matches!(acoustic_mode, 0 | 5 | 6)
 }
 
 const GRID_COLS: usize = 6;
@@ -2256,6 +2273,7 @@ struct SpatialSource<S> {
     eq1_l: Biquad,
     eq1_r: Biquad,
     last_eq_cfg: (u16, i32, i32, u16, i32, i32),
+    shell: CarShell,
     smooth_fm_static: f32,
     fm_rng: u32,
     crash_seen: u32,
@@ -2365,6 +2383,7 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             eq1_l: Biquad::identity(),
             eq1_r: Biquad::identity(),
             last_eq_cfg: (0, 0, 100, 0, 0, 100),
+            shell: CarShell::default(),
             smooth_fm_static: 0.0,
             fm_rng: 0xA51F_91D3,
             crash_seen,
@@ -2485,6 +2504,32 @@ impl Biquad {
             b0: 1.0,
             ..Default::default()
         }
+    }
+
+    /// Corte de dois polos (12 dB por oitava), o mesmo tipo que o jogo usa na voz. 0 Hz = nao corta.
+    fn cut(sample_rate: u32, freq_hz: f32, q: f32, low_pass: bool) -> Self {
+        let fs = sample_rate.max(8_000) as f64;
+        if !freq_hz.is_finite() || freq_hz < 20.0 || f64::from(freq_hz) > fs * 0.45 {
+            return Self::identity();
+        }
+        let q = if q.is_finite() && q >= 0.07 { f64::from(q.min(10.0)) } else { std::f64::consts::FRAC_1_SQRT_2 };
+        let w0 = std::f64::consts::TAU * f64::from(freq_hz) / fs;
+        let (alpha, c) = (w0.sin() / (2.0 * q), w0.cos());
+        let a0 = 1.0 + alpha;
+        let (edge, mid) = if low_pass { ((1.0 - c) / 2.0, 1.0 - c) } else { ((1.0 + c) / 2.0, -(1.0 + c)) };
+        Self {
+            b0: (edge / a0) as f32,
+            b1: (mid / a0) as f32,
+            b2: (edge / a0) as f32,
+            a1: ((-2.0 * c) / a0) as f32,
+            a2: ((1.0 - alpha) / a0) as f32,
+            ..Default::default()
+        }
+    }
+
+    /// Troca so os numeros do filtro e guarda o que ele ja vinha tocando (sem estalo).
+    fn retune(&mut self, to: Self) {
+        (self.b0, self.b1, self.b2, self.a1, self.a2) = (to.b0, to.b1, to.b2, to.a1, to.a2);
     }
 
     /// RBJ Audio EQ Cookbook peaking parametric EQ band (mirrors RAGE voice `+0x35C..+0x37B`).
@@ -2726,6 +2771,51 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
     }
 }
 
+/// O carro como filtro, para quem ouve da rua (modo 6): os cortes que o jogo aplica na voz dele.
+struct CarShell {
+    hz: [f32; 2],
+    cut: [[Biquad; 2]; 2],
+    set: [i32; 4],
+}
+
+impl Default for CarShell {
+    fn default() -> Self {
+        Self { hz: [20_000.0, 10.0], cut: [[Biquad::identity(); 2]; 2], set: [0; 4] }
+    }
+}
+
+impl<S: Source<Item = f32>> SpatialSource<S> {
+    /// Agudo e grave cortados como o jogo corta, e o som vira um ponto so (a voz do carro e mono).
+    #[inline]
+    fn car_shell(&mut self, l: f32, r: f32, lpf: u32, hpf: u32) -> (f32, f32) {
+        if self.frames_played & 63 == 0 {
+            // A porta abrindo anda por oitavas, suave, em vez de pular.
+            let want = [if lpf >= 60 { lpf as f32 } else { 20_000.0 }, if hpf >= 20 { hpf as f32 } else { 10.0 }];
+            let step = (64.0 / (0.05 * self.sample_rate.max(8_000) as f32)).min(1.0);
+            for (h, w) in self.shell.hz.iter_mut().zip(want) {
+                *h *= (w / *h).powf(step);
+            }
+            let (lq, hq) = self.ctrl.load_native_q();
+            let [lp, hp] = self.shell.hz;
+            let set = [(lp.log2() * 48.0) as i32, (hp.log2() * 48.0) as i32, (lq * 50.0) as i32, (hq * 50.0) as i32];
+            if set != self.shell.set {
+                self.shell.set = set;
+                let low = Biquad::cut(self.sample_rate, if lp < 19_000.0 { lp } else { 0.0 }, lq, true);
+                let high = Biquad::cut(self.sample_rate, hp, hq, false);
+                for side in &mut self.shell.cut {
+                    side[0].retune(low);
+                    side[1].retune(high);
+                }
+            }
+        }
+        let m = 0.5 * (l + r);
+        let (l, r) = (l * 0.15 + m * 0.85, r * 0.15 + m * 0.85);
+        let [cl, cr] = &mut self.shell.cut;
+        let (l, r) = (cl[0].tick(l), cr[0].tick(r));
+        (cl[1].tick(l), cr[1].tick(r))
+    }
+}
+
 impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
     type Item = f32;
 
@@ -2915,7 +3005,8 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                 };
                 (hpf_alpha(hp_hz), lp_hz)
             }
-            5 => (hpf_alpha(24.0), 19_500.0),
+            // 6 = carro ouvido de fora: aqui passa limpo; os cortes do jogo vem depois do nivelador.
+            5 | 6 => (hpf_alpha(24.0), 19_500.0),
             _ => {
                 // Cada carro com seu alto-falante (0 = o som de sempre).
                 let hp_hz = if native_hpf_hz >= 40 { (native_hpf_hz as f32).min(240.0) } else { 40.0 };
@@ -3073,6 +3164,10 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                 norm_l = soft_limit(self.eq1_l.tick(norm_l));
                 norm_r = soft_limit(self.eq1_r.tick(norm_r));
             }
+        }
+
+        if target_mode == 6 {
+            (norm_l, norm_r) = self.car_shell(norm_l, norm_r, native_lpf_hz, native_hpf_hz);
         }
 
         // Nightclub PA v2: mono-coherent sub-bass array + crisp line-array air + HPF hall reverb
@@ -3626,6 +3721,10 @@ pub enum PlayerCmd {
         eq1_db: f32,
         #[serde(default)]
         eq1_q: f32,
+        #[serde(default)]
+        native_lq: f32,
+        #[serde(default)]
+        native_hq: f32,
     },
     SetContext {
         #[serde(default = "default_unknown_hour")]
@@ -3717,7 +3816,20 @@ pub enum PlayerCmd {
         pan: f32,
         #[serde(default)]
         muffle: f32,
+        /// 6 = com os numeros do jogo (abaixo); 0 = o jeito antigo.
+        #[serde(default)]
+        mode: u8,
+        #[serde(default)]
+        lpf: u32,
+        #[serde(default)]
+        hpf: u32,
+        #[serde(default)]
+        q: (f32, f32),
+        #[serde(default)]
+        eq: (u16, f32, f32, u16, f32, f32),
     },
+    /// Onde o jogador esta: o plugin so guarda os carros perto dele.
+    CarEars { x: f32, y: f32, z: f32 },
     NeighborStop,
     ToggleRareVehicle {
         model: String,
@@ -3926,6 +4038,7 @@ struct EngineState {
     last_reverb: f32,
     last_native_lpf: u32,
     last_native_hpf: u32,
+    last_native_q: (f32, f32),
     last_fm_static: f32,
     last_wear: (f32, f32),
     last_eq: (u16, f32, f32, u16, f32, f32),
@@ -4170,6 +4283,7 @@ impl EngineState {
             last_reverb: 0.0,
             last_native_lpf: 0,
             last_native_hpf: 0,
+            last_native_q: (0.0, 0.0),
             last_fm_static: 0.0,
             last_wear: (0.0, 0.0),
             last_eq: (0, 0.0, 1.0, 0, 0.0, 1.0),
@@ -4892,8 +5006,9 @@ impl EngineState {
         let Some(sink) = self.stream_handle.as_ref().and_then(|h| Sink::try_new(h).ok()) else {
             return;
         };
-        let (pan, muffle, gain) = self.neighbor_spatial.load();
-        self.neighbor_spatial.set_full(pan, muffle.max(0.6), gain, 0, 0.0);
+        let (pan, muffle, gain, mode, _) = self.neighbor_spatial.load_full();
+        let floor = if mode == 6 { 0.0 } else { 0.6 };
+        self.neighbor_spatial.set_full(pan, muffle.max(floor), gain, mode, 0.0);
         let src = SpatialSource::new(
             dec.convert_samples::<f32>(),
             Arc::clone(&self.neighbor_spatial),
@@ -4924,8 +5039,8 @@ impl EngineState {
             return;
         }
         if now - self.neighbor_last_cmd > 0.8 {
-            let (pan, muffle, _) = self.neighbor_spatial.load();
-            self.neighbor_spatial.set_full(pan, muffle, 0.0, 0, 0.0);
+            let (pan, muffle, _, mode, _) = self.neighbor_spatial.load_full();
+            self.neighbor_spatial.set_full(pan, muffle, 0.0, mode, 0.0);
         }
         if self.neighbor_sink.as_ref().map(|s| s.empty()).unwrap_or(false) {
             if let Some(key) = self.neighbor_key.clone() {
@@ -4963,6 +5078,7 @@ impl EngineState {
         self.outgoing_spatial.set_car_wear(rattle, wind);
         self.vinheta_spatial.set_car_wear(0.0, wind);
         self.spatial.set_native_eq(self.last_eq);
+        self.spatial.set_native_q(self.last_native_q);
         self.outgoing_spatial.set_full(
             self.last_pan,
             self.last_muffle,
@@ -4974,6 +5090,7 @@ impl EngineState {
             .set_native_filters(self.last_native_lpf, self.last_native_hpf);
         self.outgoing_spatial.set_fm_static(eff_fm);
         self.outgoing_spatial.set_native_eq(self.last_eq);
+        self.outgoing_spatial.set_native_q(self.last_native_q);
         self.vinheta_spatial.set_full(
             self.last_pan,
             self.last_muffle,
@@ -4987,6 +5104,7 @@ impl EngineState {
             .set_native_filters(self.last_native_lpf, self.last_native_hpf);
         self.vinheta_spatial.set_fm_static(eff_fm);
         self.vinheta_spatial.set_native_eq(self.last_eq);
+        self.vinheta_spatial.set_native_q(self.last_native_q);
         let vp = if self.vinheta_sink.is_some()
             && self.pending_voice_play_at.is_none()
             && !self.is_in_club_playback()
@@ -5981,6 +6099,7 @@ impl EngineState {
         let fresh_spatial = Arc::new(SpatialControl::new());
         fresh_spatial.set_full(pan, muffle, gain, mode, reverb);
         fresh_spatial.set_native_filters(self.last_native_lpf, self.last_native_hpf);
+        fresh_spatial.set_native_q(self.last_native_q);
         fresh_spatial.set_fm_static(self.last_fm_static);
         fresh_spatial.set_native_eq(self.last_eq);
         self.outgoing_spatial = std::mem::replace(&mut self.spatial, fresh_spatial);
@@ -7641,7 +7760,11 @@ impl EngineState {
                 eq1_hz,
                 eq1_db,
                 eq1_q,
-            } => self.set_duck(
+                native_lq,
+                native_hq,
+            } => {
+                self.last_native_q = (native_lq, native_hq);
+                self.set_duck(
                 factor,
                 auto_pause,
                 game_paused,
@@ -7661,7 +7784,8 @@ impl EngineState {
                     eq1_db,
                     if eq1_q > 0.1 { eq1_q } else { 1.0 },
                 ),
-            ),
+            )
+            }
             PlayerCmd::SetContext {
                 hour,
                 rain,
@@ -7774,7 +7898,8 @@ impl EngineState {
                     self.outgoing_spatial.crash(force);
                 }
             }
-            PlayerCmd::NeighborSpatial { gain, pan, muffle } => {
+            PlayerCmd::CarEars { x, y, z } => crate::carros::set_ears(x, y, z),
+            PlayerCmd::NeighborSpatial { gain, pan, muffle, mode, lpf, hpf, q, eq } => {
                 if !self.mod_enabled {
                     self.neighbor_sink = None;
                     self.neighbor_key = None;
@@ -7782,13 +7907,17 @@ impl EngineState {
                     return true;
                 }
                 self.neighbor_last_cmd = self.now_secs();
+                let (mode, top) = if mode == 6 { (6, 1.0) } else { (0, 0.5) };
+                self.neighbor_spatial.set_native_filters(lpf, hpf);
+                self.neighbor_spatial.set_native_q(q);
+                self.neighbor_spatial.set_native_eq(eq);
                 self.neighbor_spatial
-                    .set_full(pan, muffle.clamp(0.0, 0.95), gain.clamp(0.0, 0.5), 0, 0.0);
+                    .set_full(pan, muffle.clamp(0.0, 0.95), gain.clamp(0.0, top), mode, 0.0);
             }
             PlayerCmd::NeighborStop => {
                 if self.neighbor_sink.is_some() && self.neighbor_stop_at.is_none() {
-                    let (pan, muffle, _) = self.neighbor_spatial.load();
-                    self.neighbor_spatial.set_full(pan, muffle, 0.0, 0, 0.0);
+                    let (pan, muffle, _, mode, _) = self.neighbor_spatial.load_full();
+                    self.neighbor_spatial.set_full(pan, muffle, 0.0, mode, 0.0);
                     self.neighbor_stop_at = Some(self.now_secs() + 1.0);
                 }
             }
@@ -9768,6 +9897,36 @@ mod tests {
         }
     }
 
+    /// Volume de um tom puro depois do modo 6 (carro ouvido de fora), com o corte do jogo.
+    fn car_tone(hz: f32, lpf: u32, hpf: u32) -> f32 {
+        let ctrl = Arc::new(SpatialControl::new());
+        ctrl.set_full(0.0, 0.0, 1.0, 6, 0.0);
+        ctrl.set_native_filters(lpf, hpf);
+        ctrl.set_native_q((0.707, 0.707));
+        let sr = 48_000u32;
+        let tone: Vec<f32> = (0..sr * 3).flat_map(|i| {
+            let v = 0.4 * (std::f32::consts::TAU * hz * i as f32 / sr as f32).sin();
+            [v, v]
+        }).collect();
+        let out: Vec<f32> = SpatialSource::new(rodio::buffer::SamplesBuffer::new(2, sr, tone), ctrl, 0.0, 100.0, false).collect();
+        let tail = &out[out.len() - 48_000..];
+        assert!(out.iter().all(|v| v.is_finite() && v.abs() <= 1.2));
+        (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn carro_de_fora_corta_como_o_jogo_e_o_nivelador_nao_desfaz() {
+        let db = |a: f32, b: f32| 20.0 * (a / b).log10();
+        // Fechado (corte em 400 Hz, dois polos): 4 kHz cai uns 40 dB e o grave passa inteiro.
+        let high = db(car_tone(4_000.0, 400, 0), car_tone(4_000.0, 0, 0));
+        assert!((-44.0..=-36.0).contains(&high), "{high}");
+        let low = db(car_tone(100.0, 400, 0), car_tone(100.0, 0, 0));
+        assert!(low.abs() < 1.0, "{low}");
+        // Corte de grave: 50 Hz com corte em 200 Hz cai uns 24 dB.
+        let sub = db(car_tone(50.0, 0, 200), car_tone(50.0, 0, 0));
+        assert!((-27.0..=-21.0).contains(&sub), "{sub}");
+    }
+
     #[test]
     fn spatial_source_catches_inner_decoder_panic_gracefully() {
         let ctrl = Arc::new(SpatialControl::new());
@@ -9818,6 +9977,8 @@ mod tests {
             PlayerCmd::Next,
             PlayerCmd::Next,
             PlayerCmd::SetDuck {
+                native_lq: 0.0,
+                native_hq: 0.0,
                 factor: 0.5,
                 auto_pause: false,
                 game_paused: false,
@@ -9837,6 +9998,8 @@ mod tests {
                 eq1_q: 1.0,
             },
             PlayerCmd::SetDuck {
+                native_lq: 0.0,
+                native_hq: 0.0,
                 factor: 1.0,
                 auto_pause: false,
                 game_paused: false,

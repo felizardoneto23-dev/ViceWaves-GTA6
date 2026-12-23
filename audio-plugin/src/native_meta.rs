@@ -1256,7 +1256,7 @@ const RVA_VOICE_FRAME_IDX: usize = 0x0764_E82C;
 const VOICE_RING_STRIDE: usize = 0xA0;
 
 /// IEEE 754 binary16 (`f16`) -> `f32` decoder used for RAGE voice `+0x3B4` (`vcvtps2ph`).
-fn f16_to_f32(bits: u16) -> f32 {
+pub(crate) fn f16_to_f32(bits: u16) -> f32 {
     let sign = ((bits & 0x8000) as u32) << 16;
     let exp = (bits >> 10) & 0x1F;
     let mant = bits & 0x03FF;
@@ -2057,6 +2057,8 @@ mod win64 {
         static EMITTER_BOOST_DB: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
         static EMITTER_BOOST_HASH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         static CAPTURED_EMITTER_VOICE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Ultimo volume (dB) que o jogo pediu para essa voz, antes do nosso silencio.
+        static CAPTURED_EMITTER_DB: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::NAN) };
         static SAW_OUR_STATION_IN_TRACK_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
@@ -2094,8 +2096,10 @@ mod win64 {
         let prev_boost = EMITTER_BOOST_DB.with(|f| f.replace(boost_db));
         let prev_hash = EMITTER_BOOST_HASH.with(|f| f.replace(st_hash));
         let prev_voice = CAPTURED_EMITTER_VOICE.with(|f| f.replace(0));
+        let prev_db = CAPTURED_EMITTER_DB.with(|f| f.replace(f32::NAN));
         orig(emitter);
         let voice_ptr = CAPTURED_EMITTER_VOICE.with(|f| f.replace(prev_voice));
+        let voice_db = CAPTURED_EMITTER_DB.with(|f| f.replace(prev_db));
         IN_MUTED_EMITTER.with(|f| f.set(prev));
         EMITTER_BOOST_DB.with(|f| f.set(prev_boost));
         EMITTER_BOOST_HASH.with(|f| f.set(prev_hash));
@@ -2105,6 +2109,13 @@ mod win64 {
         }
         let vt = *(emitter as *const usize);
         let vt_rva = vt.wrapping_sub(base);
+        // O carro tem o sistema dele (`carros.rs`); as caixas de som seguem abaixo como sempre.
+        if vt_rva == crate::carros::VT_RVA_VEHICLE {
+            let st_now = *((emitter as usize + 0x1C0) as *const *const u8);
+            let sound = resolve_sound(base, emitter as usize + 0x338);
+            crate::carros::observe(emitter as usize, station_ptr_hash(st_now), voice_db.is_finite().then_some(voice_db), sound);
+            return;
+        }
         let (vt_kind, x, y, z, is_indoor, mut lpf_hz, mut hpf_hz, mut env_wet) = match vt_rva {
             VT_RVA_STATIC_A | VT_RVA_STATIC_B => {
                 // Struct size 0x440 verified at 0x0245CAF4; filter setters verified at 0x0245CB80.
@@ -2214,13 +2225,30 @@ mod win64 {
         });
     }
 
+    /// `0x04DA31B0`: do identificador guardado na fonte para o objeto de som (0 = nao existe).
+    /// So chama se os bytes forem os da versao que conhecemos.
+    unsafe fn resolve_sound(base: usize, handle: usize) -> usize {
+        const RVA: usize = 0x04DA_31B0;
+        const HEAD: [u8; 16] = [0x44, 0x0F, 0xB6, 0x41, 0x06, 0x44, 0x89, 0xC2, 0x83, 0xE2, 0x0F, 0x48, 0x83, 0xFA, 0x0F, 0x75];
+        let addr = (base + RVA) as *const u8;
+        if std::slice::from_raw_parts(addr, HEAD.len()) != HEAD {
+            return 0;
+        }
+        let f: unsafe extern "C" fn(usize) -> usize = std::mem::transmute(addr);
+        f(handle)
+    }
+
     unsafe extern "C" fn hook_per_emitter_voice_vol(voice: *mut u8, vol_db: f32) {
         if !voice.is_null() {
-            CAPTURED_EMITTER_VOICE.with(|f| {
+            let first = CAPTURED_EMITTER_VOICE.with(|f| {
                 if f.get() == 0 {
                     f.set(voice as usize);
                 }
+                f.get()
             });
+            if first == voice as usize {
+                CAPTURED_EMITTER_DB.with(|f| f.set(vol_db));
+            }
         }
         let muted = IN_MUTED_EMITTER.with(|f| f.get());
         let final_db = apply_emitter_voice_db(vol_db, muted, 0.0);

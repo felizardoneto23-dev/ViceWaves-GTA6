@@ -493,8 +493,8 @@ local function entity_numeric_id(ent: any): number
 	return (tonumber(string.match(s, "(%d+)")) or 0) % 4294967295
 end
 
--- 3D World Audio Environments: Vehicle Exterior (32m), Portable Speakers (28m), Nightclubs (52m)
-local PORTABLE_SPEAKER_RANGE = 28.0
+-- 3D World Audio Environments: Vehicle Exterior (60m), Portable Speakers (45m), Nightclubs (52m)
+local PORTABLE_SPEAKER_RANGE = 45.0 -- o volume cai pela curva do jogo (Guard.game_gain)
 local CLUB_STAGE_RANGE = 52.0
 
 local last_radio_veh: string? = nil
@@ -2244,6 +2244,63 @@ end
 --   * `occ_key` liga o teste de obstaculo: parede/carro no meio abafa e abaixa.
 -- Note: GTA VI 1.0.2.1 `CAMERA::GET_GAMEPLAY_CAM_ROT(2)` returns Euler angles in RADIANS.
 local LISTENER_CAM_BLEND = 0.35
+Guard.occ = 0.0
+-- A curva do jogo (`0x04DAFB70` + `0x04DB0410`): cheio ate 5 m, depois -6 dB a cada dobro de
+-- distancia, com um reforco que some aos 55 m. `scale` e o alcance de cada som.
+function Guard.game_gain(d: number, scale: number): number
+	local s = if scale > 0.0 then scale else 1.0
+	local m = if s < 1.0 then d / s elseif d <= 5.0 then d else 5.0 + (d - 5.0) / s
+	if m <= 5.0 then
+		return 1.0
+	end
+	local db = -20.0 * math.log10(m) - 8.0 + 24.954 * math.max(0.0, 1.0 - (m - 5.0) / 50.0)
+	return 10.0 ^ (math.min(db, 0.0) / 20.0)
+end
+-- Os carros com radio, como o proprio jogo os ve (evento `vicewaves:cars`): 1-3 lugar, 4 estacao,
+-- 5 ligado, 6 aberto, 7 dB, 8-9 corte de agudo, 10-11 de grave, 12-17 duas faixas, 18 alcance, 19 id.
+-- Os cortes da caixinha do jogo, guardados para a caixa portatil (F10) soar como ela.
+Guard.box = vise.storage.get("caixinha")
+function Guard.box_seen(now: { number })
+	local old = Guard.box
+	if type(old) ~= "table" or #old ~= 8 or math.abs(old[1] - now[1]) > 100 or math.abs(old[4] - now[4]) > 1.0 or math.abs(old[7] - now[7]) > 1.0 then
+		Guard.box = now
+		vise.storage.set("caixinha", now)
+		vise.log("ViceWaves caixinha: cortes do jogo guardados para a F10 (" .. table.concat(now, "|") .. ")")
+	end
+end
+Guard.cars, Guard.cars_at, Guard.cars_live, Guard.ears_t = {}, -9.0, false, 0.0
+Guard.lq, Guard.hq = 0.0, 0.0
+function Guard.cars_read(text: any)
+	Guard.cars, Guard.cars_at = {}, Guard.clock
+	for row in string.gmatch(tostring(text or ""), "[^;]+") do
+		local c: any = string.split(row, "|")
+		if #c == 19 then
+			for i = 1, 18 do
+				c[i] = tonumber(c[i]) or 0
+			end
+			table.insert(Guard.cars, c)
+			Guard.cars_live = true
+		end
+	end
+end
+-- A fonte de radio do carro que esta neste lugar (nil = o jogo nao mostrou nenhuma).
+function Guard.car_at(x: number, y: number, z: number): any
+	local best, best_d = nil, 12.0
+	if Guard.clock - Guard.cars_at < 0.6 then
+		for _, c in ipairs(Guard.cars) do
+			local d = (c[1] - x) ^ 2 + (c[2] - y) ^ 2 + (c[3] - z) ^ 2
+			if d < best_d then
+				best, best_d = c, d
+			end
+		end
+	end
+	return best
+end
+-- Volume de um carro a `d` metros. O 0,7 e nosso: a diferenca entre a radio de dentro e a da rua na
+-- mesa de som do jogo ainda nao foi medida.
+function Guard.car_gain(c: any, d: number): number
+	return 0.7 * 10.0 ^ (math.min(c[7], 3.0) / 20.0) * Guard.game_gain(d, c[18]) * (1.0 - Guard.occ * 0.40)
+end
 function compute_spatial_3d(
 	sx: number,
 	sy: number,
@@ -2302,7 +2359,10 @@ function compute_spatial_3d(
 	end
 
 	if occ_key ~= nil then
-		local occ = occlusion_amount(occ_key, lx, ly, lz, sx, sy, sz, occ_ignore, dt or 0.016)
+		-- Sem a referencia do carro que toca, o teste para antes dele para nao bater na propria lataria.
+		local k = if occ_key == "npc_car" and dist > 4.0 then 1.0 - 3.0 / dist else 1.0
+		local occ = occlusion_amount(occ_key, lx, ly, lz, lx + dx * k, ly + dy * k, lz + dz * k, occ_ignore, dt or 0.016)
+		Guard.occ = occ
 		if occ > 0.001 then
 			muffle = clamp(muffle + occ * 0.30, 0.0, 0.94)
 			gain = gain * (1.0 - occ * 0.40)
@@ -3517,7 +3577,74 @@ local function scan_neighbor_vehicle(ped: string, px: number, py: number, pz: nu
 	return best
 end
 
+-- O vizinho pelo sistema do jogo: ele decide quais carros tem radio ligado, em qual estacao e o
+-- quanto cada um esta aberto. Estacao original o jogo mesmo toca; a nossa vaga ele deixa muda e
+-- quem toca somos nos, com os mesmos cortes e a mesma queda de volume.
+local function game_neighbor(dt: number, px: number, py: number, pz: number, own_veh: string?)
+	if (own_veh ~= nil and state.playing and not state.paused and not state.auto_paused) or Guard.clock - Guard.cars_at > 0.6 then
+		neighbor_stop_now()
+		return
+	end
+	local mine_x, mine_y, mine_z = px, py, pz
+	if own_veh == nil and last_radio_veh ~= nil and vise.native.handle_valid(last_radio_veh) then
+		local ok, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", last_radio_veh, true)
+		if ok and type(x) == "number" then
+			mine_x, mine_y, mine_z = x, y, z
+		end
+	end
+	local best, best_d, cur, cur_d = nil, 60.0, nil, 60.0
+	for _, c in ipairs(Guard.cars) do
+		local own = (own_veh ~= nil or last_radio_veh ~= nil) and (c[1] - mine_x) ^ 2 + (c[2] - mine_y) ^ 2 + (c[3] - mine_z) ^ 2 < 9.0
+		if c[5] == 1 and not own and wheel_by_hash[c[4]] ~= nil then
+			local d = math.sqrt((c[1] - px) ^ 2 + (c[2] - py) ^ 2 + (c[3] - pz) ^ 2)
+			if c[19] == neighbor_sent_key then
+				cur, cur_d = c, d
+			end
+			if d < best_d then
+				best, best_d = c, d
+			end
+		end
+	end
+	if cur ~= nil and best_d > cur_d - NEIGHBOR_SWITCH_MARGIN then
+		best = cur
+	end
+	if best == nil then
+		neighbor_stop_now()
+		return
+	end
+	local c: any = best
+	if c[19] ~= neighbor_sent_key and neighbor_sent_key ~= nil then
+		neighbor_stop_now()
+		neighbor_wait = NEIGHBOR_SWITCH_GAP
+	end
+	if neighbor_wait > 0 then
+		return
+	end
+	neighbor_send_timer -= dt
+	if neighbor_send_timer > 0 and neighbor_sent_key ~= nil then
+		return
+	end
+	neighbor_send_timer = 0.1
+	local d, _g, p = compute_spatial_3d(c[1], c[2], c[3], px, py, pz, 1.5, 60.0, 0.85, "npc_car", nil, 0.1)
+	-- De dentro do seu carro, com o radio desligado, ainda tem o seu vidro no meio.
+	local glass = if own_veh ~= nil then 1.0 - state.veh_openness(own_veh) else 0.0
+	emit_cmd({
+		action = "neighbor_spatial", mode = 6, pan = p * 0.8, muffle = clamp(Guard.occ * 0.30 + glass * 0.55, 0.0, 0.9),
+		gain = Guard.car_gain(c, d) * (1.0 - glass * 0.55),
+		lpf = c[8], hpf = c[10], q = { c[9], c[11] }, eq = { c[12], c[13], c[14], c[15], c[16], c[17] },
+	})
+	if neighbor_sent_key == nil then
+		emit_cmd({ action = "neighbor_play", key = c[19], x = c[1], y = c[2] })
+		neighbor_sent_key = c[19]
+	end
+end
+
 function update_neighbor_radio(dt: number, ped: string?, has_pos: boolean, px: number, py: number, pz: number, own_veh: string?)
+	Guard.ears_t -= dt
+	if Guard.ears_t <= 0.0 and has_pos and state.connected and mod_enabled then
+		Guard.ears_t = 0.5
+		emit_cmd({ action = "car_ears", x = px, y = py, z = pz })
+	end
 	local allowed = state.connected and mod_enabled and not neighbor_failed and has_pos and ped ~= nil
 		and not game_paused and not grid_open and state.mission_active ~= true and not dialogue_active
 	if not allowed then
@@ -3526,6 +3653,10 @@ function update_neighbor_radio(dt: number, ped: string?, has_pos: boolean, px: n
 	end
 	if neighbor_wait > 0 then
 		neighbor_wait -= dt
+	end
+	if Guard.cars_live then
+		game_neighbor(dt, px, py, pz, own_veh)
+		return
 	end
 	neighbor_scan_timer -= dt
 	if neighbor_scan_timer <= 0 then
@@ -4766,6 +4897,9 @@ Guard.feel = {
 do
 	local ev: any = (vise :: any).events
 	if type(ev) == "table" and type(ev.on) == "function" then
+		pcall(ev.on, "vicewaves:cars", function(msg: any)
+			Guard.cars_read(type(msg) == "table" and msg.c)
+		end)
 		pcall(ev.on, "vicewaves:kick", function(msg: any)
 			local s = if type(msg) == "table" then tonumber(msg.s) else nil
 			if s ~= nil and s == s then
@@ -5213,10 +5347,11 @@ local function poll_game_state(dt: number)
 	local spatial_gain = 1.0
 	local spatial_pan = 0.0
 	local spatial_muffle = 0.0
-	local spatial_acoustic_mode = 0 -- 0=CarCabin, 1=ClubPA, 2=SmallSpeaker, 3=VenueAmbient, 4=OutdoorPA, 5=Headphones
+	local spatial_acoustic_mode = 0 -- 0=CarCabin, 1=ClubPA, 2=SmallSpeaker, 3=VenueAmbient, 4=OutdoorPA, 5=Headphones, 6=carro ouvido de fora
 	local spatial_reverb = 0.0
 	local spatial_native_lpf = 0
 	local spatial_native_hpf = 0
+	Guard.lq, Guard.hq = 0.0, 0.0
 	local spatial_eq0_hz, spatial_eq0_db, spatial_eq0_q = 0, 0.0, 1.0
 	local spatial_eq1_hz, spatial_eq1_db, spatial_eq1_q = 0, 0.0, 1.0
 	local ok_vi, view_int_raw = pcall(vise.native.call, "INTERIOR::GET_INTERIOR_FROM_PRIMARY_VIEW", "->i32")
@@ -5647,6 +5782,9 @@ local function poll_game_state(dt: number)
 											spatial_eq1_hz = state.we_eq1_hz
 											spatial_eq1_db = state.we_eq1_db
 											spatial_eq1_q = state.we_eq1_q
+											if state.we_vt_kind == 3 and (state.we_occ_pct or 0) == 0 then
+												Guard.box_seen({ state.we_lpf_hz, state.we_hpf_hz, state.we_eq0_hz, state.we_eq0_db, state.we_eq0_q, state.we_eq1_hz, state.we_eq1_db, state.we_eq1_q })
+											end
 											if state.we_env > 0.02 and obj_same_int then
 												spatial_reverb = clamp(math.max(spatial_reverb, 0.08 + state.we_env * 0.14), 0.0, 0.22)
 											end
@@ -5822,13 +5960,20 @@ local function poll_game_state(dt: number)
 					if portable_emitter.from_native_selector and d < PORTABLE_SPEAKER_RANGE then
 						want_frontend_mute = true
 					end
-					if d < PORTABLE_SPEAKER_RANGE and g_val > 0.01 then
+					if d < PORTABLE_SPEAKER_RANGE then
 						want_frontend_mute = true
 						spatial_active = true
 						spatial_acoustic_mode = 2
-						spatial_gain = g_val * 0.82
+						-- A mesma curva do jogo e, depois que voce passa por uma caixinha dele, o mesmo corte.
+						local box = Guard.box
+						spatial_gain = 0.82 * Guard.game_gain(d, 1.0) * (1.0 - Guard.occ * 0.40)
 						spatial_pan = p_val
-						spatial_muffle = m_val
+						spatial_muffle = Guard.occ * 0.30
+						if type(box) == "table" and #box == 8 then
+							spatial_native_lpf, spatial_native_hpf = box[1], box[2]
+							spatial_eq0_hz, spatial_eq0_db, spatial_eq0_q = box[3], box[4], box[5]
+							spatial_eq1_hz, spatial_eq1_db, spatial_eq1_q = box[6], box[7], box[8]
+						end
 						local port_same_int = (portable_emitter.interior_id == cur_interior)
 							or (portable_emitter.interior_id ~= 0 and portable_emitter.interior_id == view_int)
 						if not port_same_int then
@@ -5869,7 +6014,9 @@ local function poll_game_state(dt: number)
 								local veh_open, veh_bass = Guard.car_mouths(last_radio_veh, px, py, pz, state.veh_openness(last_radio_veh))
 								local voice = if Guard.im.on then Guard.voice_now(last_radio_veh) else Guard.VOICES.comum
 								veh_bass = math.floor(math.min(veh_bass * voice.trunk, 9.0) + 0.5)
-								local veh_range = CAR_EXTERIOR_RANGE + veh_open * (18.0 + voice.reach)
+								-- `gc`: a fonte de radio desse carro no proprio jogo. Com ela, os numeros sao os dele.
+								local gc = Guard.car_at(vx, vy, vz)
+								local veh_range = if gc ~= nil then 60.0 else CAR_EXTERIOR_RANGE + veh_open * (18.0 + voice.reach)
 								local d, g_val, p_val, m_val = compute_spatial_3d(
 									vx,
 									vy,
@@ -5884,7 +6031,7 @@ local function poll_game_state(dt: number)
 									last_radio_veh,
 									dt
 								)
-								if d < veh_range and g_val > 0.01 then
+								if d < veh_range and (gc ~= nil or g_val > 0.01) then
 									if mapped_veh == nil and f3_manual_owned then
 										want_frontend_mute = true
 										mute_entity_radio(last_radio_veh)
@@ -5902,6 +6049,14 @@ local function poll_game_state(dt: number)
 									spatial_gain = g_val * eff_gain
 									spatial_pan = p_val * 0.8
 									spatial_muffle = clamp(eff_muffle_floor + m_val * 0.35, eff_muffle_floor, 0.92)
+									if gc ~= nil then
+										spatial_acoustic_mode = 6
+										spatial_gain = Guard.car_gain(gc, d)
+										spatial_muffle = Guard.occ * 0.30
+										spatial_native_lpf, Guard.lq, spatial_native_hpf, Guard.hq = gc[8], gc[9], gc[10], gc[11]
+										spatial_eq0_hz, spatial_eq0_db, spatial_eq0_q = gc[12], gc[13], gc[14]
+										spatial_eq1_hz, spatial_eq1_db, spatial_eq1_q = gc[15], gc[16], gc[17]
+									end
 									local veh_interior = get_entity_interior(last_radio_veh)
 									if veh_interior ~= cur_interior then
 										spatial_gain *= 0.50
@@ -6212,6 +6367,8 @@ local function poll_game_state(dt: number)
 				eq1_hz = out_eq1_hz,
 				eq1_db = out_eq1_db,
 				eq1_q = out_eq1_q,
+				native_lq = Guard.lq,
+				native_hq = Guard.hq,
 				auto_pause = want_auto_pause,
 				game_paused = game_paused,
 				car_only = car_only,
