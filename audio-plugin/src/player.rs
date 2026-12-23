@@ -213,6 +213,11 @@ struct SpatialControl {
     fm_static_bits: AtomicU32,
     /// Batida do carro: contador nos bits altos, forca (0 a 255) nos baixos.
     crash_bits: AtomicU32,
+    /// Raio perto: mesmo formato da batida, mas so um estalo.
+    zap_bits: AtomicU32,
+    /// Alto-falante solto de carro amassado e vento de cabine aberta (0 a 1).
+    rattle_bits: AtomicU32,
+    wind_bits: AtomicU32,
     eq0_hz: AtomicU32,
     eq0_db_bits: AtomicU32,
     eq0_q_bits: AtomicU32,
@@ -242,6 +247,9 @@ impl SpatialControl {
             native_hpf_hz: AtomicU32::new(0),
             fm_static_bits: AtomicU32::new(0.0f32.to_bits()),
             crash_bits: AtomicU32::new(0),
+            zap_bits: AtomicU32::new(0),
+            rattle_bits: AtomicU32::new(0),
+            wind_bits: AtomicU32::new(0),
             eq0_hz: AtomicU32::new(0),
             eq0_db_bits: AtomicU32::new(0.0f32.to_bits()),
             eq0_q_bits: AtomicU32::new(1.0f32.to_bits()),
@@ -304,6 +312,18 @@ impl SpatialControl {
 
     fn load_crash(&self) -> u32 {
         self.crash_bits.load(Ordering::Relaxed)
+    }
+
+    /// Um raio: estalo de estatica que termina sozinho.
+    fn zap(&self, force: f32) {
+        let level = (force.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let seq = (self.zap_bits.load(Ordering::Relaxed) >> 8).wrapping_add(1) & 0x00FF_FFFF;
+        self.zap_bits.store((seq << 8) | level, Ordering::Relaxed);
+    }
+
+    fn set_car_wear(&self, rattle: f32, wind: f32) {
+        self.rattle_bits.store(rattle.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.wind_bits.store(wind.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     fn set_native_eq(&self, eq: (u16, f32, f32, u16, f32, f32)) {
@@ -1994,6 +2014,78 @@ fn detect_club_cue_in_secs(path: &Path, duration_secs: f64) -> f64 {
 
 /// Zero-click real-time stereo spatializer, broadcast loudness normalizer (AGC + soft limiter),
 /// dead-silence tail trimmer, Nightclub PA sub-bass/reverb DSP, and wall low-pass filter (`muffle`).
+/// O carro no som: alto-falante solto (carro amassado) e vento de moto ou capota aberta. Tudo entra
+/// e sai aos poucos, e parado em zero o som passa sem ser tocado.
+#[derive(Default)]
+struct CarWear {
+    want_rattle: f32,
+    want_wind: f32,
+    rattle: f32,
+    wind: f32,
+    bass: f32,
+    env: f32,
+    buzz_lp: f32,
+    gust: f32,
+    gust_to: f32,
+    lp_l: f32,
+    lp_r: f32,
+    n: u32,
+    rng: u32,
+}
+
+impl CarWear {
+    fn busy(&self) -> bool {
+        self.want_rattle > 0.0 || self.want_wind > 0.0 || self.rattle > 0.0 || self.wind > 0.0
+    }
+
+    fn tick(&mut self, l: f32, r: f32, sr: f32) -> (f32, f32) {
+        let glide = (1.0 / (0.45 * sr)).min(0.1);
+        self.rattle += glide * (self.want_rattle - self.rattle);
+        self.wind += glide * (self.want_wind - self.wind);
+        if self.want_rattle == 0.0 && self.rattle < 0.0005 {
+            self.rattle = 0.0;
+        }
+        if self.want_wind == 0.0 && self.wind < 0.0005 {
+            self.wind = 0.0;
+        }
+        // Vento em rajadas: um alvo novo a cada 0,4 s, alcancado devagar.
+        if self.n == 0 {
+            self.n = (0.4 * sr) as u32;
+            let mut s = self.rng.max(1);
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            self.rng = s;
+            self.gust_to = (s & 0xFFFF) as f32 / 65_535.0;
+        }
+        self.n -= 1;
+        self.gust += (1.0 / (0.5 * sr)).min(0.1) * (self.gust_to - self.gust);
+        let a_hi = (1.0 - (-core::f32::consts::TAU * 2_600.0 / sr).exp()).clamp(0.0, 1.0);
+        self.lp_l += a_hi * (l - self.lp_l);
+        self.lp_r += a_hi * (r - self.lp_r);
+        // O vento come primeiro o agudo e depois um pouco do volume.
+        let eat = self.wind * (0.30 + 0.35 * self.gust);
+        let gain = 1.0 - self.wind * (0.10 + 0.14 * self.gust);
+        let mut out_l = (l + (self.lp_l - l) * eat) * gain;
+        let mut out_r = (r + (self.lp_r - r) * eat) * gain;
+        // Alto-falante solto: treme junto com o grave, e so quando tem grave.
+        let a_lo = (1.0 - (-core::f32::consts::TAU * 130.0 / sr).exp()).clamp(0.0, 1.0);
+        self.bass += a_lo * (0.5 * (l + r) - self.bass);
+        let hit = self.bass.abs();
+        self.env += if hit > self.env { 0.01 } else { 0.0006 } * (hit - self.env);
+        if self.rattle > 0.0 {
+            let square = (self.bass * 40.0).clamp(-1.0, 1.0);
+            let a_bz = (1.0 - (-core::f32::consts::TAU * 420.0 / sr).exp()).clamp(0.0, 1.0);
+            self.buzz_lp += a_bz * (square - self.buzz_lp);
+            let buzz = (square - self.buzz_lp) * (self.env * 0.55).min(0.09) * self.rattle;
+            let dull = 1.0 - 0.10 * self.rattle;
+            out_l = out_l * dull + buzz;
+            out_r = out_r * dull + buzz * 0.55; // um lado treme mais que o outro
+        }
+        (soft_limit(out_l), soft_limit(out_r))
+    }
+}
+
 struct SpatialSource<S> {
     inner: S,
     in_channels: u16,
@@ -2053,6 +2145,11 @@ struct SpatialSource<S> {
     crash_force: f32,
     crash_env: f32,
     crash_gate: f32,
+    zap_seen: u32,
+    zap_left: u32,
+    zap_amp: f32,
+    zap_hp: f32,
+    wear: CarWear,
     fm_hp: f32,
     fm_lp: f32,
     pending_right: Option<f32>,
@@ -2096,6 +2193,7 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
         ctrl.set_local_pos(0.0);
         ctrl.set_energy_dip_ready(false);
         let crash_seen = ctrl.load_crash(); // batida antiga nao chia na musica nova
+        let zap_seen = ctrl.zap_bits.load(Ordering::Relaxed);
         Self {
             inner,
             in_channels: in_ch,
@@ -2153,6 +2251,11 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             crash_force: 0.0,
             crash_env: 0.0,
             crash_gate: 0.0,
+            zap_seen,
+            zap_left: 0,
+            zap_amp: 0.0,
+            zap_hp: 0.0,
+            wear: CarWear::default(),
             fm_hp: 0.0,
             fm_lp: 0.0,
             pending_right: None,
@@ -2694,7 +2797,12 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
                 (hpf_alpha(hp_hz), lp_hz)
             }
             5 => (hpf_alpha(24.0), 19_500.0),
-            _ => (hpf_alpha(40.0), 16_200.0),
+            _ => {
+                // Cada carro com seu alto-falante (0 = o som de sempre).
+                let hp_hz = if native_hpf_hz >= 40 { (native_hpf_hz as f32).min(240.0) } else { 40.0 };
+                let lp_hz = if native_lpf_hz >= 300 { (native_lpf_hz as f32).clamp(4_500.0, 16_200.0) } else { 16_200.0 };
+                (hpf_alpha(hp_hz), lp_hz)
+            }
         };
         let hf_alpha = one_pole_alpha(hf_cut_hz, self.sample_rate);
         self.hp_l += hp_coeff * (raw_l - self.hp_l);
@@ -3072,6 +3180,45 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             norm_r = soft_limit((norm_r * (1.0 - mono_blend) + m * mono_blend) * sig_keep + hiss * 0.94);
         }
 
+        if target_mode == 0 && (self.frames_played & 63) == 0 {
+            self.wear.want_rattle = f32::from_bits(self.ctrl.rattle_bits.load(Ordering::Relaxed));
+            self.wear.want_wind = f32::from_bits(self.ctrl.wind_bits.load(Ordering::Relaxed));
+        }
+        if target_mode == 0 && self.wear.busy() {
+            (norm_l, norm_r) = self.wear.tick(norm_l, norm_r, sr_f);
+        }
+
+        // Raio: de 2 a 4 estalos curtos em menos de meio segundo, por cima da musica.
+        let zap = self.ctrl.zap_bits.load(Ordering::Relaxed);
+        if zap != self.zap_seen {
+            self.zap_seen = zap;
+            if target_mode == 0 {
+                self.zap_left = (sr_f * (0.18 + 0.24 * (zap & 0xFF) as f32 / 255.0)) as u32;
+                self.zap_amp = 0.35 + 0.65 * (zap & 0xFF) as f32 / 255.0;
+            }
+        }
+        if self.zap_left > 0 || self.zap_amp > 0.001 {
+            let mut s = self.fm_rng;
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            self.fm_rng = s;
+            if self.zap_left > 0 {
+                self.zap_left -= 1;
+                // Outro galho do raio: uns 9 por segundo.
+                if (s >> 8) as f32 / 16_777_216.0 < 9.0 / sr_f {
+                    self.zap_amp = self.zap_amp.max(0.4 + 0.5 * (s & 0xFF) as f32 / 255.0);
+                }
+            }
+            self.zap_amp *= 1.0 - (1.0 / (0.035 * sr_f)).min(0.5);
+            let white = ((s & 0xFFFF) as f32 / 32_768.0) - 1.0;
+            self.zap_hp += one_pole_alpha(1_100.0, self.sample_rate) * (white - self.zap_hp);
+            let crack = (white - self.zap_hp) * 0.13 * self.zap_amp;
+            let keep = 1.0 - 0.30 * self.zap_amp;
+            norm_l = soft_limit(norm_l * keep + crack);
+            norm_r = soft_limit(norm_r * keep + crack * 0.92);
+        }
+
         // Batida: o radio falha e chia por menos de 1 s. A musica continua por baixo o tempo todo
         // (nunca menos de 58% do volume) e a contagem termina sozinha, venha ou nao outro comando.
         let crash = self.ctrl.load_crash();
@@ -3411,6 +3558,18 @@ pub enum PlayerCmd {
         #[serde(default)]
         force: f32,
     },
+    /// Caiu um raio: um estalo no radio do carro.
+    RadioZap {
+        #[serde(default)]
+        force: f32,
+    },
+    /// O estado do carro no som: alto-falante solto e vento.
+    CarWear {
+        #[serde(default)]
+        rattle: f32,
+        #[serde(default)]
+        wind: f32,
+    },
     NeighborSpatial {
         #[serde(default)]
         gain: f32,
@@ -3639,6 +3798,7 @@ struct EngineState {
     last_native_lpf: u32,
     last_native_hpf: u32,
     last_fm_static: f32,
+    last_wear: (f32, f32),
     last_eq: (u16, f32, f32, u16, f32, f32),
     last_heartbeat: u64,
     last_heartbeat_at: Instant,
@@ -3876,6 +4036,7 @@ impl EngineState {
             last_native_lpf: 0,
             last_native_hpf: 0,
             last_fm_static: 0.0,
+            last_wear: (0.0, 0.0),
             last_eq: (0, 0.0, 1.0, 0, 0.0, 1.0),
             last_heartbeat: 0,
             last_heartbeat_at: Instant::now(),
@@ -4710,6 +4871,10 @@ impl EngineState {
         self.spatial
             .set_native_filters(self.last_native_lpf, self.last_native_hpf);
         self.spatial.set_fm_static(eff_fm);
+        let (rattle, wind) = (if is_podcast { 0.0 } else { self.last_wear.0 }, self.last_wear.1);
+        self.spatial.set_car_wear(rattle, wind);
+        self.outgoing_spatial.set_car_wear(rattle, wind);
+        self.vinheta_spatial.set_car_wear(0.0, wind);
         self.spatial.set_native_eq(self.last_eq);
         self.outgoing_spatial.set_full(
             self.last_pan,
@@ -7412,6 +7577,21 @@ impl EngineState {
                 } else {
                     self.neighbor_sink = None;
                     self.neighbor_start(&key, true);
+                }
+            }
+            PlayerCmd::CarWear { rattle, wind } => {
+                let safe = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+                self.last_wear = (safe(rattle), safe(wind));
+                self.sync_spatial_controls();
+            }
+            PlayerCmd::RadioZap { force } => {
+                let podcast = self
+                    .active_station_idx
+                    .and_then(|i| self.stations.get(i))
+                    .is_none_or(|s| s.mode != StationMode::Radio);
+                if self.mod_enabled && !podcast && force.is_finite() && force > 0.0 {
+                    self.spatial.zap(force);
+                    self.outgoing_spatial.zap(force);
                 }
             }
             PlayerCmd::CarCrash { force } => {
@@ -10571,6 +10751,97 @@ mod tests {
             let hit = run(mode, &|f| (f % sr == 0).then_some(1.0));
             assert!(calm == hit, "modo {mode} chiou");
         }
+    }
+
+    /// Raio, carro amassado e vento: nunca calam a musica, nunca estouram, so valem no carro e, ao
+    /// acabar, o som volta a ser exatamente o de antes.
+    #[test]
+    fn raio_lataria_e_vento_nao_estragam_a_musica() {
+        let sr = 48_000usize;
+        let secs = 14usize;
+        let music: Vec<f32> = (0..sr * secs)
+            .flat_map(|i| {
+                let t = i as f32 / sr as f32;
+                let s = |hz: f32| (t * hz * std::f32::consts::TAU).sin();
+                let v = 0.22 * s(70.0) + 0.10 * s(440.0) + 0.05 * s(6_000.0);
+                [v, v * 0.9]
+            })
+            .collect();
+        let run = |mode: u8, ev: &dyn Fn(usize, &SpatialControl)| -> Vec<f32> {
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, 0.0, 1.0, mode, 0.0);
+            ctrl.zap(1.0); // raio de antes desta musica
+            let mut src =
+                SpatialSource::new(VecStereoSource::new(music.clone(), sr as u32), ctrl.clone(), 0.0, secs as f64, false)
+                    .with_static_gain(Some(1.0));
+            let mut out = Vec::with_capacity(music.len());
+            for frame in 0..sr * secs {
+                ev(frame, &ctrl);
+                out.push(src.next().expect("a musica acabou antes da hora"));
+                out.push(src.next().expect("a musica acabou antes da hora"));
+            }
+            out
+        };
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+        let dry = run(0, &|_, _| ());
+        let span = |a: f32, b: f32| (a * sr as f32) as usize * 2..(b * sr as f32) as usize * 2;
+        let diff = |x: &[f32], a: f32, b: f32| {
+            rms(&x[span(a, b)].iter().zip(&dry[span(a, b)]).map(|(p, q)| p - q).collect::<Vec<_>>())
+        };
+        let check = |x: &[f32], nome: &str| {
+            assert!(x.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "{nome}: som invalido");
+            for k in 5..(secs * 10 - 5) {
+                let w = span(k as f32 / 10.0, (k + 1) as f32 / 10.0);
+                let (a, b) = (rms(&x[w.clone()]), rms(&dry[w]));
+                assert!(a > b * 0.6 && a < b * 1.5, "{nome}: volume {a} de {b} em {k}");
+            }
+            // Sem estalo de emenda: nenhum salto maior que o da propria musica com folga.
+        };
+        let zap = run(0, &|f, c| if f == 4 * sr { c.zap(1.0) });
+        check(&zap, "raio");
+        assert!(diff(&zap, 0.0, 4.0) < 1e-6, "estalou sem raio");
+        assert!(diff(&zap, 4.0, 4.4) > 0.008, "raio nao se ouve: {}", diff(&zap, 4.0, 4.4));
+        assert!(diff(&zap, 5.0, 13.9) < 1e-5, "raio ficou preso: {}", diff(&zap, 5.0, 13.9));
+        for (nome, rattle, wind, min) in [("lataria", 1.0, 0.0, 0.004), ("vento", 0.0, 1.0, 0.01), ("os dois", 1.0, 1.0, 0.01)] {
+            let x = run(0, &|f, c| {
+                if f == 2 * sr {
+                    c.set_car_wear(rattle, wind)
+                } else if f == 6 * sr {
+                    c.set_car_wear(0.0, 0.0)
+                }
+            });
+            check(&x, nome);
+            assert!(diff(&x, 0.0, 2.0) < 1e-6);
+            assert!(diff(&x, 4.0, 6.0) > min, "{nome} nao se ouve: {}", diff(&x, 4.0, 6.0));
+            assert!(diff(&x, 11.0, 13.9) < 1e-5, "{nome} ficou preso: {}", diff(&x, 11.0, 13.9));
+        }
+        for mode in [1u8, 2, 3, 4, 5] {
+            let calm = run(mode, &|_, _| ());
+            let hit = run(mode, &|f, c| {
+                if f % sr == 0 {
+                    c.zap(1.0);
+                    c.set_car_wear(1.0, 1.0);
+                }
+            });
+            assert!(calm == hit, "modo {mode} mudou fora do carro");
+        }
+        // Um carro fuleiro tem menos grave e menos agudo que um comum; zero e o som de sempre.
+        let tone = |hpf: u32, lpf: u32, hz: f32| {
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, 0.0, 1.0, 0, 0.0);
+            ctrl.set_native_filters(lpf, hpf);
+            let v: Vec<f32> = (0..sr * 2)
+                .flat_map(|i| {
+                    let v = 0.2 * (i as f32 / sr as f32 * hz * std::f32::consts::TAU).sin();
+                    [v, v]
+                })
+                .collect();
+            let src = SpatialSource::new(VecStereoSource::new(v, sr as u32), ctrl, 0.0, 2.0, false).with_static_gain(Some(1.0));
+            rms(&src.skip(sr).collect::<Vec<_>>())
+        };
+        assert!(tone(150, 7_000, 60.0) < tone(0, 0, 60.0) * 0.6);
+        assert!(tone(150, 7_000, 9_000.0) < tone(0, 0, 9_000.0) * 0.8);
+        assert!((tone(150, 7_000, 1_000.0) / tone(0, 0, 1_000.0) - 1.0).abs() < 0.08);
     }
 
     #[test]

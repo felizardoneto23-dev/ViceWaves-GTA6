@@ -145,6 +145,73 @@
 		anda(60)
 	end
 
+	-- 7) Cada carro com seu som, vento, lataria e raio, trocando de carro o tempo todo.
+	do
+		local function ult(acao: string): any
+			for i = #G.cmds, 1, -1 do if G.cmds[i].c.action == acao then return G.cmds[i].c end end
+			return nil
+		end
+		local function entra(nome: string, classe: number, maxima: number, corpo: number, kmh: number)
+			G.veh, G.classe, G.maxima, G.body, G.speed = nome, classe, maxima, corpo, kmh / 3.6
+			anda(4)
+		end
+		entra("fusca", 1, 30, 1.0, 40)
+		ok(duck().native_hpf == 150 and duck().native_lpf == 7000, "carro fuleiro com som bom")
+		entra("suv", 2, 45, 1.0, 40)
+		ok(duck().native_hpf == 0 and duck().eq0_hz == 62 and duck().eq0_db == 4.0, "SUV sem grave")
+		entra("sedan", 1, 45, 1.0, 40)
+		ok(duck().native_hpf == 0 and duck().eq0_db == 0.0, "carro comum mudou de som")
+		ok(ult("car_wear") == nil or (ult("car_wear").wind == 0 and ult("car_wear").rattle == 0), "vento em carro fechado")
+		entra("moto", 8, 60, 1.0, 180)
+		ok(ult("car_wear") ~= nil and ult("car_wear").wind > 0.9, "moto a 180 sem vento")
+		G.speed = 0.0
+		anda(3)
+		ok(ult("car_wear").wind == 0, "moto parada com vento")
+		entra("lata velha", 1, 45, 0.2, 40)
+		ok(ult("car_wear").rattle > 0.8, "carro destruido sem tremer")
+		entra("sedan2", 1, 45, 1.0, 40)
+		ok(ult("car_wear").rattle == 0, "carro novo herdou o tremor do outro")
+		-- tempestade: estala, mas pouco; na missao, nada
+		local ini = G.t
+		ok(conta("radio_zap", ini) == 0, "raio com ceu limpo")
+		local function chove(secs: number)
+			anda(secs, function() Wx.hud_kind, Wx.hud_poll = "thunder", 9.0 end)
+		end
+		chove(300)
+		local k = conta("radio_zap", ini)
+		ok(k >= 5 and k <= 17, "raios em 5 minutos: " .. k)
+		state.mission_active = true
+		ini = G.t
+		chove(200)
+		ok(conta("radio_zap", ini) == 0, "estalou na missao")
+		state.mission_active = false
+		Guard.flash = true
+		ini = G.t
+		anda(0.1)
+		ok(conta("radio_zap", ini) == 1 and Guard.flash == false, "o raio do mod nao estalou junto")
+		Wx.hud_poll = 0.0
+		anda(3)
+		-- a pe: nada do carro continua valendo
+		G.veh = nil
+		anda(5)
+		ok(ult("car_wear").wind == 0 and ult("car_wear").rattle == 0, "a pe com som de carro")
+		-- desligada: som de sempre
+		Guard.im.on = false
+		entra("fusca", 1, 30, 0.1, 200)
+		ok(duck().native_hpf == 0 and ult("car_wear").rattle == 0, "desligada e ainda mexe no som do carro")
+		Guard.im.on = true
+		G.body = 1.0
+		sem_silencio(ini, "troca de carros")
+		-- pouca conversa com o jogo e com o som: cada carro e anotado uma vez
+		local anot = 0
+		for _, l in G.logs do if string.find(l[2], "ViceWaves carro:", 1, true) then anot += 1 end end
+		ok(anot <= 14, "anotou carro demais: " .. anot)
+		entra("sedan3", 1, 45, 1.0, 60)
+		ini = G.t
+		anda(60)
+		ok(conta("car_wear", ini) == 0, "mandou vento sem precisar")
+	end
+
 	for _, l in G.logs do
 		if string.find(l[2], "aviso recuperado", 1, true) then
 			erros += 1

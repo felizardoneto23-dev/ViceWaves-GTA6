@@ -4354,6 +4354,7 @@ function Wx.tick(dt: number)
 			if Wx.lightning_timer <= 0.0 then
 				Wx.lightning_timer = Wx.rnd(18.0, 45.0)
 				pcall(vise.native.call, "MISC::FORCE_LIGHTNING_FLASH", "->")
+				Guard.flash = true
 			end
 		end
 	end
@@ -4501,6 +4502,94 @@ function Guard.crash_force(im: any, veh: any, speed: number, x: number, y: numbe
 	im.crash_heat += 1.0
 	im.crash_cd = 3.0 + 6.0 * math.max(0.0, im.crash_heat - 1.0)
 	return math.clamp(0.35 + (lost - 4.5) / 16.0, 0.35, 1.0)
+end
+
+-- Cada carro com seu som. `hpf`/`lpf` cortam grave e agudo, `eq` levanta uma faixa, `trunk` e
+-- quanto grave o porta-malas joga para fora e `reach` quantos metros a mais o som alcanca.
+Guard.VOICES = {
+	comum = { nome = "comum", hpf = 0, lpf = 0, eq = { 0, 0.0, 1.0 }, trunk = 1.0, reach = 0.0 },
+	fuleiro = { nome = "caixinha", hpf = 150, lpf = 7000, eq = { 1700, 3.0, 0.8 }, trunk = 0.35, reach = -6.0 },
+	trabalho = { nome = "de trabalho", hpf = 100, lpf = 9500, eq = { 1400, 1.5, 0.8 }, trunk = 0.6, reach = -3.0 },
+	grave = { nome = "de grave", hpf = 0, lpf = 0, eq = { 62, 4.0, 0.7 }, trunk = 1.3, reach = 4.0 },
+	limpo = { nome = "de primeira", hpf = 0, lpf = 0, eq = { 55, 2.5, 0.7 }, trunk = 1.15, reach = 3.0 },
+}
+-- Tipo do carro (0 a 29) e velocidade maxima que o jogo informa (m/s). Sem certeza = comum.
+function Guard.voice_of(class: any, top: any): any
+	local V = Guard.VOICES
+	if type(class) ~= "number" then
+		return V.comum
+	end
+	if class == 2 or class == 4 or class == 9 or class == 29 then
+		return V.grave -- SUV, muscle, off-road, picape
+	elseif class == 6 or class == 7 then
+		return V.limpo
+	elseif class == 8 or class == 22 or class == 23 then
+		return V.fuleiro -- moto, buggy, carrinho: alto-falante pequeno
+	elseif class == 10 or class == 11 or class == 12 or class == 17 or class == 18 or class == 19 or class == 20 then
+		return V.trabalho
+	elseif class == 0 or class == 1 or class == 3 or class == 5 then
+		-- Entre os carros de rua, os mais lentos sao os velhos e baratos.
+		if type(top) == "number" and top > 8.0 and top < 36.0 then
+			return V.fuleiro
+		end
+	end
+	return V.comum
+end
+
+-- Amassado de 0 a 1. O jogo pode responder em 0..1 ou 0..1000; zero ou sem sentido = nao mexe.
+function Guard.rattle_of(body: any): number
+	if type(body) ~= "number" or body ~= body or body <= 0.001 then
+		return 0.0
+	end
+	local b = if body > 1.5 then body / 1000.0 else body
+	return math.clamp((0.62 - b) / 0.45, 0.0, 1.0)
+end
+
+-- Vento na cabine aberta, a partir de uns 60 km/h.
+function Guard.wind_of(open: number, kmh: number): number
+	if not (kmh >= 0.0) then
+		return 0.0
+	end
+	return math.clamp((open - 0.2) / 0.7, 0.0, 1.0) * math.clamp((kmh - 60.0) / 110.0, 0.0, 1.0)
+end
+
+-- O carro em que o jogador esta (ou de onde o som vem). Pergunta ao jogo so quando troca de carro.
+function Guard.voice_now(veh: string): any
+	if Guard.voice_veh ~= veh then
+		Guard.voice_veh = veh
+		local ok_c, class = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
+		local ok_t, top = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED", "h->f32", veh)
+		local ok_b, body = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
+		local ok_m, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
+		Guard.voice = Guard.voice_of(ok_c and class, ok_t and top)
+		vise.log(string.format("ViceWaves carro: som %s (modelo=%s tipo=%s maxima=%s lataria=%s)", Guard.voice.nome,
+			tostring(ok_m and model), tostring(ok_c and class), tostring(ok_t and top), tostring(ok_b and body)))
+	end
+	return Guard.voice
+end
+
+-- Manda lataria e vento para o som, so quando mudam de verdade.
+Guard.wear_sent = { 0.0, 0.0 }
+function Guard.send_wear(rattle: number, wind: number)
+	local s = Guard.wear_sent
+	if math.abs(rattle - s[1]) > 0.05 or math.abs(wind - s[2]) > 0.05 or (rattle == 0.0 and s[1] > 0.0) or (wind == 0.0 and s[2] > 0.0) then
+		s[1], s[2] = rattle, wind
+		emit_cmd({ action = "car_wear", rattle = rattle, wind = wind })
+	end
+end
+
+-- Radio na tempestade: um estalo de raio distante de vez em quando (o jogo nao avisa os raios dele).
+function Guard.zap_step(im: any, storm: boolean, dt: number): number
+	if not storm then
+		im.zap_t = nil
+		return 0.0
+	end
+	im.zap_t = (im.zap_t or (12.0 + math.random() * 20.0)) - dt
+	if im.zap_t > 0.0 then
+		return 0.0
+	end
+	im.zap_t = 18.0 + math.random() * 37.0
+	return 0.15 + 0.45 * math.random()
 end
 
 -- Ouvido de balada: depois de uns minutos de som alto, a rua fica um pouco abafada por 20 s.
@@ -5334,7 +5423,9 @@ local function poll_game_state(dt: number)
 							if ok_vc and type(vx) == "number" then
 								-- Fechado, so quem esta perto escuta; com as portas e o porta-malas abertos o som vai longe.
 								local veh_open, veh_bass = Guard.car_mouths(last_radio_veh, px, py, pz, state.veh_openness(last_radio_veh))
-								local veh_range = CAR_EXTERIOR_RANGE + veh_open * 18.0
+								local voice = if Guard.im.on then Guard.voice_now(last_radio_veh) else Guard.VOICES.comum
+								veh_bass = math.floor(math.min(veh_bass * voice.trunk, 9.0) + 0.5)
+								local veh_range = CAR_EXTERIOR_RANGE + veh_open * (18.0 + voice.reach)
 								local d, g_val, p_val, m_val = compute_spatial_3d(
 									vx,
 									vy,
@@ -5360,6 +5451,7 @@ local function poll_game_state(dt: number)
 									if veh_bass >= 1.0 then
 										spatial_eq0_hz, spatial_eq0_db, spatial_eq0_q = 62, veh_bass, 0.7
 									end
+									spatial_native_hpf, spatial_native_lpf = voice.hpf, voice.lpf
 									local eff_gain = CAR_EXTERIOR_GAIN + veh_open * 0.38
 									local eff_muffle_floor = clamp(CAR_EXTERIOR_MUFFLE * (1.0 - veh_open * 0.78), 0.12, CAR_EXTERIOR_MUFFLE)
 									spatial_gain = g_val * eff_gain
@@ -5449,6 +5541,7 @@ local function poll_game_state(dt: number)
 	local out_fm_static = 0.0
 	local out_eq0_hz, out_eq0_db, out_eq0_q = 0, 0.0, 1.0
 	local out_eq1_hz, out_eq1_db, out_eq1_q = 0, 0.0, 1.0
+	local car_rattle, car_wind = 0.0, 0.0
 
 	-- Cutscene / inicio de missao original: pausa suave para nao tocar musica do mod por cima da cena
 	local ok_cs, cs_on = pcall(vise.native.call, "ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
@@ -5490,6 +5583,23 @@ local function poll_game_state(dt: number)
 			out_acoustic_mode = 0
 			local veh_open = if veh ~= nil then state.veh_openness(veh) else 0.0
 			out_reverb = if veh_open < 0.35 then 0.045 * (1.0 - veh_open * 2.0) else 0.0
+			if Guard.im.on and veh ~= nil then
+				local voice = Guard.voice_now(veh)
+				out_native_hpf, out_native_lpf = voice.hpf, voice.lpf
+				out_eq0_hz, out_eq0_db, out_eq0_q = voice.eq[1], voice.eq[2], voice.eq[3]
+				local ok_b, body = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
+				local ok_v, v = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+				car_rattle = Guard.rattle_of(ok_b and body)
+				car_wind = Guard.wind_of(veh_open, if ok_v and type(v) == "number" then v * 3.6 else 0.0)
+				local storm = Wx.hud_kind == "storm" or Wx.hud_kind == "thunder" or Wx.hud_kind == "hail_storm" or Wx.hud_kind == "hurricane"
+				local zap = Guard.zap_step(Guard.im, storm and cur_interior == 0 and state.mission_active ~= true and not game_paused, dt)
+				if Guard.flash and state.mission_active ~= true then
+					zap = 1.0 -- este raio e do mod: estala na mesma hora do clarao
+				end
+				if zap > 0.0 and state.connected then
+					emit_cmd({ action = "radio_zap", force = zap })
+				end
+			end
 			if Guard.im.on then
 				-- Chuva forte no teto: o radio sobe um pouco para continuar perto.
 				base_gain *= 1.0 + 0.10 * clamp((Wx.rain - 0.2) / 0.6, 0.0, 1.0) * clamp(1.0 - veh_open, 0.0, 1.0)
@@ -5589,6 +5699,13 @@ local function poll_game_state(dt: number)
 		vise.log(string.format("ViceWaves som: no_carro=%s volume=%d%% (base %d%% x fala %d%%) abafado=%d%% modo=%d pausa=%s",
 			tostring(in_vehicle), math.floor(want_duck * 100 + 0.5), math.floor(base_gain * 100 + 0.5),
 			math.floor(voice_duck * 100 + 0.5), math.floor(out_muffle * 100 + 0.5), out_acoustic_mode, tostring(want_auto_pause)))
+	end
+
+	Guard.flash = false
+	if not state.connected then
+		Guard.wear_sent[1], Guard.wear_sent[2] = 0.0, 0.0 -- plugin novo comeca do zero
+	else
+		Guard.send_wear(car_rattle, car_wind)
 	end
 
 	-- So anota como "enviado" o que foi mesmo enviado: antes, o estado calculado enquanto o plugin
@@ -5972,7 +6089,7 @@ local function handle_input()
 			action = "show_toast",
 			title = "Imersao [E]",
 			subtitle = if Guard.im.on
-				then "Ligada: chiado na batida, ouvido de balada e rua vazia na chuva"
+				then "Ligada: som de cada carro, vento, raio e batida no radio, rua vazia na chuva"
 				else "Desligada: som e ruas como antes",
 			accent = if Guard.im.on then "#22c55e" else "#94a3b8",
 		})

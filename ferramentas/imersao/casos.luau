@@ -140,4 +140,39 @@ do
 	im.on = false
 	ok(chove(1.0, true, 60) == 1.0, "desligado e ainda esvaziou")
 end
+-- Cada carro com seu som: toda resposta estranha do jogo cai no som comum, e so o que e certo muda.
+do
+	local V = Guard.VOICES
+	for _, c in { false, nil :: any, "x", -1, 14, 15, 16, 21, 24, 28, 99, 0 / 0 } do
+		ok(Guard.voice_of(c, 30) == V.comum, "tipo estranho " .. tostring(c))
+	end
+	ok(Guard.voice_of(1, 30.0) == V.fuleiro and Guard.voice_of(1, 45.0) == V.comum, "sedan")
+	for _, t in { false, 0.0, -3.0, 0 / 0, "x", 5.0 } do ok(Guard.voice_of(1, t) == V.comum, "sem velocidade nao chuta") end
+	ok(Guard.voice_of(2, 20) == V.grave and Guard.voice_of(29, 20) == V.grave and Guard.voice_of(7, 20) == V.limpo, "suv, picape, super")
+	ok(Guard.voice_of(8, 60) == V.fuleiro and Guard.voice_of(12, 60) == V.trabalho, "moto e van")
+	for _, v in V do ok(v.trunk >= 0.3 and v.trunk <= 1.3 and v.reach > -16 and v.eq[2] <= 5, "limites") end
+	for _, b in { false, 0, 0.0, -1, 0 / 0, 1.0, 1000.0, 0.7, 700, "x" } do ok(Guard.rattle_of(b) == 0, "lataria boa ou sem resposta: " .. tostring(b)) end
+	local ant = 0.0
+	for k = 62, 2, -1 do
+		local a, b = Guard.rattle_of(k / 100), Guard.rattle_of(k * 10)
+		ok(math.abs(a - b) < 1e-6 and a >= ant and a <= 1, "lataria " .. k)
+		ant = a
+	end
+	ok(ant == 1, "destruido treme no maximo")
+	ok(Guard.wind_of(1, 59) == 0 and Guard.wind_of(0.1, 200) == 0 and Guard.wind_of(1, 200) == 1 and Guard.wind_of(1, 0 / 0) == 0, "vento")
+	-- 10 horas de tempestade: raio de vez em quando, nunca em rajada; sem tempestade, nenhum.
+	local im, k, ult, menor = novo(), 0, -99.0, math.huge
+	for q = 1, 10 * 3600 * 20 do
+		local z = Guard.zap_step(im, true, 0.05)
+		if z > 0 then
+			ok(z <= 0.6, "raio distante e fraco")
+			k += 1
+			menor = math.min(menor, q * 0.05 - ult)
+			ult = q * 0.05
+		end
+	end
+	ok(k > 700 and k < 1300 and menor >= 17.9, "raios: " .. k .. " intervalo " .. menor)
+	for _ = 1, 100000 do ok(Guard.zap_step(im, false, 0.05) == 0, "raio sem tempestade") end
+end
+
 print("imersao: " .. n .. " conferencias, tudo certo")
