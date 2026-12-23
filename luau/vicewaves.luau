@@ -2461,8 +2461,15 @@ local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
 		local ok_d, dow = pcall(vise.native.call, "CLOCK::GET_CLOCK_DAY_OF_WEEK", "->i32")
 		local cur_day: number? = if ok_d and type(dow) == "number" then dow else nil
 		if ok_h and type(h) == "number" then
+			-- Primeiro os horarios marcados para o dia, depois a agenda da noite e por fim os gerais.
+			for pass = 1, 2 do
+			local tema = if pass == 2 then Guard.night_here(c.x, c.y) else nil
+			if tema ~= nil then
+				return tema
+			end
 			for _, slot in ipairs(c.schedule) do
-				if type(slot) == "table" and type(slot.station_id) == "string" and club_station_playable(slot.station_id) then
+				local own_day = type(slot) == "table" and type(slot.days) == "table" and #slot.days > 0
+				if own_day == (pass == 1) and type(slot) == "table" and type(slot.station_id) == "string" and club_station_playable(slot.station_id) then
 					if day_matches_schedule(slot.days, cur_day) then
 						local sh = tonumber(slot.start_hour) or 0
 						local eh = tonumber(slot.end_hour) or 0
@@ -2473,7 +2480,12 @@ local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
 					end
 				end
 			end
+			end
 		end
+	end
+	local tema = Guard.night_here(c.x, c.y)
+	if tema ~= nil then
+		return tema
 	end
 
 	if type(c.rotation) == "table" and #c.rotation > 0 then
@@ -3568,7 +3580,7 @@ function update_neighbor_radio(dt: number, ped: string?, has_pos: boolean, px: n
 			return
 		end
 		emit_cmd({ action = "neighbor_spatial", gain = 0.0, pan = p * 0.8, muffle = muffle })
-		emit_cmd({ action = "neighbor_play", key = key })
+		emit_cmd({ action = "neighbor_play", key = key, x = x, y = y })
 		neighbor_sent_key = key
 		neighbor_send_timer = 0.0
 	end
@@ -4742,7 +4754,360 @@ function Guard.hold_radio(veh: string, engine_on: boolean): boolean
 	return Guard.radio_hold == true and (engine_on or ui_pulse_time - Guard.hit_at <= 10.0)
 end
 
+-- ---------------------------------------------------------------------------
+-- Grave que se sente: o controle treme e a luz do carro pisca com o bumbo. O plugin conta as
+-- pancadas do som ja com distancia e parede (`vicewaves:kick`), e so enquanto alguem precisa delas.
+-- ---------------------------------------------------------------------------
+Guard.feel = {
+	src = nil, veh = nil, on = false, tremor = vise.storage.get("tremor") ~= false,
+	kick = 0.0, kick_at = -9.0, flash_at = -9.0, lit = nil, lit_until = 0.0, dip = false,
+	pad_at = -999.0, pad_cd = 0.0, said = {},
+}
+do
+	local ev: any = (vise :: any).events
+	if type(ev) == "table" and type(ev.on) == "function" then
+		pcall(ev.on, "vicewaves:kick", function(msg: any)
+			local s = if type(msg) == "table" then tonumber(msg.s) else nil
+			if s ~= nil and s == s then
+				Guard.feel.kick, Guard.feel.kick_at = math.clamp(s, 0.0, 1.0), Guard.clock
+			end
+		end)
+	end
+end
+
+-- Pede ao jogo e anota no log so a primeira resposta de cada comando (para saber o que funcionou).
+function Guard.feel_call(name: string, sig: string, ...: any)
+	local ok, err = pcall(vise.native.call, name, sig, ...)
+	if Guard.feel.said[name] == nil then
+		Guard.feel.said[name] = true
+		vise.log("ViceWaves grave: " .. name .. if ok then " ok" else " falhou: " .. tostring(err))
+	end
+end
+
+-- Apaga o que a batida acendeu e devolve os farois ao carro.
+function Guard.lights_back()
+	local f = Guard.feel
+	local veh = f.lit
+	if veh == nil then
+		return
+	end
+	f.lit = nil
+	if vise.native.handle_valid(veh) then
+		Guard.feel_call("VEHICLE::SET_VEHICLE_INTERIORLIGHT", "h,b->", veh, false)
+		Guard.feel_call("VEHICLE::SET_VEHICLE_BRAKE_LIGHTS", "h,b->", veh, false)
+		if f.dip then
+			Guard.feel_call("VEHICLE::_SET_VEHICLE_LIGHTS_FORCED_OFF", "h,b->", veh, false)
+		end
+	end
+	f.dip = false
+end
+
+-- Porta-malas aberto, carro parado e voce do lado de fora.
+function Guard.party_car(f: any): string?
+	local veh = f.veh
+	if f.src ~= "car" or in_vehicle or veh == nil or not vise.native.handle_valid(veh) then
+		return nil
+	end
+	local d = Guard.doors(veh)
+	if d.bare or (d.ratio[5] or 0.0) < 0.3 then
+		return nil
+	end
+	local ok, v = Guard.ask("ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
+	return if ok and type(v) == "number" and v < 0.5 then veh else nil
+end
+
+-- Quem joga no teclado nao quer o controle tremendo em cima da mesa.
+function Guard.pad_in_hand(f: any, dt: number): boolean
+	f.pad_cd -= dt
+	if f.pad_cd <= 0.0 then
+		f.pad_cd = 0.2
+		local ok, moved = pcall(function(): boolean
+			if not vise.input.pad_connected() then
+				return false
+			end
+			for _, a in ipairs({ "LX", "LY", "RX", "RY" }) do
+				if math.abs(tonumber(vise.input.pad_axis(a)) or 0.0) > 0.3 then
+					return true
+				end
+			end
+			return false
+		end)
+		if ok and moved then
+			f.pad_at = Guard.clock
+		end
+	end
+	return Guard.clock - f.pad_at < 120.0
+end
+
+function Guard.feel_step(dt: number)
+	local f = Guard.feel
+	local free = state.connected and mod_enabled and Guard.im.on and not game_paused and not grid_open
+		and not loading_screen_active and state.mission_active ~= true and not dialogue_active
+		and state.playing and not state.paused and last_auto_pause ~= true
+	local party = if free then Guard.party_car(f) else nil
+	local in_hand = Guard.pad_in_hand(f, dt)
+	local shake = free and f.tremor and in_hand and not in_vehicle and (f.src == "club" or party ~= nil)
+	local want = party ~= nil or shake
+	if want ~= f.on or not state.connected then
+		if state.connected then
+			emit_cmd({ action = "feel", on = want })
+		end
+		f.on = want and state.connected
+	end
+	if f.lit ~= nil then
+		if f.lit ~= party or Guard.clock >= f.lit_until then
+			Guard.lights_back()
+		else
+			Guard.feel_call("VEHICLE::SET_VEHICLE_BRAKE_LIGHTS", "h,b->", f.lit, true) -- vale so por um quadro
+		end
+	end
+	if not want or f.kick <= 0.0 then
+		f.kick = 0.0
+		return
+	end
+	local force = f.kick
+	f.kick = 0.0
+	if Guard.clock - f.kick_at > 0.15 then
+		return
+	end
+	if shake then
+		-- Tiro, briga, mira e policia: a vibracao e do jogo.
+		local ped = vise.native.call("PLAYER::GET_PLAYER_PED", "i32->h", 0)
+		local busy = false
+		for _, q in ipairs({ "PED::IS_PED_SHOOTING", "PED::IS_PED_IN_MELEE_COMBAT", "PED::IS_PED_RAGDOLL" }) do
+			local ok, r = pcall(vise.native.call, q, "h->b", ped)
+			busy = busy or (ok and r == true)
+		end
+		local ok_a, aim = pcall(vise.native.call, "PLAYER::IS_PLAYER_FREE_AIMING", "i32->b", 0)
+		local ok_w, stars = pcall(vise.native.call, "PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", ped)
+		busy = busy or (ok_a and aim == true) or (ok_w and type(stars) == "number" and stars > 0)
+		local push = force * clamp(state.volume, 0.0, 1.0) * (if party ~= nil then 0.85 else 1.0)
+		if not busy and push > 0.05 then
+			Guard.feel_call("PAD::SET_CONTROL_SHAKE", "i32,i32,i32->", 0, math.floor(60 + 50 * push), math.floor(20 + 100 * push))
+		end
+	end
+	-- No maximo duas piscadas por segundo, em qualquer musica: mais que isso faz mal a quem tem epilepsia.
+	if party ~= nil and force > 0.04 and Guard.clock - f.flash_at >= 0.5 then
+		f.flash_at = Guard.clock
+		f.lit, f.lit_until = party, Guard.clock + 0.16
+		Guard.feel_call("VEHICLE::SET_VEHICLE_INTERIORLIGHT", "h,b->", party, true)
+		Guard.feel_call("VEHICLE::SET_VEHICLE_BRAKE_LIGHTS", "h,b->", party, true)
+		-- De noite os farois ja estao acesos: eles apagam por um instante.
+		f.dip = (Wx.hud_hour >= 19 or Wx.hud_hour < 6) and VehicleHelpers.is_engine_running(party) == true
+		if f.dip then
+			Guard.feel_call("VEHICLE::_SET_VEHICLE_LIGHTS_FORCED_OFF", "h,b->", party, true)
+		end
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Agenda da balada: cada noite com seu tema, com aviso e icone no mapa. Um horario do clubs.json
+-- marcado para aquele dia vale mais do que a agenda. A noite vai ate a madrugada do dia seguinte.
+-- ---------------------------------------------------------------------------
+Guard.NIGHTS = {
+	{ day = 3, from = 20, to = 25, name = "Quarta do Forró", place = "Thrillbilly Mud Club", x = -3870.3, y = 4975.3, z = 17.5, st = { "15_Forro", "10_Forro_e_Sertanejo" } },
+	{ day = 4, from = 21, to = 27, name = "Noite Latina", place = "LUV", x = 2010.8, y = 1169.4, z = 2.1, st = { "14_Leonida_305" } },
+	{ day = 5, from = 22, to = 28, name = "Sexta do Funk", place = "NINE1NINE", x = -676.77, y = 499.45, z = 2.86, st = { "06_Baile_da_Rua" } },
+	{ day = 6, from = 21, to = 27, name = "Sábado Anos 80", place = "The Vault", x = -772.2, y = 472.9, z = 4.4, st = { "02_Rewind_80_90" } },
+	{ day = 6, from = 23, to = 25, name = "Noite de Anime", place = "NINE1NINE", x = -676.77, y = 499.45, z = 2.86, st = { "13_Anime" } },
+	{ day = 0, from = 20, to = 25, name = "Domingo Anos 2000", place = "LUV", x = 2010.8, y = 1169.4, z = 2.1, st = { "01_CDR_2000" } },
+}
+
+function Guard.night_station(n: any): string?
+	for _, id in ipairs(n.st) do
+		if club_station_playable(id) then
+			return id
+		end
+	end
+	return nil
+end
+
+-- Radio do tema desta boate agora, se houver.
+function Guard.night_here(x: number, y: number): string?
+	local day, h = Guard.night_day, Guard.night_h
+	if day == nil or not Guard.im.on then
+		return nil
+	end
+	for _, n in ipairs(Guard.NIGHTS) do
+		if n.day == day and h >= n.from and h < n.to and (n.x - x) ^ 2 + (n.y - y) ^ 2 < 400.0 then
+			return Guard.night_station(n)
+		end
+	end
+	return nil
+end
+
+function Guard.blip_drop(n: any)
+	if n.blip == nil then
+		return
+	end
+	-- O jogo so tira o icone no turno do script que o criou: tenta de novo ate sumir.
+	local b = buffer.create(4)
+	buffer.writei32(b, 0, n.blip)
+	pcall(vise.native.call, "MAP::REMOVE_BLIP", "buf->", b)
+	n.tries = (n.tries or 0) + 1
+	if buffer.readi32(b, 0) == 0 or n.tries > 1800 then
+		n.blip, n.tries = nil, nil
+	end
+end
+
+function Guard.nights_step(dt: number)
+	Guard.nights_cd = (Guard.nights_cd or 3.0) - dt
+	local due = Guard.nights_cd <= 0.0
+	if due then
+		Guard.nights_cd = 1.0
+	end
+	local open = state.connected and mod_enabled and Guard.im.on and state.mission_active ~= true and not loading_screen_active
+	local day, h = Guard.night_day or -1, Guard.night_h or 0.0
+	if due and open then
+		local ok_d, dow = pcall(vise.native.call, "CLOCK::GET_CLOCK_DAY_OF_WEEK", "->i32")
+		local ok_h, hh = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+		if not (ok_d and ok_h and type(dow) == "number" and type(hh) == "number") then
+			return
+		end
+		day, h = dow, hh
+		if h < 6 then
+			day, h = (day + 6) % 7, h + 24
+		end
+		Guard.night_day, Guard.night_h = day, h
+	end
+	for i, n in ipairs(Guard.NIGHTS) do
+		local live = open and n.day == day and h >= n.from - 1 and h < n.to and #state.stations > 0
+			and Guard.night_station(n) ~= nil and not club_is_original(n.x, n.y, n.z)
+		if not live then
+			Guard.blip_drop(n)
+			if n.day ~= day then
+				n.told = nil
+			end
+		elseif due then
+			if n.blip == nil and not n.failed then
+				local ok, id = pcall(vise.native.call, "MAP::BLIP_ADD_FOR_COORDS", "u32,v3->i32", 0xDCE5CDF5, n.x, n.y, n.z) -- icone de boate do jogo
+				if ok and type(id) == "number" and id ~= 0 then
+					n.blip = id
+					local label = vise.joaat("VW_NOITE_" .. i)
+					pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,buf->b", label, make_nul_buf(n.name))
+					pcall(vise.native.call, "MAP::_BLIP_SET_TEXT_BY_HASH", "i32,u32->", id, label)
+				else
+					n.failed = true
+					vise.log("ViceWaves agenda: o jogo nao criou o icone de " .. n.place)
+				end
+			end
+			if not n.told and h >= n.from and h < n.to - 1 and not game_paused and not grid_open and not dialogue_active then
+				n.told = true
+				vise.log("ViceWaves agenda: " .. n.name .. " / " .. n.place)
+				emit_cmd({
+					action = "show_toast",
+					title = n.name,
+					subtitle = string.format("Hoje na %s, até as %dh. Está no mapa.", n.place, n.to % 24),
+					accent = "#ff4d94",
+				})
+				break -- um aviso por vez
+			end
+		end
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Boletim do tempo: a radio conta o que o roteiro do dia vai trazer. Uma vez de manha e outra pouco
+-- antes de o tempo virar. So fala do que vai acontecer mesmo: com o clima na mao do jogador, da
+-- musica ou da missao, ela fica quieta.
+-- ---------------------------------------------------------------------------
+Wx.TALK = { -- hora do roteiro e assunto (as mesmas horas de Wx.DAYS)
+	mormaco = { { 14.5, "perto_temporal" } },
+	passageira = { { 12.5, "perto_chuva" } },
+	noite_de_chuva = { { 20, "perto_chuva" } },
+	noite_de_neblina = { { 23, "perto_neblina" } },
+	furacao = { { 13.5, "perto_chuva" }, { 16.5, "perto_furacao" }, { 18.5, "fim_furacao" } },
+}
+Wx.MORNING_END = { cinza = 8.0, manha_de_neblina = 7.2 } -- nesses dias o tempo ja comeca fechado
+Wx.GAME_HOUR = 120.0 -- segundos de verdade em uma hora do jogo
+
+function Wx.talk_pick(kind: string, shift: number, h: number, told: any): (string?, number)
+	local morning = Wx.MORNING_END[kind] or 11.0
+	if not told.manha and h >= 5.3 and h < morning then
+		return "manha_" .. kind, (morning - h) * Wx.GAME_HOUR
+	end
+	for i, e in ipairs(Wx.TALK[kind] or {}) do
+		local lead = e[1] + shift - h
+		if not told[i] then
+			if e[2] == "fim_furacao" then
+				if lead <= -0.4 and lead > -1.3 then
+					return e[2], (lead + 1.3) * Wx.GAME_HOUR
+				end
+			elseif lead >= 0.55 and lead <= 1.4 then
+				return e[2], (lead - 0.3) * Wx.GAME_HOUR
+			end
+		end
+	end
+	return nil, 0.0
+end
+
+function Wx.talk_step(dt: number)
+	Wx.talk_cd = (Wx.talk_cd or 5.0) - dt
+	if Wx.talk_cd > 0.0 or Wx.diary == nil then
+		return
+	end
+	Wx.talk_cd = 1.0
+	local d = Wx.diary
+	local key = string.format("%s|%.2f", d.kind, d.shift)
+	if Wx.told == nil or Wx.told.key ~= key then
+		-- Fechou e abriu o jogo no mesmo dia: nao repete o que ja contou.
+		local ok, raw = pcall(vise.storage.get, "wx_told")
+		Wx.told = { key = key }
+		if ok and type(raw) == "string" and string.sub(raw, 1, #key + 1) == key .. "|" then
+			for _, k in ipairs(string.split(string.sub(raw, #key + 2), ",")) do
+				if k ~= "" then
+					Wx.told[tonumber(k) or k] = true
+				end
+			end
+		end
+	end
+	if not (state.connected and mod_enabled and Guard.im.on and Wx.boost and Wx.active and Wx.manual_preset == "" and Wx.spell == nil)
+		or state.mission_active == true or game_paused or dialogue_active or loading_screen_active
+		or not state.playing or state.paused or state.auto_paused or state.active_mode == "podcast"
+		or state.active_station == nil or active_club_station ~= nil or Wx.hud_hour < 0
+	then
+		return
+	end
+	local h = Wx.day_hour()
+	local topic, secs = Wx.talk_pick(d.kind, d.shift, h, Wx.told)
+	if topic == nil then
+		return
+	end
+	if (topic == "perto_chuva" or topic == "perto_temporal") and Wx.WET[Wx.cur_preset] then
+		return
+	end
+	if string.sub(topic, 1, 6) == "manha_" then
+		Wx.told.manha = true
+	else
+		for i, e in ipairs(Wx.TALK[d.kind]) do
+			if e[2] == topic then
+				Wx.told[i] = true
+			end
+		end
+	end
+	local list = {}
+	for k in pairs(Wx.told) do
+		if k ~= "key" then
+			table.insert(list, tostring(k))
+		end
+	end
+	pcall(vise.storage.set, "wx_told", key .. "|" .. table.concat(list, ","))
+	emit_cmd({ action = "weather_talk", topic = topic, secs = secs })
+	vise.log(string.format("ViceWaves boletim: %s (vale por %.0f s)", topic, secs))
+end
+
+function Guard.extras(dt: number)
+	for _, f in ipairs({ Guard.feel_step, Guard.nights_step, Wx.talk_step }) do
+		local ok, err = pcall(f, dt)
+		if not ok and Guard.extras_err ~= tostring(err) then
+			Guard.extras_err = tostring(err)
+			vise.log("ViceWaves aviso recuperado (extras): " .. Guard.extras_err)
+		end
+	end
+end
+
 local function poll_game_state(dt: number)
+	Guard.feel.src = nil
 	if last_select_req_timer > 0 then
 		last_select_req_timer = math.max(0.0, last_select_req_timer - dt)
 	end
@@ -5061,6 +5426,7 @@ local function poll_game_state(dt: number)
 			want_frontend_mute = true
 			want_world_mute = true
 			spatial_active = true
+			Guard.feel.src = "club"
 			spatial_acoustic_mode = 1 -- Nightclub PA DSP (sub-bass thump + hall acoustics)
 			local ckey = club_zone_key(matched_club)
 			local target_st = resolve_club_station_id(matched_club, ckey)
@@ -5523,6 +5889,7 @@ local function poll_game_state(dt: number)
 										want_frontend_mute = true
 										mute_entity_radio(last_radio_veh)
 									end
+									Guard.feel.src, Guard.feel.veh = "car", last_radio_veh
 									spatial_active = true
 									-- Som do carro ouvido de fora: varia conforme portas, porta-malas,
 									-- capota de conversivel e vidros quebrados.
@@ -6169,14 +6536,21 @@ local function handle_input()
 			accent = if mission_original_sound then "#22c55e" else "#f59e0b",
 		})
 	elseif key_pressed("E") then
-		Guard.im.on = not Guard.im.on
+		-- Tudo -> sem o controle tremer -> desligada -> tudo
+		if Guard.im.on and Guard.feel.tremor then
+			Guard.feel.tremor = false
+		else
+			Guard.im.on = not Guard.im.on
+			Guard.feel.tremor = Guard.im.on
+		end
 		vise.storage.set("imersao", Guard.im.on)
+		vise.storage.set("tremor", Guard.feel.tremor)
 		emit_cmd({
 			action = "show_toast",
 			title = "Imersao [E]",
-			subtitle = if Guard.im.on
-				then "Ligada: som de cada carro, vento, raio e batida no radio, rua vazia na chuva"
-				else "Desligada: som e ruas como antes",
+			subtitle = if not Guard.im.on then "Desligada: som e ruas como antes"
+				elseif Guard.feel.tremor then "Ligada: carros, vento, raio, boletim, agenda e controle no grave"
+				else "Ligada, mas sem o controle tremer",
 			accent = if Guard.im.on then "#22c55e" else "#94a3b8",
 		})
 	elseif key_pressed("K") then
@@ -6584,6 +6958,7 @@ vise.on_tick(function(dt: number)
 		log_tick_err("game_state", err_gs)
 	end
 
+	Guard.extras(dt)
 	local ok_rn, err_rn = pcall(Wx.tick, dt)
 	if not ok_rn then
 		log_tick_err("rain", err_rn)
@@ -6593,6 +6968,10 @@ end)
 vise.on_unload(function(reason: string)
 	-- nao deixa o clima preso em chuva se o mod descarregar
 	pcall(Wx.finish, "descarregou")
+	pcall(Guard.lights_back)
+	for _, n in ipairs(Guard.NIGHTS) do
+		pcall(Guard.blip_drop, n)
+	end
 	if game_paused_by_us then
 		-- nunca deixa o jogo em camera lenta se o mod descarregar com o F3 aberto
 		set_game_time_scale(1.0)
@@ -6661,4 +7040,4 @@ vise.on_unload(function(reason: string)
 	end
 end)
 
-vise.log("ViceWaves v0.7.8 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.8.0 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

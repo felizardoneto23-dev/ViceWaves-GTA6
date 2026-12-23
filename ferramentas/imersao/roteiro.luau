@@ -130,6 +130,9 @@
 		grid_open = true
 		G.keys = { E = true }
 		anda(0.1)
+		ok(Guard.im.on == true and Guard.feel.tremor == false and G.store["tremor"] == false, "a primeira E so tira o tremor")
+		G.keys = { E = true }
+		anda(0.1)
 		grid_open = false
 		ok(Guard.im.on == false and G.store["imersao"] == false, "a tecla E nao desligou")
 		anda(3)
@@ -140,7 +143,11 @@
 		G.speed = 3.0
 		anda(40)
 		ok(conta("car_crash", ini) == 0 and G.densities == a, "desligada e ainda mexeu")
-		Guard.im.on = true
+		grid_open = true
+		G.keys = { E = true }
+		anda(0.1)
+		grid_open = false
+		ok(Guard.im.on == true and Guard.feel.tremor == true, "a terceira E liga tudo de novo")
 		G.rain = 0.0
 		anda(60)
 	end
@@ -253,6 +260,304 @@
 		ok(#state.stations == 2 and #categories == 3, "radio removida continua na lista")
 		apply_wire_state(cab .. linha(3, "Tres", 1) .. "\n" .. linha(1, "Um", 1))
 		ok(state.stations[1].id == "03" and state.stations[2].id == "01", "ordem trocada nao chegou")
+	end
+
+	-- 9) Grave que se sente: controle e luz do carro.
+	do
+		local usos: any = {}
+		local luz, freio, farol = false, false, false
+		local function anota(nome: string, f: ((...any) -> ())?)
+			N[nome] = function(...)
+				usos[nome] = (usos[nome] or 0) + 1
+				if f ~= nil then f(...) end
+			end
+		end
+		local forte = 0
+		anota("PAD::SET_CONTROL_SHAKE", function(pad, ms, forca)
+			ok(pad == 0 and ms >= 40 and ms <= 120 and forca >= 15 and forca <= 125, "tremor fora do limite")
+			forte = forca
+		end)
+		anota("VEHICLE::SET_VEHICLE_INTERIORLIGHT", function(v, on) ok(v == "porta", "luz de outro carro"); luz = on end)
+		anota("VEHICLE::SET_VEHICLE_BRAKE_LIGHTS", function(v, on) ok(v == "porta", "freio de outro carro"); freio = on end)
+		anota("VEHICLE::_SET_VEHICLE_LIGHTS_FORCED_OFF", function(v, on) ok(v == "porta", "farol de outro carro"); farol = on end)
+		local mala = 0.0
+		N["VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO"] = function(_, d) return if d == 5 then mala else 0.0 end
+		N["ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS"] = function() return 0.0, -4.0, 0.0 end
+		G.veh, G.speed, G.wanted, G.sem_fone = "porta", 5.0, 0, true
+		state.volume = 1.0
+		N["AUDIO::_GET_ENTITY_RADIO_STATION"] = function() return 77 end
+		wheel_by_hash[77] = wheel_by_slot[3]
+		wheel_by_slot[3].station_id = "04"
+		state.active_station, state.paused, state.playing = "04", false, true
+		anda(4)
+		-- cada pancada do plugin, num ritmo qualquer
+		local prox, periodo, forca = 0.0, 0.5, 0.7
+		local acesas, antes = 0, false
+		local function festa(secs: number)
+			anda(secs, function(dt)
+				prox -= dt
+				if prox <= 0.0 then
+					prox += periodo
+					if Guard.feel.on then EV["vicewaves:kick"]({ n = 1, s = forca }) end
+				end
+				if luz and not antes then acesas += 1 end
+				antes = luz
+			end)
+		end
+		local function zera() table.clear(usos); acesas = 0 end
+		-- dirigindo: nada, mesmo com o porta-malas aberto
+		PAD.on, PAD.x, mala = true, 1.0, 1.0
+		zera(); festa(5)
+		ok(next(usos) == nil and not Guard.feel.on, "mexeu dirigindo")
+		-- desceu do carro parado, porta-malas fechado: nada
+		mala, G.speed, G.veh = 0.0, 0.0, nil
+		zera(); festa(5)
+		ok(Guard.feel.src == "car", "nao achou o som do carro da rua")
+		ok(next(usos) == nil and not Guard.feel.on, "mexeu com o porta-malas fechado")
+		-- abriu: controle e luz juntos com a batida
+		mala = 1.0
+		zera(); festa(10)
+		ok(Guard.feel.on and conta("feel", G.t - 11) == 1, "nao ligou a escuta do grave uma vez so")
+		ok((usos["PAD::SET_CONTROL_SHAKE"] or 0) >= 17, "controle nao tremeu: " .. tostring(usos["PAD::SET_CONTROL_SHAKE"]))
+		ok(acesas >= 9 and acesas <= 21, "piscadas em 10 s: " .. acesas)
+		ok(farol == false or Guard.feel.lit ~= nil, "farol preso")
+		-- som fraco treme menos
+		local perto = forte
+		forca = 0.2; festa(3)
+		ok(forte < perto, "de longe tremeu igual")
+		forca = 0.7
+		-- musica muito rapida: nunca mais de 2 piscadas por segundo
+		periodo = 0.19
+		zera(); festa(20)
+		ok(acesas <= 41, "piscou rapido demais: " .. acesas)
+		periodo = 0.5
+		-- de dia os farois ficam em paz
+		Wx.hud_hour, Wx.hud_poll = 12, 9.0
+		zera(); anda(1); festa(5)
+		ok(farol == false, "mexeu no farol de dia")
+		-- teclado: a luz pisca, o controle nao
+		PAD.x = 0.0
+		anda(130)
+		zera(); festa(5)
+		ok(usos["PAD::SET_CONTROL_SHAKE"] == nil and acesas > 3, "tremeu o controle largado na mesa")
+		PAD.x = 1.0
+		anda(1)
+		-- mira, tiro e policia: a vibracao e do jogo
+		for _, q in ipairs({ "PED::IS_PED_SHOOTING", "PED::IS_PED_IN_MELEE_COMBAT", "PLAYER::IS_PLAYER_FREE_AIMING" }) do
+			N[q] = function() return true end
+			zera(); festa(3)
+			ok(usos["PAD::SET_CONTROL_SHAKE"] == nil, "tremeu com " .. q)
+			N[q] = nil
+		end
+		G.wanted = 2
+		zera(); festa(3)
+		ok(usos["PAD::SET_CONTROL_SHAKE"] == nil, "tremeu com a policia atras")
+		G.wanted = 0
+		-- tudo que interrompe devolve as luzes na hora
+		for nome, liga in pairs({
+			missao = function(v) state.mission_active = v end,
+			conversa = function(v) dialogue_active = v end,
+			pausou = function(v) state.paused = v end,
+			fechou = function(v) mala = if v then 0.0 else 1.0 end,
+			saiu = function(v) G.speed = if v then 5.0 else 0.0 end,
+		}) do
+			festa(2)
+			ok(Guard.feel.on, nome .. ": a festa nao voltou")
+			if nome ~= "conversa" then
+				liga(true); anda(0.3); zera(); festa(2)
+				ok(not luz and not freio and not farol and Guard.feel.lit == nil, nome .. ": luz presa")
+				ok(next(usos) == nil, nome .. ": continuou mexendo")
+				liga(false)
+			end
+			anda(1)
+		end
+		-- so o tremor desligado
+		Guard.feel.tremor = false
+		zera(); festa(4)
+		ok(usos["PAD::SET_CONTROL_SHAKE"] == nil and acesas > 2, "a opcao sem tremor nao valeu")
+		Guard.feel.tremor = true
+		-- evento estranho nao derruba nada
+		for _, m in ipairs({ 1, "x", {}, { s = "a" }, { s = 0 / 0 } }) do EV["vicewaves:kick"](m); anda(0.05) end
+		-- descarregar no meio da piscada devolve o farol
+		Wx.hud_hour, Wx.hud_poll = 23, 9.0
+		anda(1)
+		EV["vicewaves:kick"]({ s = 0.9 }); anda(0.03)
+		ok(Guard.feel.lit == "porta" and farol == true and luz == true, "nao acendeu")
+		Guard.lights_back()
+		ok(farol == false and luz == false and freio == false, "descarregou com o farol apagado")
+		G.veh = "porta"
+		PAD.on = false
+		Wx.hud_poll = 0.0
+		anda(3)
+	end
+
+	-- 10) Boletim do tempo: cada fala uma vez, na hora certa e so do que vai acontecer mesmo.
+	do
+		local function dia(kind: string, shift: number, de: number, ate: number): any
+			local falou, told = {}, {}
+			local h = de
+			while h < ate do
+				local t, secs = Wx.talk_pick(kind, shift, h, told)
+				if t ~= nil then
+					ok(secs > 0 and secs < 1000, kind .. ": prazo " .. secs)
+					table.insert(falou, { t, h, secs })
+					if string.sub(t, 1, 6) == "manha_" then told.manha = true else
+						for i, e in ipairs(Wx.TALK[kind]) do if e[2] == t then told[i] = true end end
+					end
+				end
+				h += 1 / 120
+			end
+			return falou
+		end
+		for _, kind in ipairs(Wx.DAY_IDS) do
+			-- as horas do boletim existem no roteiro do dia
+			for _, e in ipairs(Wx.TALK[kind] or {}) do
+				local achou = false
+				for _, s in ipairs(Wx.DAYS[kind]) do achou = achou or s[1] == e[1] end
+				ok(achou, kind .. ": hora " .. e[1] .. " nao esta no roteiro")
+			end
+			for shift = -0.7, 0.9, 0.1 do
+				local falou = dia(kind, shift, 5.0, 29.0)
+				ok(#falou == 1 + #(Wx.TALK[kind] or {}), kind .. ": falou " .. #falou .. " vezes")
+				ok(falou[1][1] == "manha_" .. kind, kind .. ": a primeira fala nao foi a da manha")
+				Wx.diary = { kind = kind, shift = shift, last = "", last2 = "", dry_days = 0, calm_days = 0, dry = 0.0 }
+				for i, f in ipairs(falou) do
+					local fim = f[2] + f[3] / Wx.GAME_HOUR
+					local function seco(h: number): boolean
+						G_h = Wx.day_hour
+						Wx.day_hour = function() return h end
+						local g = Wx.script_goal(0.0)
+						Wx.day_hour = G_h
+						return not Wx.WET[g]
+					end
+					if f[1] == "perto_chuva" or f[1] == "perto_temporal" then
+						ok(seco(f[2]) and seco(fim), kind .. ": avisou de chuva ja chovendo")
+						ok(not seco(fim + 0.5), kind .. ": avisou e nao choveu")
+					end
+					if i > 1 then ok(f[2] - falou[i - 1][2] > 0.9, kind .. ": duas falas coladas") end
+				end
+			end
+		end
+		-- no jogo: liga, fala, nao repete, nem depois de fechar e abrir
+		G.speed = 20.0
+		state.active_station, state.playing, state.paused, state.active_mode = "04", true, false, "radio"
+		Wx.diary = { kind = "noite_de_chuva", shift = 0.0, last = "", last2 = "", dry_days = 0, calm_days = 0, dry = 0.0 }
+		Wx.told, Wx.boost, Wx.active, Wx.spell, Wx.manual_preset, Wx.cur_preset = nil, true, true, nil, "", "clear"
+		G.store["wx_told"] = nil
+		local function as(h: number, secs: number): number
+			local ini = G.t
+			anda(secs, function()
+				Wx.hud_hour, Wx.hud_min, Wx.hud_poll = h // 1, (h % 1) * 60, 9.0
+				Wx.last_clock_mins, Wx.last_dh = -1, nil
+				Wx.active, Wx.boost, Wx.spell = true, true, Wx.spell
+			end)
+			return conta("weather_talk", ini)
+		end
+		state.mission_active = true
+		ok(as(8, 5) == 0, "boletim na missao")
+		state.mission_active = false
+		Wx.active = true
+		ok(as(8, 10) == 1, "nao falou de manha")
+		ok(as(10, 5) == 0, "repetiu de manha")
+		Wx.told = nil
+		ok(as(10, 5) == 0, "abriu o jogo de novo e repetiu")
+		ok(as(15, 5) == 0, "falou fora de hora")
+		ok(as(19, 10) == 1, "nao avisou da chuva")
+		Wx.told = nil
+		ok(as(19.2, 5) == 0, "avisou da chuva duas vezes")
+		Wx.diary.kind = "praia"
+		Guard.im.on = false
+		ok(as(8, 5) == 0, "boletim com a imersao desligada")
+		Guard.im.on = true
+		state.active_mode = "podcast"
+		ok(as(8, 5) == 0, "boletim no podcast")
+		state.active_mode = "radio"
+		Wx.hud_poll = 0.0
+	end
+
+	-- 11) Agenda da balada: uma semana inteira.
+	do
+		local icones, criados, tirados, nomes = {}, 0, 0, 0
+		N["MAP::BLIP_ADD_FOR_COORDS"] = function(estilo, x) criados += 1; icones[criados] = x; ok(estilo == 0xDCE5CDF5, "icone errado"); return criados end
+		-- o jogo so deixa tirar de vez em quando (turno do script certo)
+		local turno = 0
+		N["MAP::REMOVE_BLIP"] = function(b)
+			turno += 1
+			if turno % 7 == 0 then icones[buffer.readi32(b, 0)] = nil; tirados += 1; buffer.writei32(b, 0, 0) end
+		end
+		N["MAP::_BLIP_SET_TEXT_BY_HASH"] = function() nomes += 1 end
+		local dow = 1
+		N["CLOCK::GET_CLOCK_DAY_OF_WEEK"] = function() return dow end
+		state.stations = {}
+		for _, id in ipairs({ "01_CDR_2000", "02_Rewind_80_90", "04_Afterhours", "06_Baile_da_Rua", "09_Balada_VIP", "10_Forro_e_Sertanejo", "13_Anime", "14_Leonida_305", "15_Forro" }) do
+			table.insert(state.stations, { id = id, is_live = false, track_count = 5, name = id, club = id == "09_Balada_VIP" })
+		end
+		local nine = { x = -676.77, y = 499.45, z = 2.86, station_id = "09_Balada_VIP", rotation = {}, schedule = {
+			{ days = { "sab" }, start_hour = 23, end_hour = 24, station_id = "13_Anime" },
+			{ days = { "dom" }, start_hour = 0, end_hour = 1, station_id = "13_Anime" },
+			{ start_hour = 22, end_hour = 2, station_id = "09_Balada_VIP" }, { start_hour = 2, end_hour = 22, station_id = "04_Afterhours" },
+		} }
+		local luv = { x = 2010.8, y = 1169.4, z = 2.1, station_id = "04_Afterhours", rotation = {}, schedule = {} }
+		local ini = G.t
+		local function hora(d: number, h: number)
+			dow, G.hour = d, h
+			anda(4.2)
+		end
+		local maximo = 0
+		for d = 1, 7 do
+			for h = (if d == 1 then 2 else 0), 23 do
+				hora(d % 7, h)
+				local vivos = 0
+				for _ in pairs(icones) do vivos += 1 end
+				maximo = math.max(maximo, vivos)
+				local q = resolve_club_station_id(nine :: any, "a")
+				local l = resolve_club_station_id(luv :: any, "b")
+				local esperado = if h >= 2 and h < 22 then "04_Afterhours" else "09_Balada_VIP"
+				if (d == 5 and h >= 22) or (d == 6 and h < 4) then esperado = "06_Baile_da_Rua" end
+				if (d == 6 and h == 23) or (d == 7 and h == 0) then esperado = "13_Anime" end
+				ok(q == esperado, string.format("dia %d %dh na nine: %s em vez de %s", d, h, q, esperado))
+				local latina = (d == 4 and h >= 21) or (d == 5 and h < 3)
+				local anos2000 = d == 7 and h >= 20
+				ok(l == (if latina then "14_Leonida_305" elseif anos2000 then "01_CDR_2000" else "04_Afterhours"), string.format("dia %d %dh na luv: %s", d, h, l))
+			end
+		end
+		hora(1, 12)
+		ok(criados == 6 and nomes == 6 and tirados == 6 and next(icones) == nil, string.format("icones: %d criados, %d tirados", criados, tirados))
+		ok(maximo <= 2, "icones demais no mapa: " .. maximo)
+		local avisos = 0
+		for _, e in G.cmds do if e.t >= ini and e.c.action == "show_toast" then avisos += 1 end end
+		ok(avisos == 6, "avisos na semana: " .. avisos)
+		-- missao tira o icone; depois ele volta; sem a radio do tema nao promete nada
+		hora(5, 23)
+		ok(next(icones) ~= nil, "sexta sem icone")
+		state.mission_active = true
+		anda(3)
+		ok(next(icones) == nil, "icone durante a missao")
+		state.mission_active = false
+		anda(3)
+		ok(next(icones) ~= nil, "o icone nao voltou")
+		hora(1, 12)
+		for i, st in ipairs(state.stations) do if st.id == "06_Baile_da_Rua" then st.track_count = 0 end end
+		hora(5, 23)
+		ok(next(icones) == nil and resolve_club_station_id(nine :: any, "a") == "09_Balada_VIP", "prometeu funk sem ter a radio")
+		-- desligada: tudo como antes
+		for i, st in ipairs(state.stations) do st.track_count = 5 end
+		Guard.im.on = false
+		anda(2)
+		ok(next(icones) == nil and resolve_club_station_id(nine :: any, "a") == "09_Balada_VIP", "agenda com a imersao desligada")
+		Guard.im.on = true
+		hora(1, 12)
+	end
+
+	-- 12) Peso: com tudo ligado, dirigindo e na rua.
+	do
+		G.veh, G.speed = "porta", 20.0
+		anda(3)
+		local cont, velho = 0, vise.native.call
+		vise.native.call = function(...) cont += 1; return velho(...) end
+		anda(10)
+		vise.native.call = velho
+		ok(cont / 600 < 34, "perguntas ao jogo por quadro: " .. cont / 600)
 	end
 
 	for _, l in G.logs do

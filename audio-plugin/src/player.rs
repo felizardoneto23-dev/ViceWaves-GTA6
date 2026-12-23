@@ -53,6 +53,55 @@ pub fn reset_live_beat() {
     LIVE_CLUB_BEAT.store(0, Ordering::Relaxed);
 }
 
+/// O grave que da para sentir (controle tremendo, luz do carro). So e calculado quando o Luau pede.
+static FEEL_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Contador de pancadas de grave (24 bits de cima) e a forca da ultima (0..255).
+static FEEL_KICK: AtomicU32 = AtomicU32::new(0);
+
+/// `(contador, forca 0..1)` da ultima pancada de grave, ja com distancia e parede no caminho.
+pub fn latest_kick() -> (u32, f32) {
+    let k = FEEL_KICK.load(Ordering::Relaxed);
+    (k >> 8, (k & 0xFF) as f32 / 255.0)
+}
+
+/// Ouve a saida pronta da musica e conta cada pancada do bumbo.
+#[derive(Default)]
+struct Feel {
+    lp: (f32, f32),
+    fast: f32,
+    slow: f32,
+    armed: bool,
+    rest: u32,
+}
+
+impl Feel {
+    const FLOOR: f32 = 0.018;
+
+    #[inline]
+    fn hear(&mut self, l: f32, r: f32, sr: f32) {
+        if !FEEL_ON.load(Ordering::Relaxed) {
+            return;
+        }
+        let a = (core::f32::consts::TAU * 110.0 / sr).min(0.5);
+        self.lp.0 += a * (0.5 * (l + r) - self.lp.0);
+        self.lp.1 += a * (self.lp.0 - self.lp.1);
+        let v = self.lp.1.abs();
+        let tau = if v > self.fast { 0.005 } else { 0.080 };
+        self.fast += (v - self.fast) / (tau * sr);
+        self.slow += (self.fast - self.slow) / (0.40 * sr);
+        self.rest = self.rest.saturating_sub(1);
+        if self.fast < self.slow * 1.05 {
+            self.armed = true;
+        } else if self.armed && self.rest == 0 && self.fast > self.slow * 1.30 && self.fast > Self::FLOOR {
+            self.armed = false;
+            self.rest = (0.18 * sr) as u32;
+            let force = ((self.fast * 3.2).clamp(0.0, 1.0) * 255.0) as u32;
+            let n = (FEEL_KICK.load(Ordering::Relaxed) >> 8).wrapping_add(1);
+            FEEL_KICK.store((n << 8) | force, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Maps a ViceWaves station ID to a NINE1NINE lighting vibe code:
 /// `1 = Anime/Miku`, `2 = VIP/Verde+Azul`, `3 = Afterhours`, `4 = Baile Funk`, `0 = Default`.
 fn classify_club_station_vibe(station_id: &str) -> u32 {
@@ -1201,6 +1250,18 @@ fn station_isolates_dj_cast(stations_dir: &Path, st: &Station) -> bool {
     )
 }
 
+/// Radios que nunca recebem o boletim do tempo: podcast, ao vivo, classica, foco e as de elenco proprio.
+fn refuses_bulletin(stations_dir: &Path, st: &Station) -> bool {
+    st.mode != StationMode::Radio
+        || st.is_live
+        || st.club
+        || stations_dir.join(&st.id).join("vinhetas").join(".exclusive").exists()
+        || matches!(
+            st.id.as_str(),
+            "12_MPBrazil" | "16_Samba_e_Pagode" | "18_Sinfonia_do_Abismo" | "07_Modo_Foco"
+        )
+}
+
 /// Returns `true` when DJ vinhetas are allowed for the current playback mode.
 /// Personal listening (`CarCabin = 0`, `Headphones = 5`) allows DJ voices.
 /// Nightclubs (`in_club`, `ClubPA = 1`) and world/venue speakers (`2..=4`) play non-stop music.
@@ -2231,6 +2292,7 @@ struct SpatialSource<S> {
     beat_air_env: f32,
     beat_pulse: f32,
     beat_decim: u16,
+    feel: Feel,
     beat_was_club: bool,
 }
 
@@ -2339,6 +2401,7 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             beat_air_env: 0.0,
             beat_pulse: 0.0,
             beat_decim: 0,
+            feel: Feel::default(),
             beat_was_club: false,
         }
     }
@@ -3321,6 +3384,9 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             self.alpha_r = 1.0;
             let out_l = soft_limit(norm_l * self.smooth_gain);
             let out_r = soft_limit(norm_r * self.smooth_gain);
+            if self.sidechain_ctrl.is_some() {
+                self.feel.hear(out_l, out_r, sr_f);
+            }
             self.pending_right = Some(out_r);
             return Some(out_l);
         }
@@ -3368,6 +3434,9 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
 
         let out_l = soft_limit(src_l * gain_l * self.smooth_gain);
         let out_r = soft_limit(src_r * gain_r * self.smooth_gain);
+        if self.sidechain_ctrl.is_some() {
+            self.feel.hear(out_l, out_r, sr_f);
+        }
         self.pending_right = Some(out_r);
         Some(out_l)
     }
@@ -3608,6 +3677,21 @@ pub enum PlayerCmd {
     /// Radio de um carro vizinho (NPC): `key` identifica o carro, para ele manter a mesma estacao.
     NeighborPlay {
         key: String,
+        /// Onde o carro esta: cada regiao ouve mais um tipo de radio.
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+    },
+    /// Liga a escuta do grave (`latest_kick`); desligada, ela nao custa nada.
+    Feel {
+        on: bool,
+    },
+    /// Boletim do tempo: a locutora fala na primeira brecha, se ainda valer em `secs` segundos.
+    WeatherTalk {
+        topic: String,
+        #[serde(default)]
+        secs: f32,
     },
     /// O carro bateu (`force` de 0 a 1): o radio chia por um instante.
     CarCrash {
@@ -3901,6 +3985,10 @@ struct EngineState {
     neighbor_memory: HashMap<String, (usize, usize)>,
     neighbor_stop_at: Option<f64>,
     neighbor_last_cmd: f64,
+    neighbor_at: Option<(f32, f32)>,
+    /// Boletim do tempo esperando uma brecha: assunto e ate quando ele ainda e verdade.
+    pending_talk: Option<(String, f64)>,
+    last_talk: &'static str,
     queued_smart_scene: Option<PendingSmartScene>,
     chase_escaped_at_secs: f64,
     /// Quando a fala do DJ foi interrompida por sair do carro (radio em pausa automatica).
@@ -4133,6 +4221,9 @@ impl EngineState {
             neighbor_memory: HashMap::new(),
             neighbor_stop_at: None,
             neighbor_last_cmd: 0.0,
+            neighbor_at: None,
+            pending_talk: None,
+            last_talk: "",
             queued_smart_scene: None,
             chase_escaped_at_secs: -999.0,
             voice_paused_at_secs: None,
@@ -4756,14 +4847,23 @@ impl EngineState {
             .iter()
             .enumerate()
             .filter(|(i, s)| {
-                s.mode == StationMode::Radio && !s.club && !s.tracks.is_empty() && Some(*i) != self.active_station_idx
+                s.mode == StationMode::Radio && !s.club && !s.is_live && !s.tracks.is_empty() && Some(*i) != self.active_station_idx
             })
             .map(|(i, _)| i)
             .collect();
         if cands.is_empty() {
             return None;
         }
-        let si = cands[(xorshift64(&mut self.rng_state) % cands.len() as u64) as usize];
+        // O som do lugar quase sempre; de vez em quando, qualquer um.
+        let local: Vec<usize> = match self.neighbor_at {
+            Some((x, y)) if xorshift64(&mut self.rng_state) % 100 < crate::regions::LOCAL_SHARE => crate::regions::taste(x, y)
+                .iter()
+                .filter_map(|id| cands.iter().copied().find(|&i| self.stations[i].id == *id))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let from = if local.is_empty() { &cands } else { &local };
+        let si = from[(xorshift64(&mut self.rng_state) % from.len() as u64) as usize];
         let ti = (xorshift64(&mut self.rng_state) % self.stations[si].tracks.len() as u64) as usize;
         if self.neighbor_memory.len() > 64 {
             self.neighbor_memory.clear();
@@ -5441,6 +5541,53 @@ impl EngineState {
         true
     }
 
+    /// Boletim do tempo por cima da musica, com as mesmas regras de silencio do DJ.
+    fn start_forecast(&mut self, sidx: usize, topic: &str) -> bool {
+        if self.dj_must_stay_quiet()
+            || !self.dj_enabled
+            || self.volume <= 0.001
+            || self.game_ctx.wanted > 0
+            || self.stations.get(sidx).is_none_or(|st| refuses_bulletin(&self.stations_dir, st))
+            || !self.ensure_audio_device()
+        {
+            return false;
+        }
+        let roll = xorshift64(&mut self.rng_state);
+        let Some((path, name)) = crate::forecast::pick(&self.stations_dir, topic, roll, self.last_talk) else {
+            self.pending_talk = None; // assunto sem fala ou disco cheio: nao fica tentando
+            return false;
+        };
+        let (Ok(decoder), Some(handle)) = (Self::open_decoder_safe(&path), self.stream_handle.as_ref()) else {
+            return false;
+        };
+        let known_dur = decoder.total_duration().map(|d| d.as_secs_f64()).filter(|&d| d > 0.5).unwrap_or(7.0);
+        let Ok(v_sink) = Sink::try_new(handle) else {
+            return false;
+        };
+        let voice_gain = self.voice_gain_for(&path);
+        v_sink.append(
+            SpatialSource::new(decoder.convert_samples::<f32>(), Arc::clone(&self.vinheta_spatial), 0.0, known_dur, false)
+                .with_static_gain(voice_gain),
+        );
+        v_sink.set_volume(self.effective_volume());
+        v_sink.play();
+        self.last_talk = name;
+        self.last_any_vinheta_secs = self.now_secs();
+        self.vinheta_triggered_for_track = true;
+        self.songs_since_vinheta = 0;
+        self.vinheta_sink = Some(v_sink);
+        self.vinheta_duration = known_dur;
+        self.active_vinheta_clip_idx = None;
+        self.vinheta_is_podcast_intro = false;
+        self.vinheta_handover_started = false;
+        self.vinheta_title = "[Boletim do tempo]".to_string();
+        self.music_dj_duck = 0.26;
+        self.forced_next_track = None;
+        self.waiting_next_track_for_vinheta = false;
+        self.soften_voice_entry();
+        true
+    }
+
     fn start_radio_vinheta_contextual(&mut self, sidx: usize, require_specific: bool, duck_level: f32) -> bool {
         if self.dj_must_stay_quiet() {
             return false;
@@ -5565,6 +5712,21 @@ impl EngineState {
             let elapsed = self.current_elapsed();
             let rem = (self.current_duration - elapsed).max(0.0);
             let now = self.now_secs();
+
+            // Boletim do tempo: na primeira brecha, enquanto ainda for verdade.
+            if let Some((topic, until)) = self.pending_talk.clone() {
+                if now > until {
+                    self.pending_talk = None;
+                } else if self.current_duration >= 30.0
+                    && elapsed >= 6.0
+                    && rem >= 14.0
+                    && now - self.last_any_vinheta_secs >= 20.0
+                    && self.start_forecast(sidx, &topic)
+                {
+                    self.pending_talk = None;
+                    return true;
+                }
+            }
 
             // Escapou da policia: comenta agora, por cima da musica; passou da hora, esquece.
             if self.queued_smart_scene == Some(PendingSmartScene::ChaseEscaped) {
@@ -7564,7 +7726,13 @@ impl EngineState {
                     self.render_custom_toast("ViceWaves [I]", msg, Some(accent));
                 }
             }
-            PlayerCmd::NeighborPlay { key } => {
+            PlayerCmd::Feel { on } => FEEL_ON.store(on, Ordering::Relaxed),
+            PlayerCmd::WeatherTalk { topic, secs } => {
+                self.pending_talk = (secs.is_finite() && secs > 0.0 && !topic.is_empty())
+                    .then(|| (topic, self.now_secs() + f64::from(secs.min(600.0))));
+            }
+            PlayerCmd::NeighborPlay { key, x, y } => {
+                self.neighbor_at = x.zip(y);
                 if !self.mod_enabled {
                     self.neighbor_sink = None;
                     self.neighbor_key = None;
@@ -10306,6 +10474,96 @@ mod tests {
         );
         drop(src);
         assert_eq!(latest_live_beat(), (0.0, 0.0, 0.0));
+    }
+
+    /// Uma batida de 120 BPM vira uma pancada por batida; musica sem bumbo e escuta desligada, nenhuma.
+    #[test]
+    fn kick_counter_follows_the_bass_you_hear() {
+        let _guard = LIVE_BEAT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sr = 48_000u32;
+        let run = |gain: f32, mode: u8, muffle: f32, music: bool, vol: f32| {
+            let secs = 6usize;
+            let mut data = Vec::new();
+            let mut seed = 7u32;
+            for i in 0..sr as usize * secs {
+                let t = i as f32 / sr as f32;
+                let phase = (i % (sr as usize / 2)) as f32 / sr as f32;
+                let kick = if music { (std::f32::consts::TAU * 58.0 * t).sin() * (-phase * 11.0).exp() * 0.75 } else { 0.0 };
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let hiss = (seed >> 16) as f32 / 65_536.0 - 0.5;
+                let s = (kick + (std::f32::consts::TAU * 440.0 * t).sin() * 0.12 + hiss * 0.05) * vol;
+                data.extend([s, s]);
+            }
+            let ctrl = Arc::new(SpatialControl::new());
+            ctrl.set_full(0.0, muffle, gain, mode, 0.0);
+            let mut src = SpatialSource::new(VecStereoSource::new(data, sr), ctrl, 0.0, 60.0, false)
+                .with_sidechain(Arc::new(SpatialControl::new()));
+            src.static_gain = true;
+            let before = latest_kick().0;
+            src.for_each(drop);
+            let (n, force) = latest_kick();
+            (n.wrapping_sub(before) & 0xFF_FFFF, force)
+        };
+        FEEL_ON.store(false, Ordering::Relaxed);
+        assert_eq!(run(1.0, 1, 0.0, true, 1.0).0, 0, "desligada e contou");
+        FEEL_ON.store(true, Ordering::Relaxed);
+        for (mode, muffle) in [(1u8, 0.0f32), (1, 0.6), (0, 0.0), (0, 0.4)] {
+            let (n, near) = run(1.0, mode, muffle, true, 1.0);
+            assert!((10..=13).contains(&n), "modo {mode} abafado {muffle}: {n} pancadas em 12 batidas");
+            let (_, far) = run(0.35, mode, muffle, true, 1.0);
+            assert!(near > 0.12 && far < near * 0.8, "modo {mode}: perto {near} longe {far}");
+        }
+        assert_eq!(run(0.02, 1, 0.0, true, 1.0).0, 0, "quase sem som e ainda tremeu");
+        assert!(run(1.0, 1, 0.0, false, 1.0).0 <= 1, "sem bumbo e tremeu");
+        FEEL_ON.store(false, Ordering::Relaxed);
+    }
+
+    /// O som do lugar aparece na maioria dos carros, e o resto continua variado.
+    #[test]
+    fn neighbor_cars_play_the_sound_of_the_place() {
+        let tmp = std::env::temp_dir().join(format!("vw_regiao_{}", std::process::id()));
+        for st in ["04_Afterhours", "06_Baile_da_Rua", "10_Forro_e_Sertanejo", "13_Anime", "14_Leonida_305", "18_Sinfonia_do_Abismo"] {
+            let d = tmp.join(st);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("station.ini"), "name = X\nmode = radio\n").unwrap();
+            std::fs::write(d.join("A - B.wav"), b"x").unwrap();
+        }
+        let mut e = EngineState::new(tmp.clone(), tmp.clone());
+        assert!(e.stations.len() >= 6);
+        let mut share = |at: Option<(f32, f32)>, id: &str| {
+            e.neighbor_at = at;
+            let mut hits = 0;
+            for i in 0..2000 {
+                let (si, _) = e.neighbor_pick(&format!("{at:?}{i}")).unwrap();
+                hits += usize::from(e.stations[si].id == id);
+            }
+            hits as f32 / 2000.0
+        };
+        assert!(share(Some((-3870.0, 4975.0)), "10_Forro_e_Sertanejo") > 0.6);
+        assert!(share(Some((-1700.0, -2500.0)), "06_Baile_da_Rua") > 0.6);
+        assert!(share(Some((-1700.0, 500.0)), "14_Leonida_305") > 0.45);
+        let any = share(None, "13_Anime");
+        assert!((0.10..0.24).contains(&any), "{any}");
+        let rare = share(Some((-3870.0, 4975.0)), "13_Anime");
+        assert!((0.01..0.12).contains(&rare), "sumiu a variedade: {rare}");
+        // O mesmo carro nao troca de musica quando muda de bairro.
+        e.neighbor_at = Some((-3870.0, 4975.0));
+        let a = e.neighbor_pick("fusca");
+        e.neighbor_at = Some((1400.0, 600.0));
+        assert_eq!(a, e.neighbor_pick("fusca"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn new_commands_from_the_script_are_understood() {
+        let c: PlayerCmd = serde_json::from_str(r#"{"action":"neighbor_play","key":"a1","x":-100.5,"y":20}"#).unwrap();
+        assert!(matches!(c, PlayerCmd::NeighborPlay { x: Some(x), y: Some(y), .. } if x == -100.5 && y == 20.0));
+        let c: PlayerCmd = serde_json::from_str(r#"{"action":"neighbor_play","key":"a1"}"#).unwrap();
+        assert!(matches!(c, PlayerCmd::NeighborPlay { x: None, .. }));
+        let c: PlayerCmd = serde_json::from_str(r#"{"action":"feel","on":true}"#).unwrap();
+        assert!(matches!(c, PlayerCmd::Feel { on: true }));
+        let c: PlayerCmd = serde_json::from_str(r#"{"action":"weather_talk","topic":"perto_chuva","secs":90}"#).unwrap();
+        assert!(matches!(c, PlayerCmd::WeatherTalk { ref topic, secs } if topic == "perto_chuva" && secs == 90.0));
     }
 
     #[test]

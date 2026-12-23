@@ -26,7 +26,7 @@ N = {
 	["VEHICLE::IS_VEHICLE_ON_ALL_WHEELS"] = function() return true end,
 	["VEHICLE::ARE_ALL_VEHICLE_WINDOWS_INTACT"] = function() return true end,
 	["AUDIO::GET_PLAYER_RADIO_STATION_INDEX"] = function() return if G.radio_on then G.idx else 255 end,
-	["AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON"] = function() return G.radio_on end,
+	["AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON"] = function() return G.radio_on and not (G.sem_fone and G.veh == nil) end,
 	["AUDIO::_GET_ENTITY_RADIO_IS_ON"] = function() return G.radio_on end,
 	["AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS"] = function() return 17 end,
 	["CAMERA::IS_GAMEPLAY_CAM_RENDERING"] = function() return true end,
@@ -48,6 +48,8 @@ function solto(): any
 	return setmetatable({}, { __index = function() return nada end })
 end
 on_tick, on_unload = nil, nil
+EV = {} -- quem escuta cada evento
+PAD = { on = false, x = 0.0 }
 vise = {
 	log = function(s) table.insert(G.logs, { G.t, s }) end,
 	joaat = function(s)
@@ -57,10 +59,10 @@ vise = {
 	end,
 	storage = { get = function(k) return G.store[k] end, set = function(k, v) G.store[k] = v end },
 	on_tick = function(f) on_tick = f end, on_unload = function(f) on_unload = f end,
-	events = { emit = function(_, c) table.insert(G.cmds, { t = G.t, c = c }) end, on = nada },
+	events = { emit = function(_, c) table.insert(G.cmds, { t = G.t, c = c }) end, on = function(n, f) EV[n] = f end },
 	input = {
 		just_pressed = function(k) return G.keys[k] == true end, is_down = function() return false end,
-		pad_connected = function() return false end, pad_just_pressed = function() return false end, pad_is_down = function() return false end,
+		pad_connected = function() return PAD.on end, pad_axis = function() return PAD.x end, pad_just_pressed = function() return false end, pad_is_down = function() return false end,
 	},
 	memory = solto(), ui = solto(), ini = solto(), mm = solto(),
 	native = {

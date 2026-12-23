@@ -11,6 +11,8 @@
 //! * automatic audio-engine restarts are bounded by [`RestartLimiter`] (no restart loop).
 
 pub mod bridge;
+mod forecast;
+mod regions;
 pub mod mood;
 pub mod native_meta;
 pub mod player;
@@ -44,9 +46,11 @@ const PLUGIN_AUTHOR: &[u8] = b"ViceWaves";
 
 const EVENT_CMD: &str = "vicewaves:cmd";
 const EVENT_BEAT: &str = "vicewaves:beat";
+const EVENT_KICK: &str = "vicewaves:kick";
 const EVENT_CLUB_LIGHTS: &str = "vicewaves:club_lights";
 
 static BEAT_TICK: AtomicU32 = AtomicU32::new(0);
+static LAST_KICK: AtomicU32 = AtomicU32::new(0);
 static BEAT_WAS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Max automatic engine restarts inside [`RESTART_WINDOW`] before giving up (until reload).
@@ -436,6 +440,22 @@ extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
         }
 
         if has_events {
+            // Uma mensagem por pancada de grave (umas duas por segundo), e so com a escuta ligada.
+            let (kicks, force) = player::latest_kick();
+            if LAST_KICK.swap(kicks, Ordering::Relaxed) != kicks {
+                let kjson = format!("{{\"n\":{kicks},\"s\":{force:.3}}}");
+                unsafe {
+                    let host13 = &*(host_ptr as *const ViseHostApiV13);
+                    if let Some(emit) = host13.emit_event {
+                        emit(
+                            host13.v11.ctx,
+                            ViseStrView::from_str_borrowed(EVENT_KICK),
+                            ViseStrView::from_str_borrowed(&kjson),
+                            VISE_EVENT_EMIT_DEFERRED | VISE_EVENT_EMIT_EXCLUDE_SELF,
+                        );
+                    }
+                }
+            }
             if BEAT_TICK.fetch_add(1, Ordering::Relaxed) % 2 == 0 {
                 let (bass, air, beat) = player::latest_live_beat();
                 let active = bass > 0.005 || air > 0.005 || beat > 0.005;
