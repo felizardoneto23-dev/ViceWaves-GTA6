@@ -162,12 +162,24 @@
 			G.veh, G.classe, G.maxima, G.body, G.speed = nome, classe, maxima, corpo, kmh / 3.6
 			anda(4)
 		end
+		-- de fabrica: igual ao jogo, todo carro com o mesmo som limpo por dentro
+		for _, c in ipairs({ { "fusca", 1, 30 }, { "suv", 2, 45 }, { "moto", 8, 60 } }) do
+			entra(c[1], c[2], c[3], 1.0, 40)
+			ok(duck().native_hpf == 0 and duck().native_lpf == 0 and duck().eq0_db == 0 and duck().reverb == 0, c[1] .. " mudou o som sem o jogador pedir")
+		end
+		grid_open = true
+		G.keys = { V = true }
+		anda(0.1)
+		grid_open = false
+		ok(Guard.voices == true and G.store["som_por_carro"] == true, "a tecla V nao ligou o som de cada carro")
+		G.veh = nil
+		anda(1)
 		entra("fusca", 1, 30, 1.0, 40)
 		ok(duck().native_hpf == 150 and duck().native_lpf == 7000, "carro fuleiro com som bom")
 		entra("suv", 2, 45, 1.0, 40)
-		ok(duck().native_hpf == 0 and duck().eq0_hz == 62 and duck().eq0_db == 4.0, "SUV sem grave")
+		ok(duck().native_hpf <= 40 and duck().eq0_hz == 62 and duck().eq0_db == 4.0, "SUV sem grave")
 		entra("sedan", 1, 45, 1.0, 40)
-		ok(duck().native_hpf == 0 and duck().eq0_db == 0.0, "carro comum mudou de som")
+		ok(duck().native_hpf == 40 and duck().eq0_db == 0.0, "carro comum mudou de som")
 		ok(ult("car_wear") == nil or (ult("car_wear").wind == 0 and ult("car_wear").rattle == 0), "vento em carro fechado")
 		entra("moto", 8, 60, 1.0, 180)
 		ok(ult("car_wear") ~= nil and ult("car_wear").wind > 0.9, "moto a 180 sem vento")
@@ -203,7 +215,7 @@
 		anda(5)
 		ok(ult("car_wear").wind == 0 and ult("car_wear").rattle == 0, "a pe com som de carro")
 		-- desligada: som de sempre
-		Guard.im.on = false
+		Guard.im.on, Guard.voices = false, false
 		entra("fusca", 1, 30, 0.1, 200)
 		ok(duck().native_hpf == 0 and ult("car_wear").rattle == 0, "desligada e ainda mexe no som do carro")
 		Guard.im.on = true
@@ -221,7 +233,7 @@
 
 	-- 8) Leveza sem perder resposta: porta aberta aparece em 0,1 s, e a lista de radios acompanha mudancas.
 	do
-		entra_porta = 0.0
+		entra_porta, Guard.voices = 0.0, true
 		N["VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO"] = function(_, d) return if d == 5 then entra_porta else 0.0 end
 		G.veh, G.speed, G.classe, G.body = "porta", 0.0, 1, 1.0
 		anda(2)
@@ -230,7 +242,7 @@
 		entra_porta = 1.0
 		anda(0.1)
 		ok(state.veh_openness("porta") > 0.8 and duck().reverb < 0.005, "a porta demorou a valer")
-		entra_porta = 0.0
+		entra_porta, Guard.voices = 0.0, false
 		anda(0.1)
 		ok(state.veh_openness("porta") == 0.0, "a porta fechou e o mod nao viu")
 		-- cada carro tem as suas portas, mesmo perguntando de varios ao mesmo tempo
@@ -655,6 +667,115 @@
 		ok(duck().native_lpf == 4200 and duck().native_hpf == 180 and duck().eq0_db == 3 and #G.store["caixinha"] == 8, "a F10 nao soa como a caixinha")
 		ok(duck().factor > 0.78, "F10 baixa de perto: " .. duck().factor)
 		portable_emitter = nil
+		-- Pegar um carro que vinha tocando: continua na mesma radio. Cada carro com a sua.
+		local velho77, velho78 = wheel_by_slot[3], wheel_by_slot[4]
+		wheel_by_slot[3] = { station_id = "04", stock_hash = 77 } :: any
+		wheel_by_slot[4] = { station_id = "06", stock_hash = 78 } :: any
+		wheel_by_slot[5] = { station_id = "10", stock_hash = 79 } :: any
+		for i = 3, 5 do wheel_by_hash[74 + i] = wheel_by_slot[i] end
+		local no_jogo = { npc1 = 77, npc2 = 77, npc3 = 79 }
+		local onde = { npc1 = { 3, 0 }, npc2 = { 40, 0 }, npc3 = { 80, 0 } }
+		local ox, oy = G.x, G.y
+		N["ENTITY::GET_ENTITY_COORDS"] = function(h)
+			if onde[h] then return ox + onde[h][1], oy + onde[h][2], G.z end
+			return G.x, G.y, G.z
+		end
+		N["AUDIO::_GET_ENTITY_RADIO_STATION"] = function(h) return no_jogo[h] or 0 end
+		local aceita, trocas = true, 0
+		N["AUDIO::_CHANGE_ENTITY_RADIO_STATION"] = function(h, hash)
+			trocas += 1
+			if aceita then no_jogo[h] = hash end
+			return aceita
+		end
+		G.idx, G.radio_on, G.sem_fone = 255, true, true
+		local tocando = {} -- o que o plugin escolheu para cada carro da rua
+		local escolha = { a1 = "06", a2 = "10", a3 = "10" }
+		local function cidade(secs: number)
+			anda(secs, function(dt)
+				vez -= dt
+				if vez <= 0 then
+					vez = 0.1
+					local t = {}
+					for h, id in pairs({ npc1 = "a1", npc2 = "a2", npc3 = "a3" }) do
+						table.insert(t, linha(ox + onde[h][1], oy + onde[h][2], no_jogo[h], 1, 0, -6, 500, id))
+					end
+					local np = ult("neighbor_play")
+					local k = if np ~= nil and escolha[np.key] then np.key else ""
+					if k ~= "" and tocando[k] == nil then tocando[k] = np.station or escolha[k] end
+					EV["vicewaves:cars"]({ c = table.concat(t, ";"), k = k, s = tocando[k] or "" })
+				end
+			end)
+		end
+		local function perto_de(h: string) G.x, G.y = ox + onde[h][1] - 3, oy end
+		local function sel(): any local c = ult("select") return c and c.station end
+		local function pega(h: string)
+			state.active_station, state.paused = nil, false
+			G.x, G.y = ox + onde[h][1], oy
+			G.veh = h
+			cidade(2)
+			state.active_station = sel()
+			cidade(1)
+		end
+		for volta = 1, 2 do
+			aceita = volta == 1 -- na segunda volta o jogo recusa trocar a estacao
+			trocas, tocando, Guard.heard, Guard.keep = 0, {}, {}, {}
+			no_jogo.npc1, no_jogo.npc2, no_jogo.npc3 = 77, 77, 79
+			G.veh, last_radio_veh, state.active_station = nil, nil, nil
+			perto_de("npc1")
+			cidade(3)
+			ok(tocando.a1 == "06", "o carro 1 nao tocou na rua")
+			pega("npc1")
+			ok(sel() == "06" and trocas == 1, "volta " .. volta .. ": ouvi 06 na rua, entrei e tocou " .. tostring(sel()))
+			-- sai: continua a mesma, abafada; volta: a mesma
+			G.veh = nil
+			G.x -= 3
+			cidade(3)
+			ok(duck().acoustic_mode == 6 and sel() == "06" and duck().auto_pause == false, "volta " .. volta .. ": sai do carro e a radio mudou para " .. tostring(sel()))
+			G.veh = "npc1"
+			cidade(2)
+			ok(sel() == "06", "voltei para o mesmo carro e trocou")
+			-- outro carro: a radio DELE, nunca a do primeiro
+			G.veh, state.active_station = nil, nil
+			perto_de("npc2")
+			last_radio_veh = nil
+			cidade(4)
+			pega("npc2")
+			ok(sel() == "10", "volta " .. volta .. ": o carro 2 era 10 e tocou " .. tostring(sel()))
+			-- de volta ao primeiro, que ficou ligado: na rua ja e a radio que ele tinha
+			G.veh, state.active_station = nil, nil
+			perto_de("npc1")
+			last_radio_veh = nil
+			local ini1 = G.t
+			cidade(4)
+			local np = ult("neighbor_play")
+			ok(conta("neighbor_play", ini1) >= 1 and np.key == "a1" and np.station == "06", "volta " .. volta .. ": o carro que eu larguei virou " .. tostring(np and np.station))
+			pega("npc1")
+			ok(sel() == "06", "voltei ao carro 1 e tocou " .. tostring(sel()))
+			-- a roda continua mandando
+			no_jogo.npc1 = 79
+			cidade(1)
+			ok(sel() == "10", "girei a roda e nao trocou: " .. tostring(sel()))
+			state.active_station = "10"
+			-- carro que nunca foi ouvido: a radio do jogo, sem mexer
+			local antes_t = trocas
+			G.veh, state.active_station = nil, nil
+			Guard.heard["a3"] = nil
+			pega("npc3")
+			ok(sel() == "10" and trocas == antes_t, "mexeu na radio de um carro que ninguem ouviu")
+		end
+		-- em missao nao troca a estacao do carro
+		G.veh, last_radio_veh, state.active_station = nil, nil, nil
+		no_jogo.npc1, Guard.keep = 77, {}
+		Guard.heard["a1"] = { "06", 77 }
+		state.mission_active = true
+		trocas = 0
+		pega("npc1")
+		ok(trocas == 0 and sel() == "04", "mexeu no radio do carro em missao")
+		state.mission_active = false
+		G.x, G.y, G.idx = ox, oy, 3
+		wheel_by_slot[3], wheel_by_slot[4], wheel_by_slot[5] = velho77, velho78, nil
+		wheel_by_hash[78], wheel_by_hash[79] = nil, nil
+		N["AUDIO::_CHANGE_ENTITY_RADIO_STATION"] = nil
 		N["ENTITY::GET_ENTITY_COORDS"], N["AUDIO::_GET_ENTITY_RADIO_STATION"] = coords, est
 		wheel_by_hash[77] = nil
 		G.sem_fone, G.radio_on = nil, true

@@ -920,6 +920,8 @@ pub struct HeaderRenderArgs<'a> {
     pub mod_enabled: bool,
     pub car_only: bool,
     pub mission_original_sound: bool,
+    /// [V]: cada carro com seu som (falso = igual ao jogo).
+    pub car_voices: bool,
     /// Modo da roda do carro (tecla Q): "quatro", "todas", "original" ou "mundo".
     pub wheel_mode: &'a str,
     pub active_is_live: bool,
@@ -1021,19 +1023,20 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     }
 
     // --- Ajustes: tecla, nome e as duas opcoes, uma linha para cada ---
-    let row_h = 35.0f32;
-    let row_y = |i: usize| HERO_TOP + (i as f32) * (row_h + 9.3);
+    let row_h = 29.0f32;
+    let row_y = |i: usize| HERO_TOP + (i as f32) * (row_h + 5.75);
     let key_col = 40.0f32;
     let seg_w = 208.0f32;
-    let rows: [(&str, &str, &str, &str, bool); 4] = [
+    let rows: [(&str, &str, &str, &str, bool); 5] = [
         ("L", "ViceWaves", "Ligado", "Desligado", args.mod_enabled),
         ("F12", "Onde toca", "Só no carro", "Carro e a pé", args.car_only),
         ("M", "Boate em missão", "Som do jogo", "Rádio do mod", args.mission_original_sound),
+        ("V", "Som no carro", "Igual ao jogo", "Cada carro", !args.car_voices),
         ("D", "DJ", "Falando", "Calado", args.dj_enabled),
     ];
     for (i, (key, label, a, b, first_on)) in rows.iter().enumerate() {
         let y = row_y(i);
-        c.draw_keycap(rx, y + 6.0, 23.0, key, 12.5);
+        c.draw_keycap(rx, y + 3.0, 23.0, key, 12.5);
         c.draw_text(&f.semibold, 14.0, rx + key_col, centered_baseline_y(y, row_h, 14.0), label, HERO_WHITE);
         let sx = rx + HERO_RIGHT_W - seg_w;
         c.fill_rounded_rect(sx, y, seg_w, row_h, 9.0, HERO_FIELD);
@@ -1754,6 +1757,7 @@ mod tests {
             mod_enabled: true,
             car_only: true,
             mission_original_sound: false,
+            car_voices: false,
             wheel_mode: "todas",
             active_is_live: false,
             dj_enabled: true,
@@ -1934,6 +1938,7 @@ mod tests {
                     mod_enabled: true,
                     car_only: true,
                     mission_original_sound: false,
+                    car_voices: false,
                     wheel_mode: mode,
                     active_is_live: false,
                     dj_enabled: true,

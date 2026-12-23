@@ -463,7 +463,7 @@ extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
                 if let Some(line) = carros::first_seen_line(&cars) {
                     unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
                 }
-                let cjson = format!("{{\"c\":\"{cars}\"}}");
+                let cjson = carros::json(&cars);
                 unsafe {
                     let host13 = &*(host_ptr as *const ViseHostApiV13);
                     if let Some(emit) = host13.emit_event {

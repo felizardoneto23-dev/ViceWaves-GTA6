@@ -218,6 +218,19 @@ pub fn take_line() -> Option<String> {
     }
 }
 
+/// Qual carro da rua o mod esta tocando e em que radio (para ele continuar nela se for pego).
+static PLAYING: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+
+pub fn set_playing(key: &str, station: &str) {
+    *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = (key.to_string(), station.to_string());
+}
+
+/// A mensagem pronta para o script.
+pub fn json(cars: &str) -> String {
+    let p = PLAYING.lock().unwrap_or_else(|p| p.into_inner());
+    serde_json::json!({ "c": cars, "k": p.0, "s": p.1 }).to_string()
+}
+
 /// Uma linha no registro na primeira vez que um carro com radio ligado e lido.
 pub fn first_seen_line(line: &str) -> Option<String> {
     static SAID: AtomicU32 = AtomicU32::new(0);

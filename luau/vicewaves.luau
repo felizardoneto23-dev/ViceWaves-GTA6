@@ -1,35 +1,7 @@
 --!strict
 -- ViceWaves — Multi-Station Custom Radio & Podcast Grid for GTA VI (VISE v0.4.0+)
 --
--- Features:
---   * Unlimited custom stations & podcasts: 1 folder inside `scripts/vicewaves_stations/` = 1 tile.
---   * Studio-grade anti-aliased Poppins TrueType typography & square cover art rendered on a
---     background thread in `plugins/vicewaves_audio.asi` and streamed via VISE's lock-free
---     `vise.ui.canvas_*` API (100% safe with DLSS Frame Generation & HDR — zero DX12 stalls).
---   * Radio mode (continuous / shuffle + optional DJ voice clips in `vinhetas/` subfolder)
---     and Podcast mode (remembers exact playback position per station across sessions).
---   * Native GTA VI integration: detects vehicle entry/exit, mutes native car radio while playing,
---     supports Car-Only mode vs Headphones (Always) mode, and ducks volume on pause.
---
--- Controls (zero conflict with VODKA driving/menu keys or VISE Insert overlay):
---   F3  or  LB + D-Pad Up   Toggle ViceWaves tile grid
---   F2                      Quick Play / Pause (when a station is active)
---   PageUp / PageDown       Quick Next / Previous track (when a station is active)
---   Inside grid:
---     Arrow Keys / D-Pad    Navigate tiles
---     Enter / A (Cross)     Play selected station (or pause/resume if already active)
---     F2 / Y (Triangle)     Play / Pause
---     Delete / X (Square)   Stop playback (returns to GTA VI native radio)
---     PgDn / PgUp or LB/RB  Previous / Next track
---     Home / End            Seek -15s / +15s (great for podcasts)
---     - / +  or  LT / RT    Volume down / up
---     F12                   Toggle Car-Only vs Always (Headphones)
---     F11                   Rescan station folders live
---     M                     Boate em missao: som original do jogo (padrao) ou estacoes do mod
---     K                     Clima Dinamico: chuva, temporal de fim de tarde, neblina, furacao raro (fora de missao)
---     E                     Imersao: chiado na batida, ouvido de balada, rua vazia na chuva
---     Q                     Roda do carro: so as 4 escolhidas (1-4) -> todas do mod -> so as originais do jogo
---     Backspace / F3 / B    Close grid
+-- As teclas aparecem no F3. Notas tecnicas: AGENTS.md. O VISE le no maximo 262144 bytes por script.
 
 local VehicleHelpers = require("vehicle_helpers")
 
@@ -768,9 +740,7 @@ local toast_canvas: CanvasSlot? = nil
 local modal_canvas: CanvasSlot? = nil
 local scratch_buf: buffer? = nil
 
--- ---------------------------------------------------------------------------
 -- Pure helper functions (safe on both tick & render threads)
--- ---------------------------------------------------------------------------
 
 local function clamp(v: number, lo: number, hi: number): number
 	if v < lo then
@@ -890,6 +860,7 @@ local function emit_cmd(payload: { [string]: any })
 	end
 end
 
+Guard.voices = vise.storage.get("som_por_carro") == true -- [V] no F3: cada carro com seu som
 local function emit_ui_state()
 	local slots: { string } = {}
 	for i = 1, MAX_WHEEL_STATIONS do
@@ -907,6 +878,7 @@ local function emit_ui_state()
 		mission_sound = mission_original_sound,
 		-- o F3 mostra os quatro modos da roda (tecla Q) com o ativo aceso
 		wheel_mode = state.wheel_mode,
+		car_voices = Guard.voices,
 	})
 end
 
@@ -953,10 +925,8 @@ local function switch_category(delta: number)
 	emit_cmd({ action = "set_category", index = active_category_idx - 1 })
 end
 
--- ---------------------------------------------------------------------------
 -- DLSS-FG-safe RGBA8 surface streaming via `vise.ui.canvas_*` (tick thread ONLY)
 -- Uploads at most 1 surface per tick (0 stalls, 0 synchronous DX12 waits).
--- ---------------------------------------------------------------------------
 
 -- Conta igual a do plugin (`scaled` em ui_render.rs), so com inteiros: 1 px de diferenca entorta a imagem.
 local function ui_px(v: number): number
@@ -1191,9 +1161,7 @@ local function sync_one_ui_surface()
 	end
 end
 
--- ---------------------------------------------------------------------------
 -- State decoders (ABI 1.1 shared-memory wire format + ABI 1.3+ JSON events)
--- ---------------------------------------------------------------------------
 
 local function apply_wire_state(raw: string)
 	local stations: { StationSummary } = {}
@@ -1435,12 +1403,10 @@ end
 -- Note: `poll_memory_bridge()` is the single authoritative state + canvas-gen reader across
 -- both VISE ABI 1.1 (v0.4.0) and ABI 1.3–1.5 (v0.5.0+).
 
--- ---------------------------------------------------------------------------
 -- Native GTA VI car radio wheel integration (tick thread ONLY)
 -- Registers ViceWaves stations on the native LB/RB (L1/R1) car radio bar using
 -- VISE v0.4.0 `vise.gameui.radio.station_add` + `picture_load` + `picture_bind`
 -- + `VISE::_SET_TEXT_LABEL`. Zero game files modified; 100% DLSS-FG safe.
--- ---------------------------------------------------------------------------
 
 local function make_nul_buf(words: string): buffer
 	local b = buffer.create(#words + 1)
@@ -2125,9 +2091,7 @@ local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary
 	})
 end
 
--- ---------------------------------------------------------------------------
 -- 3D World Spatial Audio Helpers (tick thread ONLY — binary-verified 1.0.2.1)
--- ---------------------------------------------------------------------------
 
 local function get_player_ped_coords(): (string?, boolean, number, number, number, number)
 	local ok_ped, ped = pcall(vise.native.call, "PLAYER::GET_PLAYER_PED", "i32->h", 0)
@@ -2280,8 +2244,57 @@ function Guard.cars_read(text: any)
 			end
 			table.insert(Guard.cars, c)
 			Guard.cars_live = true
+			local h = Guard.heard[c[19]]
+			if h ~= nil and h[2] ~= c[4] then
+				Guard.heard[c[19]] = nil -- trocaram a estacao dele, ou ja e outro carro
+			end
 		end
 	end
+end
+-- A radio de cada carro: a que se ouve da rua e a mesma de quando voce entra nele.
+Guard.heard, Guard.keep = {}, {}
+function Guard.hear(key: string, station: string, hash: number)
+	if Guard.heard[key] == nil then
+		Guard.heard_n = (Guard.heard_n or 0) + 1
+		if Guard.heard_n > 90 then
+			Guard.heard, Guard.heard_n = {}, 1
+		end
+	end
+	Guard.heard[key] = { station, hash }
+end
+-- `now` e a vaga em que o jogo diz que o carro esta. Ao pegar um carro que vinha tocando na rua,
+-- passa o radio dele para aquela estacao; se o jogo demorar ou recusar, ela vale do mesmo jeito.
+function Guard.same_radio(veh: string, now: any): any
+	local k = Guard.keep
+	if k.veh ~= veh then
+		k = { veh = veh, t = Guard.clock }
+		Guard.keep = k
+	end
+	if now == nil then
+		return nil
+	end
+	if not k.done then
+		local ok, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", veh, true)
+		local c = if ok and type(x) == "number" then Guard.car_at(x, y, z) else nil
+		k.done = c ~= nil or Guard.clock - k.t > 1.0 or state.mission_active == true
+		local h = c ~= nil and state.mission_active ~= true and Guard.heard[c[19]]
+		if h and h[2] == now.stock_hash and h[1] ~= now.station_id then
+			for _, b in pairs(wheel_by_slot) do
+				if b.station_id == h[1] and b.stock_hash ~= 0 then
+					k.from, k.to = now.stock_hash, b
+					local done, res = pcall(vise.native.call, "AUDIO::_CHANGE_ENTITY_RADIO_STATION", "h,u32,b,b->b", veh, b.stock_hash, true, false)
+					vise.log("ViceWaves carro: continua em " .. h[1] .. " (jogo: " .. tostring(done and res) .. ")")
+				end
+			end
+		end
+	end
+	if k.to ~= nil then
+		if now.stock_hash == k.from then
+			return k.to
+		end
+		k.to = nil -- o jogo ja trocou, ou o jogador girou a roda
+	end
+	return now
 end
 -- A fonte de radio do carro que esta neste lugar (nil = o jogo nao mostrou nenhuma).
 function Guard.car_at(x: number, y: number, z: number): any
@@ -3480,10 +3493,8 @@ local function poll_and_send_game_context(dt: number, ped: string?, veh: string?
 	end
 end
 
--- ---------------------------------------------------------------------------
 -- Radio dos carros vizinhos (NPCs): so o mais perto toca, baixinho e abafado, sempre
 -- soando de FORA. Some em missao, dialogo, pausa, F3 aberto e com o mod desligado.
--- ---------------------------------------------------------------------------
 local neighbor_stop_now, update_neighbor_radio
 do -- bloco fechado: as variaveis daqui nao contam no limite de 200 do Luau
 local NEIGHBOR_RANGE = 18.0
@@ -3634,7 +3645,8 @@ local function game_neighbor(dt: number, px: number, py: number, pz: number, own
 		lpf = c[8], hpf = c[10], q = { c[9], c[11] }, eq = { c[12], c[13], c[14], c[15], c[16], c[17] },
 	})
 	if neighbor_sent_key == nil then
-		emit_cmd({ action = "neighbor_play", key = c[19], x = c[1], y = c[2] })
+		local h = Guard.heard[c[19]]
+		emit_cmd({ action = "neighbor_play", key = c[19], x = c[1], y = c[2], station = if h ~= nil then h[1] else nil })
 		neighbor_sent_key = c[19]
 	end
 end
@@ -4246,10 +4258,8 @@ function Wx.next_step(cur: string, goal: string): string
 	return Wx.CHAIN[if g > r then r + 1 else r - 1]
 end
 
--- ---------------------------------------------------------------------------
 -- O dia tem historia. Cada um vai das 5h as 5h (uma noite de chuva atravessa a meia-noite) e o
 -- mod lembra dos anteriores: nunca dois iguais seguidos, neblina nunca vira novela, chuva sempre volta.
--- ---------------------------------------------------------------------------
 Wx.DAYS = {
 	praia = { w = 20, { 5, "sun_clouds" }, { 8, "clear" }, { 16, "sun_clouds" }, { 19, "clear" } },
 	nuvens = { w = 16, { 5, "clear" }, { 9, "sun_clouds" }, { 13, "overcast" }, { 15.5, "sun_clouds" }, { 20, "clear" } },
@@ -4368,10 +4378,8 @@ function Wx.script_goal(ahead: number): string
 	return goal
 end
 
--- ---------------------------------------------------------------------------
 -- A musica chama a chuva. Musica que fala de chuva tem boa chance; a radio Chuva e Madrugada tem
 -- alguma; musica de madrugada, pouca. Nao e sempre: se fosse, deixava de ser magico.
--- ---------------------------------------------------------------------------
 function Wx.is_rain_song(txt: string): boolean
 	local s = string.lower(txt)
 	if string.find(s, "%f[%a]rain%f[%A]") or string.find(s, "%f[%a]rain[sy]%f[%A]") or string.find(s, "%f[%a]raining%f[%A]") then
@@ -4685,11 +4693,9 @@ end
 -- So anotamos a hora da pancada, porque nela o radio do proprio jogo pode desligar sozinho por um
 -- tempo. O mod entendia "o jogador desligou o radio" e parava a musica; uma estacao escolhida no
 -- F3 nem voltava depois.
--- ---------------------------------------------------------------------------
 -- Imersao: o som reage ao corpo e ao mundo. [E] no F3 liga e desliga tudo.
 -- Regra da casa: nada aqui para, pausa ou troca a musica. So mexe em volume e abafado, dentro de
 -- limites pequenos, e tudo volta sozinho ao normal.
--- ---------------------------------------------------------------------------
 Guard.im = {
 	on = vise.storage.get("imersao") ~= false,
 	peak = 0.0, x = 0.0, y = 0.0, z = 0.0, veh = nil, crash_cd = 0.0, crash_heat = 0.0,
@@ -4728,7 +4734,7 @@ end
 -- Cada carro com seu som. `hpf`/`lpf` cortam grave e agudo, `eq` levanta uma faixa, `trunk` e
 -- quanto grave o porta-malas joga para fora e `reach` quantos metros a mais o som alcanca.
 Guard.VOICES = {
-	comum = { nome = "comum", hpf = 0, lpf = 0, eq = { 0, 0.0, 1.0 }, trunk = 1.0, reach = 0.0 },
+	comum = { nome = "comum", hpf = 40, lpf = 16200, eq = { 0, 0.0, 1.0 }, trunk = 1.0, reach = 0.0 },
 	fuleiro = { nome = "caixinha", hpf = 150, lpf = 7000, eq = { 1700, 3.0, 0.8 }, trunk = 0.35, reach = -6.0 },
 	trabalho = { nome = "de trabalho", hpf = 100, lpf = 9500, eq = { 1400, 1.5, 0.8 }, trunk = 0.6, reach = -3.0 },
 	grave = { nome = "de grave", hpf = 0, lpf = 0, eq = { 62, 4.0, 0.7 }, trunk = 1.3, reach = 4.0 },
@@ -4885,10 +4891,8 @@ function Guard.hold_radio(veh: string, engine_on: boolean): boolean
 	return Guard.radio_hold == true and (engine_on or ui_pulse_time - Guard.hit_at <= 10.0)
 end
 
--- ---------------------------------------------------------------------------
 -- Grave que se sente: o controle treme e a luz do carro pisca com o bumbo. O plugin conta as
 -- pancadas do som ja com distancia e parede (`vicewaves:kick`), e so enquanto alguem precisa delas.
--- ---------------------------------------------------------------------------
 Guard.feel = {
 	src = nil, veh = nil, on = false, tremor = vise.storage.get("tremor") ~= false,
 	kick = 0.0, kick_at = -9.0, flash_at = -9.0, lit = nil, lit_until = 0.0, dip = false,
@@ -4898,7 +4902,15 @@ do
 	local ev: any = (vise :: any).events
 	if type(ev) == "table" and type(ev.on) == "function" then
 		pcall(ev.on, "vicewaves:cars", function(msg: any)
-			Guard.cars_read(type(msg) == "table" and msg.c)
+			if type(msg) ~= "table" then
+				return
+			end
+			Guard.cars_read(msg.c)
+			for _, c in ipairs(Guard.cars) do
+				if c[19] == msg.k and type(msg.s) == "string" and Guard.heard[msg.k] == nil then
+					Guard.hear(msg.k, msg.s, c[4])
+				end
+			end
 		end)
 		pcall(ev.on, "vicewaves:kick", function(msg: any)
 			local s = if type(msg) == "table" then tonumber(msg.s) else nil
@@ -5034,10 +5046,8 @@ function Guard.feel_step(dt: number)
 	end
 end
 
--- ---------------------------------------------------------------------------
 -- Agenda da balada: cada noite com seu tema, com aviso e icone no mapa. Um horario do clubs.json
 -- marcado para aquele dia vale mais do que a agenda. A noite vai ate a madrugada do dia seguinte.
--- ---------------------------------------------------------------------------
 Guard.NIGHTS = {
 	{ day = 3, from = 20, to = 25, name = "Quarta do Forró", place = "Thrillbilly Mud Club", x = -3870.3, y = 4975.3, z = 17.5, st = { "15_Forro", "10_Forro_e_Sertanejo" } },
 	{ day = 4, from = 21, to = 27, name = "Noite Latina", place = "LUV", x = 2010.8, y = 1169.4, z = 2.1, st = { "14_Leonida_305" } },
@@ -5140,11 +5150,9 @@ function Guard.nights_step(dt: number)
 	end
 end
 
--- ---------------------------------------------------------------------------
 -- Boletim do tempo: a radio conta o que o roteiro do dia vai trazer. Uma vez de manha e outra pouco
 -- antes de o tempo virar. So fala do que vai acontecer mesmo: com o clima na mao do jogador, da
 -- musica ou da missao, ela fica quieta.
--- ---------------------------------------------------------------------------
 Wx.TALK = { -- hora do roteiro e assunto (as mesmas horas de Wx.DAYS)
 	mormaco = { { 14.5, "perto_temporal" } },
 	passageira = { { 12.5, "perto_chuva" } },
@@ -5396,6 +5404,11 @@ local function poll_game_state(dt: number)
 						end
 					end
 				end
+			end
+			mapped = Guard.same_radio(veh, mapped)
+			local mine = if mapped ~= nil then Guard.car_at(px, py, pz) else nil
+			if mine ~= nil and mapped ~= nil then
+				Guard.hear(mine[19], mapped.station_id, mine[4])
 			end
 			if radio_on then
 				Guard.radio_veh = veh
@@ -5996,7 +6009,7 @@ local function poll_game_state(dt: number)
 						local eng_on = ok_ex and ex == true and VehicleHelpers.is_engine_running(last_radio_veh)
 						local veh_still_playing = (ok_vr and veh_rad_on == true) or (not ok_vr and eng_on)
 						local mapped_veh = if ok_vs and type(veh_st_hash) == "number" and veh_st_hash ~= 0
-							then wheel_by_hash[veh_st_hash]
+							then Guard.same_radio(last_radio_veh, wheel_by_hash[veh_st_hash])
 							else nil
 						local veh_owns_vw = (mapped_veh ~= nil) or (f3_manual_owned and state.active_station ~= nil and not state.paused)
 						-- Keep 3D exterior audio whenever the car radio is left ON (engine running OR accessory/leave-on mode),
@@ -6012,7 +6025,7 @@ local function poll_game_state(dt: number)
 							if ok_vc and type(vx) == "number" then
 								-- Fechado, so quem esta perto escuta; com as portas e o porta-malas abertos o som vai longe.
 								local veh_open, veh_bass = Guard.car_mouths(last_radio_veh, px, py, pz, state.veh_openness(last_radio_veh))
-								local voice = if Guard.im.on then Guard.voice_now(last_radio_veh) else Guard.VOICES.comum
+								local voice = if Guard.voices then Guard.voice_now(last_radio_veh) else Guard.VOICES.comum
 								veh_bass = math.floor(math.min(veh_bass * voice.trunk, 9.0) + 0.5)
 								-- `gc`: a fonte de radio desse carro no proprio jogo. Com ela, os numeros sao os dele.
 								local gc = Guard.car_at(vx, vy, vz)
@@ -6185,11 +6198,13 @@ local function poll_game_state(dt: number)
 			end
 			out_acoustic_mode = 0
 			local veh_open = if veh ~= nil then state.veh_openness(veh) else 0.0
-			out_reverb = if veh_open < 0.35 then 0.045 * (1.0 - veh_open * 2.0) else 0.0
-			if Guard.im.on and veh ~= nil then
+			if Guard.voices and veh ~= nil then
 				local voice = Guard.voice_now(veh)
+				out_reverb = if veh_open < 0.35 then 0.045 * (1.0 - veh_open * 2.0) else 0.0
 				out_native_hpf, out_native_lpf = voice.hpf, voice.lpf
 				out_eq0_hz, out_eq0_db, out_eq0_q = voice.eq[1], voice.eq[2], voice.eq[3]
+			end
+			if Guard.im.on and veh ~= nil then
 				local ok_b, body = Guard.ask("VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
 				local ok_v, v = Guard.ask("ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
 				car_rattle = Guard.rattle_of(ok_b and body)
@@ -6384,9 +6399,7 @@ local function poll_game_state(dt: number)
 	poll_and_send_game_context(dt, ped, veh)
 end
 
--- ---------------------------------------------------------------------------
 -- Input handling (tick thread ONLY)
--- ---------------------------------------------------------------------------
 
 local function key_pressed(name: string): boolean
 	return vise.input.just_pressed(name)
@@ -6706,9 +6719,19 @@ local function handle_input()
 			action = "show_toast",
 			title = "Imersao [E]",
 			subtitle = if not Guard.im.on then "Desligada: som e ruas como antes"
-				elseif Guard.feel.tremor then "Ligada: carros, vento, raio, boletim, agenda e controle no grave"
+				elseif Guard.feel.tremor then "Ligada: vento, raio, boletim, agenda e controle no grave"
 				else "Ligada, mas sem o controle tremer",
 			accent = if Guard.im.on then "#22c55e" else "#94a3b8",
+		})
+	elseif key_pressed("V") then
+		Guard.voices = not Guard.voices
+		vise.storage.set("som_por_carro", Guard.voices)
+		emit_ui_state()
+		emit_cmd({
+			action = "show_toast",
+			title = "Som dentro do carro [V]",
+			subtitle = if Guard.voices then "Cada carro com seu som" else "Igual ao jogo em todos os carros",
+			accent = if Guard.voices then "#22c55e" else "#94a3b8",
 		})
 	elseif key_pressed("K") then
 		Wx.boost = not Wx.boost
@@ -6805,9 +6828,7 @@ local function handle_input()
 	end
 end
 
--- ---------------------------------------------------------------------------
 -- HUD Rendering (render thread ONLY — 100% TrueType Live Canvases, zero stalls!)
--- ---------------------------------------------------------------------------
 
 local function draw_toast(vw: number, vh: number)
 	if toast_timer <= 0 or toast_canvas == nil then
@@ -6979,9 +7000,7 @@ local function draw_grid(vw: number, vh: number)
 	end
 end
 
--- ---------------------------------------------------------------------------
 -- Lifecycle wiring
--- ---------------------------------------------------------------------------
 
 if not vise.ui.available() then
 	vise.log("ViceWaves: overlay desativado; defina enable_overlay = true no vise.ini")
@@ -7019,12 +7038,10 @@ local function log_tick_err(stage: string, err: any)
 	end
 end
 
--- ---------------------------------------------------------------------------
 -- Pausa do jogo enquanto o F3 esta aberto
 -- O mundo desacelera para 1% (SET_TIME_SCALE 0 trava o jogo: o proprio VISE documenta o piso de
 -- 0.01) e os controles de acao ficam desligados, para cliques e teclas do F3 nao baterem no jogo.
 -- So mexemos no que ligamos: fechou o F3 (ou o mod descarregou), volta a 1.0.
--- ---------------------------------------------------------------------------
 local GAME_PAUSE_SCALE = 0.01
 local game_paused_by_us = false
 

@@ -2961,7 +2961,7 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
         let (native_lpf_hz, native_hpf_hz) = self.ctrl.load_native_filters();
 
         // 1. Acoustic Frequency Contour by playback environment:
-        //    * Mode 0 (CarCabin):     40 Hz HPF + ~16.2 kHz automotive contour
+        //    * Mode 0 (CarCabin):     clean like the game (24 Hz .. 19.5 kHz), or the per-car speaker cutoffs
         //    * Mode 1 (ClubPA):       28 Hz HPF + wide crisp highs + 102 Hz sub-bass (UNCHANGED)
         //    * Mode 2 (SmallSpeaker): 2-pole HPF + 5.8 kHz dispersion (UNCHANGED)
         //    * Mode 3 (VenueAmbient): 105 Hz HPF + 9.2 kHz ceiling/wall PA (or live RAGE cutoffs)
@@ -3008,9 +3008,9 @@ impl<S: Source<Item = f32>> Iterator for SpatialSource<S> {
             // 6 = carro ouvido de fora: aqui passa limpo; os cortes do jogo vem depois do nivelador.
             5 | 6 => (hpf_alpha(24.0), 19_500.0),
             _ => {
-                // Cada carro com seu alto-falante (0 = o som de sempre).
-                let hp_hz = if native_hpf_hz >= 40 { (native_hpf_hz as f32).min(240.0) } else { 40.0 };
-                let lp_hz = if native_lpf_hz >= 300 { (native_lpf_hz as f32).clamp(4_500.0, 16_200.0) } else { 16_200.0 };
+                // Sem numeros = limpo, como o jogo faz dentro do carro; com eles, cada carro com seu alto-falante.
+                let hp_hz = if native_hpf_hz >= 40 { (native_hpf_hz as f32).min(240.0) } else { 24.0 };
+                let lp_hz = if native_lpf_hz >= 300 { (native_lpf_hz as f32).clamp(4_500.0, 16_200.0) } else { 19_500.0 };
                 (hpf_alpha(hp_hz), lp_hz)
             }
         };
@@ -3781,6 +3781,9 @@ pub enum PlayerCmd {
         x: Option<f32>,
         #[serde(default)]
         y: Option<f32>,
+        /// A radio que este carro ja tinha (o que o jogador dirigiu, ou ja ouvido).
+        #[serde(default)]
+        station: Option<String>,
     },
     /// Liga a escuta do grave (`latest_kick`); desligada, ela nao custa nada.
     Feel {
@@ -3884,6 +3887,8 @@ pub enum PlayerCmd {
         modal_idx: Option<usize>,
         #[serde(default)]
         mission_sound: Option<bool>,
+        #[serde(default)]
+        car_voices: Option<bool>,
         /// Modo da roda do carro (tecla Q): "quatro", "todas" ou "original", so para desenhar o F3.
         #[serde(default)]
         wheel_mode: Option<String>,
@@ -4089,6 +4094,7 @@ struct EngineState {
     dj_enabled: bool,
     /// Mirror of the luau "Boate durante missão" choice, only for drawing the F3.
     mission_original_sound: bool,
+    car_voices: bool,
     /// Espelho do modo da roda do carro (tecla Q no F3): "quatro", "todas" ou "original".
     wheel_mode: String,
     /// Radio do carro vizinho: um so por vez, sempre abafado e baixo (luau manda o ganho).
@@ -4096,6 +4102,8 @@ struct EngineState {
     neighbor_spatial: Arc<SpatialControl>,
     neighbor_key: Option<String>,
     neighbor_memory: HashMap<String, (usize, usize)>,
+    /// A ultima radio que tocou num carro da rua, e quando.
+    neighbor_heard: Option<(usize, f64)>,
     neighbor_stop_at: Option<f64>,
     neighbor_last_cmd: f64,
     neighbor_at: Option<(f32, f32)>,
@@ -4324,6 +4332,7 @@ impl EngineState {
             smart_radio_enabled,
             dj_enabled,
             mission_original_sound: true,
+            car_voices: false,
             wheel_mode: "quatro".to_string(),
             neighbor_sink: None,
             neighbor_spatial: {
@@ -4333,6 +4342,7 @@ impl EngineState {
             },
             neighbor_key: None,
             neighbor_memory: HashMap::new(),
+            neighbor_heard: None,
             neighbor_stop_at: None,
             neighbor_last_cmd: 0.0,
             neighbor_at: None,
@@ -4968,6 +4978,9 @@ impl EngineState {
         if cands.is_empty() {
             return None;
         }
+        // So radio que esta na roda: e a unica que da para continuar quando o jogador pega o carro.
+        let wheel: Vec<usize> = cands.iter().copied().filter(|&i| self.wheel_slots.contains(&self.stations[i].id)).collect();
+        let cands = if wheel.is_empty() { cands } else { wheel };
         // O som do lugar quase sempre; de vez em quando, qualquer um.
         let local: Vec<usize> = match self.neighbor_at {
             Some((x, y)) if xorshift64(&mut self.rng_state) % 100 < crate::regions::LOCAL_SHARE => crate::regions::taste(x, y)
@@ -4986,10 +4999,24 @@ impl EngineState {
         Some((si, ti))
     }
 
-    fn neighbor_start(&mut self, key: &str, from_middle: bool) {
-        let Some((si, ti)) = self.neighbor_pick(key) else {
+    /// Fixa a radio de um carro (o que o jogador ja dirigiu continua na que ele deixou).
+    fn neighbor_fix(&mut self, key: &str, station: Option<&str>) {
+        if let Some(si) = station.and_then(|id| self.stations.iter().position(|s| s.id == id)) {
+            if self.neighbor_memory.get(key).map(|m| m.0) != Some(si) {
+                self.neighbor_memory.insert(key.to_string(), (si, 0));
+            }
+        }
+    }
+
+    fn neighbor_start(&mut self, key: &str) {
+        let Some((si, mut ti)) = self.neighbor_pick(key) else {
             return;
         };
+        // No ar de verdade: a mesma musica, no mesmo ponto, que vai tocar se ele entrar no carro.
+        let mut at = 0.0;
+        if let Some((live, pos)) = self.advance_radio_clock(si) {
+            (ti, at) = (live, pos);
+        }
         let track = self.stations[si].tracks[ti].clone();
         let Ok(mut dec) = Self::open_decoder_safe(&track.path) else {
             return;
@@ -4998,10 +5025,8 @@ impl EngineState {
             return;
         }
         let dur = if track.duration_secs > 1.0 { track.duration_secs } else { 180.0 };
-        if from_middle {
-            // Carro ja estava tocando antes de voce chegar: entra no meio da musica.
-            let frac = 0.15 + (xorshift64(&mut self.rng_state) % 55) as f64 / 100.0;
-            let _ = dec.jump(dur * frac);
+        if at > 0.5 && at < dur - 1.0 {
+            let _ = dec.jump(at);
         }
         let Some(sink) = self.stream_handle.as_ref().and_then(|h| Sink::try_new(h).ok()) else {
             return;
@@ -5022,6 +5047,8 @@ impl EngineState {
         self.neighbor_sink = Some(sink);
         self.neighbor_key = Some(key.to_string());
         self.neighbor_stop_at = None;
+        self.neighbor_heard = Some((si, self.now_secs()));
+        crate::carros::set_playing(key, &self.stations[si].id);
     }
 
     /// Fim de musica, parada suave e trava de seguranca (sem comando do luau = silencio).
@@ -5044,12 +5071,8 @@ impl EngineState {
         }
         if self.neighbor_sink.as_ref().map(|s| s.empty()).unwrap_or(false) {
             if let Some(key) = self.neighbor_key.clone() {
-                if let Some(entry) = self.neighbor_memory.get_mut(&key) {
-                    let n = self.stations.get(entry.0).map(|s| s.tracks.len()).unwrap_or(1).max(1);
-                    entry.1 = (entry.1 + 1) % n;
-                }
                 self.neighbor_sink = None;
-                self.neighbor_start(&key, false);
+                self.neighbor_start(&key);
             }
         }
     }
@@ -6384,7 +6407,11 @@ impl EngineState {
             }
         }
         self.pending_next_station = None;
-        self.select_station_inner(station_id, toggle, true);
+        // Entrou no carro que vinha tocando: e a mesma radio, entao sem o clique de trocar de estacao.
+        let same = self.neighbor_heard.is_some_and(|(i, at)| {
+            self.now_secs() - at < 600.0 && self.neighbor_sink.is_some() && self.stations.get(i).is_some_and(|s| s.id == station_id)
+        });
+        self.select_station_inner(station_id, toggle, !same);
     }
 
     fn play_live_station(&mut self, sidx: usize, with_click: bool) -> bool {
@@ -7295,7 +7322,7 @@ impl EngineState {
             let active_st = self.active_station_idx.and_then(|i| self.stations.get(i));
             let active_id = active_st.map(|s| s.id.as_str()).unwrap_or("");
             let header_key = format!(
-                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 self.wheel_mode,
                 self.cover_epoch,
                 active_id,
@@ -7304,6 +7331,7 @@ impl EngineState {
                 self.mod_enabled,
                 self.car_only,
                 self.mission_original_sound,
+                self.car_voices,
                 self.dj_enabled,
                 self.user_paused,
                 self.auto_paused,
@@ -7338,6 +7366,7 @@ impl EngineState {
                     mod_enabled: self.mod_enabled,
                     car_only: self.car_only,
                     mission_original_sound: self.mission_original_sound,
+                    car_voices: self.car_voices,
                     wheel_mode: &self.wheel_mode,
                     active_is_live: active_st.map(|s| s.is_live).unwrap_or(false),
                     dj_enabled: self.dj_enabled,
@@ -7855,8 +7884,9 @@ impl EngineState {
                 self.pending_talk = (secs.is_finite() && secs > 0.0 && !topic.is_empty())
                     .then(|| (topic, self.now_secs() + f64::from(secs.min(600.0))));
             }
-            PlayerCmd::NeighborPlay { key, x, y } => {
+            PlayerCmd::NeighborPlay { key, x, y, station } => {
                 self.neighbor_at = x.zip(y);
+                self.neighbor_fix(&key, station.as_deref());
                 if !self.mod_enabled {
                     self.neighbor_sink = None;
                     self.neighbor_key = None;
@@ -7869,7 +7899,7 @@ impl EngineState {
                     self.neighbor_stop_at = None;
                 } else {
                     self.neighbor_sink = None;
-                    self.neighbor_start(&key, true);
+                    self.neighbor_start(&key);
                 }
             }
             PlayerCmd::CarWear { rattle, wind } => {
@@ -8035,10 +8065,14 @@ impl EngineState {
                 modal_target,
                 modal_idx,
                 mission_sound,
+                car_voices,
                 wheel_mode,
             } => {
                 if let Some(ms) = mission_sound {
                     self.mission_original_sound = ms;
+                }
+                if let Some(v) = car_voices {
+                    self.car_voices = v;
                 }
                 if let Some(wm) = wheel_mode {
                     self.wheel_mode = wm;
@@ -8082,6 +8116,7 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
     let mut merged_modal_target: Option<String> = None;
     let mut merged_modal_idx: Option<usize> = None;
     let mut merged_mission_sound: Option<bool> = None;
+    let mut merged_car_voices: Option<bool> = None;
     let mut merged_wheel_mode: Option<String> = None;
     for cmd in &batch {
         if let PlayerCmd::SetUiState {
@@ -8090,11 +8125,15 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
             modal_target,
             modal_idx,
             mission_sound,
+            car_voices,
             wheel_mode,
         } = cmd
         {
             if mission_sound.is_some() {
                 merged_mission_sound = *mission_sound;
+            }
+            if car_voices.is_some() {
+                merged_car_voices = *car_voices;
             }
             if wheel_mode.is_some() {
                 merged_wheel_mode = wheel_mode.clone();
@@ -8154,6 +8193,7 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
                         modal_target: merged_modal_target.take(),
                         modal_idx: merged_modal_idx.take(),
                         mission_sound: merged_mission_sound.take(),
+                        car_voices: merged_car_voices.take(),
                         wheel_mode: merged_wheel_mode.take(),
                     });
                 }
@@ -9956,6 +9996,7 @@ mod tests {
                 modal_target: None,
                 modal_idx: Some(2),
                 mission_sound: None,
+                car_voices: None,
                 wheel_mode: None,
             },
             PlayerCmd::Select {
@@ -9969,6 +10010,7 @@ mod tests {
                 modal_target: Some("".into()),
                 modal_idx: None,
                 mission_sound: None,
+                car_voices: None,
                 wheel_mode: None,
             },
             PlayerCmd::Next,
@@ -10714,6 +10756,26 @@ mod tests {
         let a = e.neighbor_pick("fusca");
         e.neighbor_at = Some((1400.0, 600.0));
         assert_eq!(a, e.neighbor_pick("fusca"));
+        // O carro que o jogador dirigiu fica na radio que ele deixou, em qualquer bairro.
+        for id in ["13_Anime", "04_Afterhours"] {
+            e.neighbor_fix("meu", Some(id));
+            let (si, _) = e.neighbor_pick("meu").unwrap();
+            assert_eq!(e.stations[si].id, id);
+        }
+        e.neighbor_fix("fusca", Some("nao existe"));
+        assert_eq!(a, e.neighbor_pick("fusca"));
+        // Da rua so sai radio que esta na roda.
+        e.wheel_slots = vec!["13_Anime".into(), "04_Afterhours".into()];
+        e.neighbor_memory.clear();
+        for i in 0..300 {
+            let (si, _) = e.neighbor_pick(&format!("roda{i}")).unwrap();
+            assert!(["13_Anime", "04_Afterhours"].contains(&e.stations[si].id.as_str()));
+        }
+        // A radio no ar e uma so: quem ouve da rua e quem entra pega a mesma musica no mesmo ponto.
+        let si = e.stations.iter().position(|s| s.id == "13_Anime").unwrap();
+        let (t1, p1) = e.advance_radio_clock(si).unwrap();
+        let (t2, p2) = e.advance_radio_clock(si).unwrap();
+        assert!(t1 == t2 && (p2 - p1).abs() < 0.5);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
