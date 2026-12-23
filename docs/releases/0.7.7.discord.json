@@ -24,6 +24,10 @@
             "value": "• Portas e porta-malas soltam som para o lado deles, e aberto vai mais longe.\n• O radinho para quando você se afasta.\n• De fone, a caixa da rua não troca a sua estação.\n• Debaixo d'água o som abafa."
           },
           {
+            "name": "📻 Também vem junto (v0.7.6)",
+            "value": "• Painel `F3` mais nítido e fácil de usar.\n• O DJ só fala o que combina com o momento: chuva com chuva, noite de noite.\n• Rádio ao vivo não toca mais na boate."
+          },
+          {
             "name": "🔄 Como atualizar",
             "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (na pasta do jogo, ao lado do `vodka.exe`).\nO **Pack Completo v0.7.0** é o atual, não precisa baixar as músicas de novo."
           }
