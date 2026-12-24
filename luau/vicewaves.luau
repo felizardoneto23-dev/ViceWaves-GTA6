@@ -3629,6 +3629,31 @@ local function scan_neighbor_vehicle(ped: string, px: number, py: number, pz: nu
 	return best
 end
 
+-- Qual dos carros da lista e o do jogador: o que esta no mesmo ponto do carro em que ele entrou.
+-- A pe continua sendo o ultimo. O de outra pessoa parado do lado (uns 2 m) nao conta como dele.
+function Guard.find_own(own_veh: string?)
+	if own_veh == nil then
+		return
+	end
+	if Guard.own_veh ~= own_veh then
+		Guard.own_veh, Guard.own_key = own_veh, nil
+	end
+	if Guard.own_key ~= nil then
+		return
+	end
+	local ok, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", own_veh, true)
+	if not ok or type(x) ~= "number" then
+		return
+	end
+	local near = 2.25
+	for _, c in ipairs(Guard.cars) do
+		local d2 = (c[1] - x) ^ 2 + (c[2] - y) ^ 2 + (c[3] - z) ^ 2
+		if d2 < near then
+			near, Guard.own_key = d2, c[19]
+		end
+	end
+end
+
 -- O vizinho pelo sistema do jogo: ele decide quais carros tem radio ligado, em qual estacao e o
 -- quanto cada um esta aberto. Estacao original o jogo mesmo toca; a nossa vaga ele deixa muda e
 -- quem toca somos nos, com os mesmos cortes e a mesma queda de volume.
@@ -3646,7 +3671,8 @@ local function game_neighbor(dt: number, px: number, py: number, pz: number, own
 	end
 	local best, best_d, cur, cur_d = nil, 60.0, nil, 60.0
 	for _, c in ipairs(Guard.cars) do
-		local own = (own_veh ~= nil or last_radio_veh ~= nil) and (c[1] - mine_x) ^ 2 + (c[2] - mine_y) ^ 2 + (c[3] - mine_z) ^ 2 < 9.0
+		local own = c[19] == Guard.own_key
+			or ((own_veh ~= nil or last_radio_veh ~= nil) and (c[1] - mine_x) ^ 2 + (c[2] - mine_y) ^ 2 + (c[3] - mine_z) ^ 2 < 2.25)
 		local d = math.sqrt((c[1] - px) ^ 2 + (c[2] - py) ^ 2 + (c[3] - pz) ^ 2)
 		local reach = Guard.car_reach(clamp(c[6], 0.0, 1.0))
 		if c[5] == 1 and not own and wheel_by_hash[c[4]] ~= nil and d < reach + 3.0 and not Guard.boat_at(c) then
@@ -3700,7 +3726,8 @@ function update_neighbor_radio(dt: number, ped: string?, has_pos: boolean, px: n
 	Guard.ears_t -= dt
 	if Guard.ears_t <= 0.0 and has_pos and state.connected and mod_enabled then
 		Guard.ears_t = 0.5
-		emit_cmd({ action = "car_ears", x = px, y = py, z = pz })
+		Guard.find_own(own_veh)
+		emit_cmd({ action = "car_ears", x = px, y = py, z = pz, own = Guard.own_key or "" })
 	end
 	local allowed = state.connected and mod_enabled and not neighbor_failed and has_pos and ped ~= nil
 		and not game_paused and not grid_open and state.mission_active ~= true and not dialogue_active

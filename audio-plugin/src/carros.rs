@@ -4,13 +4,33 @@
 //! Ela guarda o veiculo (`+0x3E8`), se o radio esta ligado (`+0x3D7`), o quanto o carro esta aberto
 //! (`+0x39C`, de 0 a 1, vindo de portas, vidros e capota) e um bloco de ajustes (`+0x1C8`) com um
 //! valor para "fechado" e outro para "aberto". `0x051729D0` mistura os dois; aqui a conta e a mesma.
-//! Tudo e so leitura. Detalhes em `docs/RAGE_AUDIO_1021_RESEARCH.md`.
+//! A leitura nao muda nada no jogo; so o volume do radio dos outros desce um pouco (`street_cut_db`). Detalhes em `docs/RAGE_AUDIO_1021_RESEARCH.md`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 pub const VT_RVA_VEHICLE: usize = 0x061D_94A0;
+
+/// O radio original no carro dos outros sai este tanto mais baixo. So o volume: os filtros do jogo
+/// ficam iguais, entao o grave continua batendo na mesma proporcao.
+pub const STREET_CUT_DB: f32 = -4.0;
+/// A fonte do carro do jogador (os 32 bits que vao para o script); 0 = ainda nao se sabe.
+static OWN_CAR: AtomicU32 = AtomicU32::new(0);
+
+/// O script diz qual dos carros da lista e o do jogador.
+pub fn set_own(key: &str) {
+    OWN_CAR.store(u32::from_str_radix(key, 16).unwrap_or(0), Ordering::Relaxed);
+}
+
+/// Quanto baixar o radio original desta fonte: o carro do jogador nunca muda.
+pub fn street_cut_db(vt_rva: usize, emitter: usize) -> f32 {
+    if vt_rva == VT_RVA_VEHICLE && emitter as u32 != OWN_CAR.load(Ordering::Relaxed) {
+        STREET_CUT_DB
+    } else {
+        0.0
+    }
+}
 
 /// Alem disto a curva do jogo ja passou de -45 dB.
 const REACH: f32 = 70.0;
@@ -292,6 +312,16 @@ mod tests {
         (s[8], s[9], s[10], s[11], s[12], s[13]) = (90.0, 90.0, 6.0, 0.0, 1.0, 1.0);
         (s[20], s[21]) = (0.0, 0.0);
         s
+    }
+
+    #[test]
+    fn so_o_radio_dos_outros_fica_mais_baixo() {
+        set_own("54c2d490");
+        assert_eq!(street_cut_db(VT_RVA_VEHICLE, 0x1_54c2_d490), 0.0, "o carro do jogador nao muda");
+        assert_eq!(street_cut_db(VT_RVA_VEHICLE, 0x1_54c2_cb50), STREET_CUT_DB);
+        assert_eq!(street_cut_db(0x1234, 0x1_54c2_cb50), 0.0, "caixa de som nao e carro");
+        set_own("");
+        assert_eq!(street_cut_db(VT_RVA_VEHICLE, 0x1_54c2_d490), STREET_CUT_DB);
     }
 
     #[test]

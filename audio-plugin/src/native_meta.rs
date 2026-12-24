@@ -50,6 +50,8 @@ fn apply_emitter_voice_db(vol_db: f32, muted: bool, boost_db: f32) -> f32 {
         -144.0
     } else if boost_db > 0.0 && vol_db.is_finite() && vol_db > CLUB_OUTDOOR_SPEAKER_MIN_ACTIVE_DB {
         (vol_db + boost_db).min(CLUB_OUTDOOR_SPEAKER_MAX_DB)
+    } else if boost_db < 0.0 && vol_db.is_finite() {
+        vol_db + boost_db
     } else {
         vol_db
     }
@@ -2090,7 +2092,7 @@ mod win64 {
         let boost_db = if muted {
             0.0
         } else {
-            club_outdoor_speaker_boost_db(vt_rva_pre, st_hash)
+            club_outdoor_speaker_boost_db(vt_rva_pre, st_hash) + crate::carros::street_cut_db(vt_rva_pre, emitter as usize)
         };
         let prev = IN_MUTED_EMITTER.with(|f| f.replace(muted));
         let prev_boost = EMITTER_BOOST_DB.with(|f| f.replace(boost_db));
@@ -2251,7 +2253,9 @@ mod win64 {
             }
         }
         let muted = IN_MUTED_EMITTER.with(|f| f.get());
-        let final_db = apply_emitter_voice_db(vol_db, muted, 0.0);
+        // Aqui so passa a reducao (carro dos outros); o reforco das caixas fica no gancho final.
+        let cut_db = EMITTER_BOOST_DB.with(|f| f.get()).min(0.0);
+        let final_db = apply_emitter_voice_db(vol_db, muted, cut_db);
         let orig = SET_VOICE_VOL_FN.load(Ordering::Acquire);
         if orig != 0 {
             let f: SetVoiceVolDbFn = std::mem::transmute(orig as usize);
@@ -4557,6 +4561,7 @@ mod tests {
         assert_eq!(apply_emitter_voice_db(0.0, false, 9.0), 9.0);
         assert_eq!(apply_emitter_voice_db(6.0, false, 9.0), 12.0);
         assert_eq!(apply_emitter_voice_db(-12.0, false, 0.0), -12.0);
+        assert_eq!(apply_emitter_voice_db(-12.0, false, -4.0), -16.0);
     }
 
     #[test]

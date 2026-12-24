@@ -3831,8 +3831,14 @@ pub enum PlayerCmd {
         #[serde(default)]
         eq: (u16, f32, f32, u16, f32, f32),
     },
-    /// Onde o jogador esta: o plugin so guarda os carros perto dele.
-    CarEars { x: f32, y: f32, z: f32 },
+    /// Onde o jogador esta: o plugin so guarda os carros perto dele. `own` e a fonte do carro dele.
+    CarEars {
+        x: f32,
+        y: f32,
+        z: f32,
+        #[serde(default)]
+        own: String,
+    },
     NeighborStop,
     ToggleRareVehicle {
         model: String,
@@ -7928,7 +7934,10 @@ impl EngineState {
                     self.outgoing_spatial.crash(force);
                 }
             }
-            PlayerCmd::CarEars { x, y, z } => crate::carros::set_ears(x, y, z),
+            PlayerCmd::CarEars { x, y, z, own } => {
+                crate::carros::set_ears(x, y, z);
+                crate::carros::set_own(&own);
+            }
             PlayerCmd::NeighborSpatial { gain, pan, muffle, mode, lpf, hpf, q, eq } => {
                 if !self.mod_enabled {
                     self.neighbor_sink = None;
