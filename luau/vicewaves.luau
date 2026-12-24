@@ -378,6 +378,17 @@ end
 Guard.doors_seen, Guard.doors_n = {}, 0
 -- Portas do carro (abertura 0..1 e arrancada), perguntadas ao jogo no maximo 15 vezes por segundo.
 -- Eram 10 perguntas por quadro so nisto, e a porta nao abre mais rapido do que isso.
+-- Barco nao tem cabine: so por isso saia quase 3 vezes mais alto que o carro fechado.
+function Guard.is_boat(veh: string, class: any): boolean
+	local ok_m, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
+	if ok_m and model ~= nil then
+		local ok_b, boat = pcall(vise.native.call, "VEHICLE::IS_THIS_MODEL_A_BOAT", "u64->b", model)
+		if ok_b and boat == true then
+			return true
+		end
+	end
+	return class == 14
+end
 function Guard.doors(veh: string): any
 	local now = Guard.clock
 	local d: any = Guard.doors_seen[veh]
@@ -395,6 +406,7 @@ function Guard.doors(veh: string): any
 			at = 0.0, open = 0.0, ratio = {}, gone = {},
 			bare = ok_cls and type(cls) == "number" and (cls == 8 or cls == 13 or cls == 14),
 			conv = ok_conv and is_conv == true,
+			boat = Guard.is_boat(veh, ok_cls and cls),
 		}
 		Guard.doors_seen[veh] = d
 	end
@@ -5518,7 +5530,7 @@ local function poll_game_state(dt: number)
 										spatial_eq0_hz, spatial_eq0_db, spatial_eq0_q = 62, veh_bass, 0.7
 									end
 									spatial_native_hpf, spatial_native_lpf = voice.hpf, voice.lpf
-									local eff_gain = CAR_EXTERIOR_GAIN + veh_open * 0.38
+									local eff_gain = CAR_EXTERIOR_GAIN + veh_open * (if Guard.doors(last_radio_veh).boat then 0.10 else 0.38)
 									local eff_muffle_floor = clamp(CAR_EXTERIOR_MUFFLE * (1.0 - veh_open * 0.78), 0.12, CAR_EXTERIOR_MUFFLE)
 									spatial_gain = g_val * eff_gain
 									spatial_pan = p_val * 0.8
@@ -5646,6 +5658,9 @@ local function poll_game_state(dt: number)
 		if veh_audio_active or (not car_only and f3_manual_owned) then
 			want_auto_pause = false
 			base_gain = 1.0
+			if veh ~= nil and vise.native.handle_valid(veh) and Guard.doors(veh).boat then
+				base_gain = 0.70
+			end
 			out_acoustic_mode = 0
 			local veh_open = if veh ~= nil then state.veh_openness(veh) else 0.0
 			out_reverb = if veh_open < 0.35 then 0.045 * (1.0 - veh_open * 2.0) else 0.0
