@@ -362,7 +362,8 @@ function Guard.is_boat(veh: string, class: any): boolean
 	return class == 14
 end
 -- Barco dos outros fica mudo: so toca o que o jogador usou, do jeito que ele deixou (24/12/2026).
--- A lista do jogo traz so o lugar; aqui se acha o veiculo que esta nele. Sem resposta, conta como carro.
+-- A lista do jogo traz so o lugar; o veiculo sai de quem esta dentro dele (`Guard.vehicle_at`).
+-- Nunca usar `VEHICLE::GET_CLOSEST_VEHICLE`: derrubou o jogo em 24/12/2026. Sem resposta, conta como carro.
 Guard.boats, Guard.boats_n = {}, 0
 function Guard.boat_at(c: any): boolean
 	local b: any = Guard.boats[c[19]]
@@ -375,17 +376,8 @@ function Guard.boat_at(c: any): boolean
 			Guard.boats, Guard.boats_n = {}, 1
 		end
 	end
-	local found = false
-	for _, flags in ipairs({ 12294, 70, 127 }) do -- 12294 = barcos; os outros dois, qualquer veiculo
-		local ok, veh = pcall(vise.native.call, "VEHICLE::GET_CLOSEST_VEHICLE", "v3,f32,u64,i32->h", c[1], c[2], c[3], 6.0, "0x0000000000000000", flags)
-		if ok and veh ~= nil and vise.native.handle_valid(veh) then
-			local ok_c, x, y = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", veh, true)
-			if ok_c and type(x) == "number" and (x - c[1]) ^ 2 + (y - c[2]) ^ 2 < 4.0 then
-				found = Guard.is_boat(veh, nil)
-				break
-			end
-		end
-	end
+	local veh = Guard.vehicle_at(c)
+	local found = veh ~= nil and Guard.is_boat(veh, nil)
 	if found and (b == nil or not b[2]) then
 		vise.log("ViceWaves rua: barco " .. c[19] .. " fica mudo")
 	end
@@ -3572,6 +3564,33 @@ function neighbor_stop_now()
 	neighbor_veh = nil
 end
 
+-- O veiculo no lugar de um carro da lista, achado pelas pessoas em volta (a mesma busca de baixo).
+function Guard.vehicle_at(c: any): string?
+	local me = Guard.me
+	if me == nil or not vise.native.handle_valid(me) then
+		return nil
+	end
+	local out = buffer.create(16)
+	local arr = if pcall(vise.native.call, "PED::GET_PED_NEARBY_PEDS", "h,buf,i32->i32", me, out, -1) then read_u64_addr(out, 0) else 0
+	local head = if arr ~= 0 then vise.memory.read(arr, 0x28) else nil
+	local count = if head ~= nil then math.min(buffer.readu32(head, 0x08), 32) else 0
+	local refs = if count > 0 then vise.memory.read(arr + 0x28, count * 16) else nil
+	if refs == nil then
+		return nil
+	end
+	for i = 0, count - 1 do
+		local h = buffer.readstring(refs, i * 16, 16)
+		local v = if h ~= me and vise.native.handle_valid(h) then VehicleHelpers.current_vehicle(h) else nil
+		if v ~= nil then
+			local ok, x, y = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", v, true)
+			if ok and type(x) == "number" and (x - c[1]) ^ 2 + (y - c[2]) ^ 2 < 4.0 then
+				return v
+			end
+		end
+	end
+	return nil
+end
+
 local function scan_neighbor_vehicle(ped: string, px: number, py: number, pz: number, own_veh: string?): string?
 	local out = buffer.create(16)
 	local ok_n = pcall(vise.native.call, "PED::GET_PED_NEARBY_PEDS", "h,buf,i32->i32", ped, out, -1)
@@ -3723,6 +3742,7 @@ local function game_neighbor(dt: number, px: number, py: number, pz: number, own
 end
 
 function update_neighbor_radio(dt: number, ped: string?, has_pos: boolean, px: number, py: number, pz: number, own_veh: string?)
+	Guard.me = ped
 	Guard.ears_t -= dt
 	if Guard.ears_t <= 0.0 and has_pos and state.connected and mod_enabled then
 		Guard.ears_t = 0.5
