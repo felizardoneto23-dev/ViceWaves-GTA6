@@ -3679,13 +3679,14 @@ local function game_neighbor(dt: number, px: number, py: number, pz: number, own
 	end
 	neighbor_send_timer = 0.1
 	local open = clamp(c[6], 0.0, 1.0)
-	local d, g, p, m = compute_spatial_3d(c[1], c[2], c[3], px, py, pz, 1.5, Guard.car_reach(open), 0.85, "npc_car", nil, 0.1)
+	local d, g, p, m = compute_spatial_3d(c[1], c[2], c[3], px, py, pz, 1.5, Guard.car_reach(open), 0.85, "npc_car", own_veh, 0.1)
 	local gain, muffle = Guard.car_outside(open, g, m)
-	-- De dentro do seu carro, com o radio desligado, ainda tem o seu vidro no meio.
+	-- De dentro do seu carro, com o radio desligado, ainda tem o seu vidro no meio. O teste de parede
+	-- ignora o seu carro: ele batia na propria lataria e descontava duas vezes (sumia tudo).
 	local glass = if own_veh ~= nil then 1.0 - state.veh_openness(own_veh) else 0.0
 	emit_cmd({
-		action = "neighbor_spatial", mode = 0, pan = p * 0.8, muffle = clamp(muffle + glass * 0.55, 0.0, 0.94),
-		gain = gain * (1.0 - glass * 0.55), lpf = 16200, hpf = 40,
+		action = "neighbor_spatial", mode = 0, pan = p * 0.8, muffle = clamp(muffle + glass * 0.10, 0.0, 0.94),
+		gain = gain * (1.0 - glass * 0.25), lpf = 16200, hpf = 40,
 	})
 	if neighbor_sent_key == nil then
 		local h = Guard.heard[c[19]]
