@@ -1,0 +1,48 @@
+{
+  "atualizacoes": {
+    "embeds": [
+      {
+        "title": "ViceWaves v0.8.0 — A Cidade no Ritmo",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.8.0",
+        "color": 2278750,
+        "description": "O grave agora se sente, a rádio acompanha a cidade e o som dos outros carros ficou no lugar certo.",
+        "fields": [
+          {
+            "name": "🎮 Grave que se sente",
+            "value": "• O controle treme com o grave na balada e perto do seu carro com o porta-malas aberto.\n• A luz do carro pisca na batida (no máximo 2 vezes por segundo).\n• Em tiro, briga e fuga, a vibração é só do jogo."
+          },
+          {
+            "name": "📻 A rádio com a cidade",
+            "value": "• **Boletim do tempo:** se a locutora falou que vem temporal, vem mesmo.\n• **Cada noite com seu tema:** forró, latina, funk, anos 80, anime e anos 2000.\n• **Cada região com seu som** nos carros que passam."
+          },
+          {
+            "name": "🚗 Som dos carros",
+            "value": "• Rádio original no carro dos outros mais baixo, com o mesmo grave.\n• Carro fechado soa abafado; com a porta aberta, mais alto e claro.\n• Pegou o carro? A rádio que tocava nele continua.\n• Com o seu rádio desligado, dá para ouvir o grave do carro ao lado."
+          },
+          {
+            "name": "🚤 Barco",
+            "value": "• Os barcos dos outros ficam mudos.\n• No seu, o rádio toca ao entrar e continua como você deixou ao sair."
+          },
+          {
+            "name": "🔧 Também chega agora",
+            "value": "• Música em `.m4a` agora abre, e FLAC, OGG e MP3 variável entram no ponto certo.\n• Bater o carro não cala mais a música.\n• Trocar de rádio e pular música ficou mais rápido."
+          },
+          {
+            "name": "⚙️ Do seu jeito (com o F3 aberto)",
+            "value": "`E` vibração e efeitos • `D` cala o DJ e o boletim • `V` cada carro com um som diferente"
+          },
+          {
+            "name": "🔄 Como atualizar",
+            "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (na pasta do jogo, ao lado do `vodka.exe`).\nO **Pack Completo v0.7.0** é o atual, não precisa baixar as músicas de novo.\nAchou algo estranho? Conte em <#1582455495514525888>."
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.8.0 • GTA VI (VODKA / VISE)"
+        }
+      }
+    ]
+  },
+  "anuncios": {
+    "content": "📢 **ViceWaves v0.8.0 já está no ar!** O controle treme com o grave, a rádio ganhou boletim do tempo e noites com tema, e o som dos outros carros ficou mais baixo, com o mesmo grave.\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+  }
+}

@@ -125,6 +125,19 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 
 ---
 
+## Novidades da v0.8.0 — A Cidade no Ritmo
+
+- **Grave que se sente:** o controle treme com o grave na balada e perto do seu carro com o porta-malas aberto, e a luz do carro pisca na batida (no máximo duas vezes por segundo).
+- **Rádio com a cidade:** boletim do tempo, cada noite com seu tema e cada região com seu som.
+- **Carros dos outros:** o próprio GTA VI decide quem passa de rádio ligado e em qual estação. O som sai abafado com o carro fechado, mais claro com a porta aberta, e as rádios originais tocam um pouco mais baixo, com o mesmo grave.
+- **Barco:** os dos outros ficam mudos; o seu toca ao entrar e continua como você deixou ao sair.
+- **Você pega o carro e a música continua:** a rádio que você ouvia da rua é a mesma quando entra nele.
+- **`F3`:** `E` controla vibração e efeitos, `D` cala o DJ e o boletim, `V` liga um som diferente para cada carro.
+
+> O **Pack Completo v0.7.0** de músicas **não mudou** nesta atualização — não precisa baixar de novo!
+
+---
+
 ## Novidades da v0.7.8 — Cada Carro com Seu Som, Mais Leve e Mais Rápido
 
 - **Consertos:** música em `.m4a` agora abre; FLAC, OGG e MP3 variável entram no ponto certo da rádio, sem cortar o fim; bater o carro só faz o rádio chiar por um instante, sem calar a música.
@@ -383,7 +396,7 @@ cd audio-plugin
 cargo test
 cargo build --release
 cd ..
-.\tools\build-release.ps1 -Version 0.7.8
+.\tools\build-release.ps1 -Version 0.8.0
 ```
 
 ## Licença
