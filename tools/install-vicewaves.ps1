@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-    Instala ou atualiza o mod ViceWaves em uma pasta do VODKA / runner com VISE instalado.
+    Instala ou atualiza o mod ViceWaves em uma pasta do VODKA ou do LMB (LarpMoreBetter) com VISE instalado.
 .EXAMPLE
     .\tools\install-vicewaves.ps1
     .\tools\install-vicewaves.ps1 -Target "C:\Jogos_C\GTA_VI_Vodka"
+    .\tools\install-vicewaves.ps1 -Target "C:\Jogos_C\GTA_VI_LMB"
 #>
 param(
     [Parameter(Mandatory = $false)]
@@ -13,46 +14,82 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-if (Get-Process vodka -ErrorAction SilentlyContinue) {
-    Write-Host "[ERRO] O GTA VI (vodka.exe) esta aberto no momento!" -ForegroundColor Red
+if (Get-Process vodka, larp, larp-znver5 -ErrorAction SilentlyContinue) {
+    Write-Host "[ERRO] O GTA VI esta aberto no momento!" -ForegroundColor Red
     Write-Host "Feche o jogo e tente novamente para evitar arquivos bloqueados." -ForegroundColor Yellow
     exit 1
 }
 
-function Resolve-VodkaTarget {
+# A pasta do mod e a que tem o jogo: vodka.exe (VODKA e parentes) ou larp.exe (LMB / LarpMoreBetter).
+# No LMB o jogo, o VISE e os mods ficam em "bin"; quem aponta a pasta do larp-launcher.exe tambem acerta.
+function Find-PastaDoJogo {
+    param([string]$Pasta)
+    if ([string]::IsNullOrWhiteSpace($Pasta)) { return "" }
+    foreach ($p in @($Pasta, (Join-Path $Pasta "bin"))) {
+        foreach ($exe in "vodka.exe", "larp.exe", "larp-znver5.exe") {
+            if (Test-Path -LiteralPath (Join-Path $p $exe)) { return $p.TrimEnd('\', '/') }
+        }
+    }
+    return ""
+}
+
+function Resolve-GameTarget {
     param([string]$ExplicitTarget)
 
     if (-not [string]::IsNullOrWhiteSpace($ExplicitTarget)) {
+        $achada = Find-PastaDoJogo $ExplicitTarget
+        if ($achada) { return $achada }
         return $ExplicitTarget.TrimEnd('\', '/')
     }
 
     $repoParent = Split-Path -Parent $PSScriptRoot
+    # Extraido dentro da pasta do jogo: e nela, sem perguntar.
+    $aqui = Find-PastaDoJogo (Split-Path -Parent $repoParent)
+    if ($aqui) { return $aqui }
+
     $candidates = @(
-        (Split-Path -Parent $repoParent),
         "C:\Jogos_C\GTA_VI_Vodka",
         "C:\GTA_VI_Vodka",
         "C:\VODKA",
         "D:\VODKA",
         "D:\GTA_VI_Vodka",
         "C:\Games\GTA_VI_Vodka",
+        # LMB (LarpMoreBetter)
+        "C:\Jogos_C\GTA_VI_LMB",
+        "C:\GTA_VI_LMB",
+        "D:\GTA_VI_LMB",
+        "C:\LMB",
+        "D:\LMB",
+        "C:\Games\LMB",
         # Ports do mesmo motor (mesmo vodka.exe) instalados pelo Launcher do Rafa: Sherex AMD (Radeon), VODKA, VODKA RDNA
         (Join-Path $env:LOCALAPPDATA "sherex-amd"),
         (Join-Path $env:LOCALAPPDATA "vodka"),
         (Join-Path $env:LOCALAPPDATA "vodka-rdna")
     )
 
+    $achadas = @()
     foreach ($cand in $candidates) {
-        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path (Join-Path $cand "vodka.exe"))) {
-            return $cand
-        }
+        $p = Find-PastaDoJogo $cand
+        if ($p -and $achadas -notcontains $p) { $achadas += $p }
+    }
+    if ($achadas.Count -eq 1) { return $achadas[0] }
+    if ($achadas.Count -gt 1) {
+        Write-Host "Encontrei o GTA VI em mais de um lugar:" -ForegroundColor Cyan
+        for ($i = 0; $i -lt $achadas.Count; $i++) { Write-Host ("  {0}) {1}" -f ($i + 1), $achadas[$i]) }
+        $resp = 0
+        $txt = Read-Host "Em qual instalar? Digite o numero"
+        if ([int]::TryParse($txt, [ref]$resp) -and $resp -ge 1 -and $resp -le $achadas.Count) { return $achadas[$resp - 1] }
+        return ""
     }
 
     if ([Environment]::UserInteractive) {
         Add-Type -AssemblyName System.Windows.Forms
         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dlg.Description = "Selecione a pasta do VODKA ou do Sherex AMD (onde esta o arquivo vodka.exe)"
+        $dlg.Description = "Selecione a pasta do jogo: VODKA ou Sherex AMD (onde esta o vodka.exe) ou LMB (onde esta o larp-launcher.exe)"
         $dlg.ShowNewFolderButton = $false
         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            $achada = Find-PastaDoJogo $dlg.SelectedPath
+            if ($achada) { return $achada }
             return $dlg.SelectedPath
         }
     }
@@ -60,24 +97,31 @@ function Resolve-VodkaTarget {
     return ""
 }
 
-$ResolvedTarget = Resolve-VodkaTarget -ExplicitTarget $Target
+$ResolvedTarget = Resolve-GameTarget -ExplicitTarget $Target
 if ([string]::IsNullOrWhiteSpace($ResolvedTarget) -or -not (Test-Path $ResolvedTarget)) {
-    Write-Host "[ERRO] Pasta do VODKA nao encontrada ou selecao cancelada." -ForegroundColor Red
-    Write-Host "Dica: abra o terminal ou rode passando -Target `"C:\Caminho\Do\VODKA`"." -ForegroundColor Yellow
+    Write-Host "[ERRO] Pasta do jogo (VODKA ou LMB) nao encontrada ou selecao cancelada." -ForegroundColor Red
+    Write-Host "Dica: arraste a pasta do VODKA ou do LMB para cima do Instalar_ViceWaves.bat." -ForegroundColor Yellow
     exit 1
 }
 
-if (-not (Test-Path (Join-Path $ResolvedTarget "vodka.exe"))) {
-    Write-Host "[ERRO] A pasta selecionada nao contem 'vodka.exe': $ResolvedTarget" -ForegroundColor Red
-    Write-Host "Selecione a pasta principal do VODKA (a mesma onde fica vodka.exe)." -ForegroundColor Yellow
+if (-not (Find-PastaDoJogo $ResolvedTarget)) {
+    Write-Host "[ERRO] A pasta selecionada nao tem o jogo (vodka.exe ou larp.exe): $ResolvedTarget" -ForegroundColor Red
+    Write-Host "Selecione a pasta principal do VODKA (onde fica vodka.exe) ou do LMB (onde fica larp-launcher.exe)." -ForegroundColor Yellow
     exit 1
 }
 
-Write-Host "Pasta do VODKA detectada: $ResolvedTarget" -ForegroundColor Cyan
+$EhLmb = -not (Test-Path -LiteralPath (Join-Path $ResolvedTarget "vodka.exe"))
+$Port = if ($EhLmb) { "LMB" } else { "VODKA" }
+Write-Host "Pasta do $Port detectada: $ResolvedTarget" -ForegroundColor Cyan
 
 if (-not (Test-Path (Join-Path $ResolvedTarget "vise_core.dll"))) {
     Write-Host "[AVISO] 'vise_core.dll' nao encontrado nesta pasta!" -ForegroundColor Yellow
-    Write-Host "O ViceWaves precisa do VISE v0.5.0+ instalado na pasta do VODKA para carregar no jogo." -ForegroundColor Yellow
+    if ($EhLmb) {
+        Write-Host "O ViceWaves precisa do VISE. Abra o larp-launcher.exe, entre na parte de Mods e instale o VISE por la." -ForegroundColor Yellow
+        Write-Host "DEPOIS RODE ESTE INSTALADOR DE NOVO: sem isso o radio toca, mas o painel F3 nao aparece." -ForegroundColor Yellow
+    } else {
+        Write-Host "O ViceWaves precisa do VISE v0.5.0+ instalado na pasta do VODKA para carregar no jogo." -ForegroundColor Yellow
+    }
     Write-Host ""
 }
 
@@ -155,19 +199,27 @@ if (Test-Path $StationsSrc) {
     Write-Host "[OK] scripts\vicewaves_stations\ (musicas e configuracoes existentes preservadas)" -ForegroundColor Green
 }
 
-# 4. Garante enable_overlay = true no vise.ini
+# 4. Garante enable_overlay = true no vise.ini. No LMB, tambem frame_gen_compat = off: no "auto" o VISE
+#    nao desenha dentro do jogo e o painel F3 fica invisivel (o radio toca, o menu nao aparece).
 $ViseIni = Join-Path $ResolvedTarget "vise.ini"
 if (Test-Path $ViseIni) {
     $ini = [IO.File]::ReadAllText($ViseIni)
-    if ($ini -notmatch 'enable_overlay\s*=\s*true') {
-        if ($ini -match 'enable_overlay\s*=\s*false') {
-            $ini = $ini -replace 'enable_overlay\s*=\s*false', 'enable_overlay = true'
+    $ajustes = @(, @("enable_overlay", "true"))
+    if ($EhLmb) { $ajustes += , @("frame_gen_compat", "off") }
+    foreach ($a in $ajustes) {
+        $linha = "$($a[0]) = $($a[1])"
+        if ($ini -match "(?m)^[ \t]*$($a[0])[ \t]*=[ \t]*$($a[1])[ \t]*\r?$") { continue }
+        if ($ini -match "(?m)^[ \t]*$($a[0])[ \t]*=") {
+            $ini = $ini -replace "(?m)^[ \t]*$($a[0])[ \t]*=[^\r\n]*", $linha
+        } elseif ($ini -match "(?m)^[ \t]*\[vise\]") {
+            $ini = ([regex]"(?m)^[ \t]*\[vise\][^\r\n]*").Replace($ini, "[vise]`r`n$linha", 1)   # dentro da secao certa
         } else {
-            $ini = $ini.TrimEnd() + "`nenable_overlay = true`n"
+            $ini = $ini.TrimEnd() + "`r`n$linha`r`n"
         }
         [IO.File]::WriteAllText($ViseIni, $ini, (New-Object Text.UTF8Encoding $false))   # sem BOM
-        Write-Host "[OK] enable_overlay = true ativado no vise.ini" -ForegroundColor Green
+        Write-Host "[OK] $linha ativado no vise.ini" -ForegroundColor Green
     }
+    if ($EhLmb) { Write-Host "     No LMB o painel F3 nao funciona junto com a geracao de quadros (FG)." -ForegroundColor Yellow }
 }
 
 Write-Host ""
@@ -177,4 +229,4 @@ Write-Host "2) Abra o jogo e aperte F3 (ou LB + D-Pad Cima) para escolher a radi
 Write-Host ""
 Write-Host "PARA ATUALIZAR NO FUTURO (sem perder musicas):" -ForegroundColor Green
 Write-Host "  Feche o jogo e de duplo clique em  Atualizar_ViceWaves.bat" -ForegroundColor Green
-Write-Host "  Ele esta em: $ResolvedTarget  (ao lado do vodka.exe)" -ForegroundColor Green
+Write-Host "  Ele esta em: $ResolvedTarget  (ao lado do $(if ($EhLmb) { 'larp.exe' } else { 'vodka.exe' }))" -ForegroundColor Green

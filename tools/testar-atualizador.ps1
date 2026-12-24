@@ -106,13 +106,40 @@ Ok "zip diferente do SHA-256: recusa e nao troca nada" (($LASTEXITCODE -eq 1) -a
 $global:VwFonteZip = $ZipNovo
 $vazia = Join-Path $T "vazia"; New-Item -ItemType Directory $vazia | Out-Null
 & $NovoUpdater -Target $vazia -SemPack
-Ok "pasta sem vodka.exe: recusa" (($LASTEXITCODE -eq 1) -and -not (Get-ChildItem $vazia))
+Ok "pasta sem o jogo: recusa" (($LASTEXITCODE -eq 1) -and -not (Get-ChildItem $vazia))
 
 Write-Host "`n== Instalador"
 Novo-Jogo $Novo
 Ok "instala do zero e preserva o que e do jogador" (((Versao) -eq $Version) -and (Do-Jogador-Intacto))
 $ini = [IO.File]::ReadAllBytes((Join-Path $Jogo "vise.ini"))
 Ok "vise.ini ligado e sem marca invisivel" (($ini[0] -eq 0x5B) -and ([Text.Encoding]::ASCII.GetString($ini) -match "enable_overlay = true"))
+
+Write-Host "`n== LMB (LarpMoreBetter): tudo fica na pasta bin"
+$Lmb = Join-Path $T "GTA VI LMB"; $Bin = Join-Path $Lmb "bin"
+New-Item -ItemType Directory -Path $Bin -Force | Out-Null
+Set-Content (Join-Path $Lmb "larp-launcher.exe") "x"; Set-Content (Join-Path $Bin "larp.exe") "x"; Set-Content (Join-Path $Bin "vise_core.dll") "x"
+Set-Content (Join-Path $Bin "vise.ini") "[vise]`r`nframe_gen_compat = auto`r`n`r`n[luau]`r`nmax_scripts = 32" -Encoding ASCII
+$InstNovo = Join-Path $Novo "tools\install-vicewaves.ps1"
+$saida = (& $InstNovo -Target $Lmb 6>&1 | Out-String)
+$VerLmb = Join-Path $Bin "vicewaves-version.txt"
+Ok "aponta a pasta do launcher e instala no bin" ((Test-Path (Join-Path $Bin "plugins\vicewaves_audio.asi")) -and (Test-Path (Join-Path $Bin "scripts\vicewaves.luau")) -and (Test-Path (Join-Path $Bin "Atualizar_ViceWaves.bat")))
+Ok "nao deixa nada solto na pasta do launcher" (@(Get-ChildItem $Lmb).Count -eq 2)
+$ini = [IO.File]::ReadAllText((Join-Path $Bin "vise.ini"))
+Ok "painel F3 ligado, dentro da secao [vise]" (($ini -match "frame_gen_compat = off") -and ($ini -notmatch "= auto") -and ($ini.IndexOf("enable_overlay = true") -gt 0) -and ($ini.IndexOf("enable_overlay = true") -lt $ini.IndexOf("[luau]")))
+& $InstNovo -Target $Bin | Out-Null
+Ok "instalar de novo apontando o bin nao muda nem repete o vise.ini" ([IO.File]::ReadAllText((Join-Path $Bin "vise.ini")) -eq $ini)
+$UpLmb = Join-Path $Bin "scripts\vicewaves_updater.ps1"
+Set-Content $VerLmb "0.0.1"; Set-Content (Join-Path $Bin "scripts\vicewaves.luau") "velho"
+& $UpLmb -Target "$Bin\." -SemPack | Out-Null
+Ok "atualiza pelo bat do bin" (((Get-Content $VerLmb -Raw).Trim() -eq $Version) -and (Hash (Join-Path $Bin "scripts\vicewaves.luau")) -eq (Hash (Join-Path $Novo "luau\vicewaves.luau")))
+Set-Content $VerLmb "0.0.1"
+& $UpLmb -Target $Lmb -SemPack | Out-Null
+Ok "atualiza apontando a pasta do launcher" (((Get-Content $VerLmb -Raw).Trim() -eq $Version) -and @(Get-ChildItem $Lmb).Count -eq 2)
+& (Join-Path $Novo "tools\toggle-vicewaves.ps1") -GameDir $Lmb -Mode disable | Out-Null
+$desl = -not (Test-Path (Join-Path $Bin "scripts\vicewaves.luau"))
+& (Join-Path $Novo "tools\toggle-vicewaves.ps1") -GameDir $Lmb -Mode enable | Out-Null
+Ok "liga e desliga no LMB" ($desl -and (Test-Path (Join-Path $Bin "scripts\vicewaves.luau")))
+Ok "VODKA nao ganha o ajuste do LMB" ([IO.File]::ReadAllText((Join-Path $Jogo "vise.ini")) -notmatch "frame_gen_compat")
 
 Write-Host "`n== Pack de musicas"
 $P = Join-Path $T "pack"; $PS1 = Join-Path $P "vicewaves_stations\01_CDR_2000"
@@ -189,6 +216,10 @@ $ini1 = $py.IndexOf('INSTALLER_BAT = r"""') + 20; $fim1 = $py.IndexOf('"""', $in
 $r = "" | cmd /c "`"$(Join-Path $man2 'Instalar_Pack_ViceWaves.bat')`""
 $r | Out-Host
 Ok "instala o pack na mao" (Test-Path (Join-Path $Jogo "scripts\vicewaves_stations\01_CDR_2000\nova.mp3"))
+$man3 = Join-Path $Lmb "Pack"; Copy-Item $man2 $man3 -Recurse
+$r = "" | cmd /c "`"$(Join-Path $man3 'Instalar_Pack_ViceWaves.bat')`""
+$r | Out-Host
+Ok "instala o pack na mao no LMB" (Test-Path (Join-Path $Bin "scripts\vicewaves_stations\01_CDR_2000\nova.mp3"))
 
 Remove-Item -LiteralPath $T -Recurse -Force -ErrorAction SilentlyContinue
 if ($Falhas -gt 0) { throw "$Falhas teste(s) falharam" }

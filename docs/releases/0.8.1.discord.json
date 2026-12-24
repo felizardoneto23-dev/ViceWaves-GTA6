@@ -1,0 +1,36 @@
+{
+  "atualizacoes": {
+    "embeds": [
+      {
+        "title": "ViceWaves v0.8.1 — Agora também no LMB",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.8.1",
+        "color": 2278750,
+        "description": "O mod agora funciona também no LMB (LarpMoreBetter), com as mesmas rádios e o mesmo painel do VODKA.",
+        "fields": [
+          {
+            "name": "🎮 Novo: LMB",
+            "value": "• Rádio, roda de estações, painel `F3` e som dos carros.\n• O instalador acha o LMB sozinho. Se você tem VODKA e LMB, ele pergunta em qual instalar.\n• Não achou? Arraste a pasta do jogo para cima do `Instalar_ViceWaves.bat`."
+          },
+          {
+            "name": "📥 Como instalar no LMB",
+            "value": "1. No `larp-launcher.exe`, entre em **Mods** e instale o **VISE**.\n2. Feche o jogo e rode o **`Instalar_ViceWaves.bat`**.\n3. Entre no jogo e aperte **`F3`**.\nO painel `F3` não funciona junto com a geração de quadros (FG) no LMB."
+          },
+          {
+            "name": "🚗 Quem joga no VODKA",
+            "value": "Nada muda no jogo nesta versão."
+          },
+          {
+            "name": "🔄 Como atualizar",
+            "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (no VODKA, ao lado do `vodka.exe`; no LMB, dentro da pasta `bin`).\nO **Pack Completo v0.7.0** é o atual, não precisa baixar as músicas de novo.\nAchou algo estranho? Conte em <#1582455495514525888>."
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.8.1 • GTA VI (VODKA / LMB / VISE)"
+        }
+      }
+    ]
+  },
+  "anuncios": {
+    "content": "📢 **ViceWaves v0.8.1 já está no ar, agora também no LMB (LarpMoreBetter)!** As mesmas rádios e o mesmo painel `F3` do VODKA. O instalador acha o LMB sozinho.\n\n📥 **No LMB:** instale o VISE pela parte de **Mods** do launcher e depois rode o **`Instalar_ViceWaves.bat`**.\n🔄 **Já tem o mod no VODKA?** Nada muda no jogo; para atualizar, feche o jogo e use o **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+  }
+}

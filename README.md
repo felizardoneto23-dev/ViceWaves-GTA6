@@ -1,31 +1,33 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.7.7)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.8.1)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
-**ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
+**ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA ou LMB / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.7.7-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.8.1-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
-> Ele fica na **pasta do jogo, ao lado do `vodka.exe`**. Não precisa baixar de novo nem trocar pasta, e as suas músicas ficam intactas.
+> Ele fica na **pasta do jogo, ao lado do `vodka.exe`** (no **LMB**, dentro da pasta **`bin`**, ao lado do `larp.exe`). Não precisa baixar de novo nem trocar pasta, e as suas músicas ficam intactas.
 
 ---
 
 ## Instalação em 3 Passos (1 Clique, Sem Complicação)
 
 ### Pré-requisitos
-- Windows 10/11 (64 bits) com **VODKA** (`GTA VI 1.0.2.1`)
-- **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`)
+- Windows 10/11 (64 bits) com **VODKA** ou **LMB / LarpMoreBetter** (`GTA VI 1.0.2.1`)
+- **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`). No **LMB**, instale o VISE pela parte de **Mods** do `larp-launcher.exe`
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.7.7-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
-2. **Feche o GTA VI (`vodka.exe`)** se estiver aberto.
+1. Baixe **`ViceWaves-v0.8.1-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+2. **Feche o GTA VI** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
-   - Ele encontra a pasta do VODKA sozinho (ou abre uma janela para você clicar na pasta onde está o `vodka.exe`).
+   - Ele encontra a pasta do VODKA ou do LMB sozinho (ou abre uma janela para você escolher a pasta onde está o `vodka.exe` ou o `larp-launcher.exe`). Se achar mais de um, pergunta em qual instalar.
+   - Também dá para **arrastar a pasta do jogo para cima do `Instalar_ViceWaves.bat`**.
+   - **No LMB:** ele ajusta `frame_gen_compat = off` no `vise.ini`, porque sem isso o rádio toca mas o painel `F3` não aparece. O painel não funciona junto com a geração de quadros (FG).
    - Copia o plugin `.asi`, o script `.luau`, ativa `enable_overlay = true` no `vise.ini` e **nunca apaga suas músicas**.
-4. Abra o jogo pelo VODKA e aperte **`F3`** (ou **`LB + D-Pad Cima`** no controle) para abrir a grade de rádios!
+4. Abra o jogo e aperte **`F3`** (ou **`LB + D-Pad Cima`** no controle) para abrir a grade de rádios!
 
 ---
 
@@ -33,8 +35,8 @@
 
 **Resumo: feche o jogo → duplo clique em `Atualizar_ViceWaves.bat`.** Só isso.
 
-1. **Feche o GTA VI (`vodka.exe`)**. Com o jogo aberto o Windows trava o plugin e a atualização não entra.
-2. Abra a **pasta do VODKA (onde está o `vodka.exe`)** e dê um **duplo clique em `Atualizar_ViceWaves.bat`**.
+1. **Feche o GTA VI**. Com o jogo aberto o Windows trava o plugin e a atualização não entra.
+2. Abra a **pasta do VODKA (onde está o `vodka.exe`)** ou a **pasta `bin` do LMB (onde está o `larp.exe`)** e dê um **duplo clique em `Atualizar_ViceWaves.bat`**.
 3. Pronto! Ele baixa a versão mais recente aqui do GitHub, confere a integridade **SHA-256** e atualiza apenas o plugin e o script.
    - **Suas músicas, capas, packs e baladas (`clubs.json`) ficam 100% intactos!**
 
@@ -47,7 +49,7 @@
 > Este repositório **não** inclui MP3s protegidos por direitos autorais — vêm apenas pastas prontas com capas e pequenos áudios de teste.
 
 ### Jeito 1 — Jogando seus MP3 / WAV / FLAC / M4A nas pastas
-Abra dentro da pasta do VODKA:
+Abra dentro da pasta do VODKA (no LMB, dentro da pasta `bin`):
 ```text
 scripts\vicewaves_stations\
 ```
@@ -65,7 +67,7 @@ Cada pasta dentro dela vira um quadradinho no painel **`F3`**:
 ### Jeito 3 — Pack Completo de músicas (distribuído à parte, fora do GitHub)
 O Pack Completo (19 estações, 1.039 faixas, 153 vinhetas, 4,76 GB — Pack v0.7.0) **não fica neste repositório** por causa dos direitos autorais das músicas — o link é divulgado só no Discord do projeto, junto com o arquivo `pack-manifest.json`.
 1. Instale/atualize o mod normalmente (passos acima).
-2. Coloque o `pack-manifest.json` do Discord na pasta do VODKA (onde fica `vodka.exe`).
+2. Coloque o `pack-manifest.json` do Discord na mesma pasta do `Atualizar_ViceWaves.bat`.
 3. Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`. Depois do mod, ele pergunta se quer baixar o pack: baixa com retomada automática, confere o **SHA-256** e instala **sem apagar nada seu** (o seu `clubs.json` é preservado).
    - Só ver as versões, sem baixar: `.\scripts\vicewaves_updater.ps1 -Verificar`
    - Alternativa manual: baixe o `.zip` do pack, extraia e rode o `Instalar_Pack_ViceWaves.bat` que vem dentro.
@@ -122,6 +124,16 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.8.1 — Agora Também no LMB
+
+- **Funciona no LMB (LarpMoreBetter):** rádio, roda de estações, painel `F3` e som dos carros, com as mesmas músicas do VODKA.
+- **Instalador e atualizador reconhecem o LMB** e usam a pasta `bin`. Com VODKA e LMB no PC, o instalador pergunta em qual instalar.
+- **Painel `F3` no LMB:** o instalador já ajusta o `vise.ini`. O painel não funciona junto com a geração de quadros (FG).
+
+> O **Pack Completo v0.7.0** de músicas **não mudou** nesta atualização — não precisa baixar de novo!
 
 ---
 
@@ -358,6 +370,7 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 | Problema | Como resolver |
 | --- | --- |
 | **Windows mostrou tela azul *"O Windows protegeu o computador"* (SmartScreen)** | Clique em **"Mais informações"** → **"Executar assim mesmo"**. Isso acontece porque o `.bat` foi baixado da internet e não tem assinatura paga. |
+| **No LMB o rádio toca, mas o `F3` não abre** | Feche o jogo, abra `bin\vise.ini` e deixe `frame_gen_compat = off` e `enable_overlay = true` embaixo de `[vise]` (o `Instalar_ViceWaves.bat` já faz isso). |
 | **Apertei `F3` no jogo e não abriu nada** | 1) Confira se o **VISE v0.5.0+** (`vise_core.dll`) está instalado na pasta do VODKA.<br>2) Abra o arquivo `vise.ini` na pasta do VODKA e confirme que está escrito `enable_overlay = true`.<br>3) Veja se o arquivo `plugins\vicewaves_audio.asi` está na pasta `plugins\`. |
 | **Erro de *"arquivo em uso"* ou *"Acesso negado"* ao instalar/atualizar** | O GTA VI (`vodka.exe`) ainda está aberto. Feche o jogo completamente (se precisar, confira no Gerenciador de Tarefas) e rode o `.bat` de novo. |
 | **Estação aparece no `F3`, mas diz pasta vazia** | Coloque os áudios (`.mp3`, `.wav`, `.flac`, `.ogg`, `.m4a`) dentro da pasta da estação em `scripts\vicewaves_stations\Nome_Da_Estacao\` e aperte **`F11`** no `F3`. |
@@ -396,7 +409,7 @@ cd audio-plugin
 cargo test
 cargo build --release
 cd ..
-.\tools\build-release.ps1 -Version 0.8.0
+.\tools\build-release.ps1 -Version 0.8.1
 ```
 
 ## Licença

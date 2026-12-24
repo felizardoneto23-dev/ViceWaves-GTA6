@@ -24,10 +24,10 @@ IMPORTANTE: Primeiro instale o mod principal (código/plugin) baixando o arquivo
 `ViceWaves-v{version}-windows-x64.zip` no GitHub e rodando `Instalar_ViceWaves.bat`.
 
 Como instalar ESTE PACK DE MÚSICAS (1 clique):
-1. Feche o GTA VI (vodka.exe) se estiver aberto.
+1. Feche o GTA VI se estiver aberto.
 2. Extraia este arquivo `.zip` em qualquer pasta temporária do seu PC.
 3. Dê um duplo clique em `Instalar_Pack_ViceWaves.bat`
-   (ele encontra a pasta do VODKA automaticamente ou abre a janela para você selecionar;
+   (ele encontra a pasta do VODKA ou do LMB automaticamente ou abre a janela para você selecionar;
     copia todas as {stations_count} estações + vinhetas + clubs.json para `scripts\\vicewaves_stations\\`).
 
 Dica: Se o jogo já estiver aberto após copiar manualmente, aperte `F11` dentro do painel `F3`!
@@ -45,11 +45,12 @@ echo.
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ErrorActionPreference='Stop';" ^
-  "if (Get-Process vodka -ErrorAction SilentlyContinue) { Write-Host '[ERRO] Feche o GTA VI (vodka.exe) antes de instalar o pack!' -ForegroundColor Red; exit 1 }" ^
-  "$cands = @((Split-Path -Parent (Get-Location).Path), 'C:\Jogos_C\GTA_VI_Vodka', 'C:\GTA_VI_Vodka', 'C:\VODKA', 'D:\VODKA', 'D:\GTA_VI_Vodka', (Join-Path $env:LOCALAPPDATA 'sherex-amd'), (Join-Path $env:LOCALAPPDATA 'vodka'), (Join-Path $env:LOCALAPPDATA 'vodka-rdna'));" ^
-  "$target = ''; foreach ($c in $cands) { if ($c -and (Test-Path (Join-Path $c 'vodka.exe'))) { $target = $c; break } }" ^
-  "if (-not $target) { Add-Type -AssemblyName System.Windows.Forms; $dlg = New-Object System.Windows.Forms.FolderBrowserDialog; $dlg.Description='Selecione a pasta principal do VODKA (onde fica vodka.exe)'; if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $target = $dlg.SelectedPath } }" ^
-  "if (-not $target -or -not (Test-Path (Join-Path $target 'vodka.exe'))) { Write-Host '[ERRO] Pasta do VODKA com vodka.exe nao selecionada.' -ForegroundColor Red; exit 1 }" ^
+  "if (Get-Process vodka, larp, larp-znver5 -ErrorAction SilentlyContinue) { Write-Host '[ERRO] Feche o GTA VI antes de instalar o pack!' -ForegroundColor Red; exit 1 }" ^
+  "$cands = @((Split-Path -Parent (Get-Location).Path), 'C:\Jogos_C\GTA_VI_Vodka', 'C:\GTA_VI_Vodka', 'C:\VODKA', 'D:\VODKA', 'D:\GTA_VI_Vodka', (Join-Path $env:LOCALAPPDATA 'sherex-amd'), (Join-Path $env:LOCALAPPDATA 'vodka'), (Join-Path $env:LOCALAPPDATA 'vodka-rdna'), 'C:\Jogos_C\GTA_VI_LMB', 'C:\GTA_VI_LMB', 'D:\GTA_VI_LMB', 'C:\LMB', 'D:\LMB', 'C:\Games\LMB');" ^
+  "function Acha($d) { if ($d) { foreach ($p in @($d, (Join-Path $d 'bin'))) { foreach ($x in 'vodka.exe', 'larp.exe', 'larp-znver5.exe') { if (Test-Path -LiteralPath (Join-Path $p $x)) { return $p } } } } };" ^
+  "$target = Acha $cands[0]; if (-not $target) { $ok = @($cands | ForEach-Object { Acha $_ } | Select-Object -Unique); if ($ok.Count -eq 1) { $target = $ok[0] } elseif ($ok.Count -gt 1) { for ($i = 0; $i -lt $ok.Count; $i++) { Write-Host ('  ' + ($i + 1) + ') ' + $ok[$i]) }; $n = 0; if ([int]::TryParse((Read-Host 'Em qual instalar? Digite o numero'), [ref]$n) -and $n -ge 1 -and $n -le $ok.Count) { $target = $ok[$n - 1] } else { Write-Host '[ERRO] Numero invalido. Nada foi alterado.' -ForegroundColor Red; exit 1 } } };" ^
+  "if (-not $target) { Add-Type -AssemblyName System.Windows.Forms; $dlg = New-Object System.Windows.Forms.FolderBrowserDialog; $dlg.Description='Selecione a pasta do VODKA (onde fica vodka.exe) ou do LMB (onde fica larp-launcher.exe)'; if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $target = Acha $dlg.SelectedPath } }" ^
+  "if (-not $target) { Write-Host '[ERRO] Pasta do jogo (VODKA ou LMB) nao selecionada.' -ForegroundColor Red; exit 1 }" ^
   "$dst = Join-Path $target 'scripts\vicewaves_stations'; New-Item -ItemType Directory -Path $dst -Force | Out-Null;" ^
   "$src = Join-Path (Get-Location).Path 'vicewaves_stations';" ^
   "Write-Host \"Copiando pack para: $dst ...\" -ForegroundColor Cyan;" ^

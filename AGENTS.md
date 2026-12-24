@@ -14,7 +14,9 @@ Antes de dizer "pronto", leia as mensagens de todos os canais e procure a versao
 
 ## O que e o ViceWaves
 
-Mod de radio para GTA VI (build 1.0.2.1) rodando no VODKA com o VISE v0.5.0+.
+Mod de radio para GTA VI (build 1.0.2.1) rodando no VODKA ou no LMB (LarpMoreBetter) com o VISE v0.5.0+.
+No LMB a "pasta do jogo" e a `bin` (ao lado do `larp.exe`) e o `vise.ini` precisa de `frame_gen_compat = off`, senao o radio toca mas o F3 nao aparece.
+O `Atualizar_ViceWaves.bat` nao pode mudar nem um byte: os jogadores antigos rodam ele enquanto ele e trocado.
 E uma experiencia de radio curada pelo autor, com uma lista fixa de estacoes. Nao propor "packs escolhidos pelo jogador" nem importador de musicas do jogador.
 
 ## As duas pecas (nunca confundir)

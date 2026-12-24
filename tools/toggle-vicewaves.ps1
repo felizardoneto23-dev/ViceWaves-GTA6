@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-    Ativa ou desativa completamente o mod ViceWaves na pasta do GTA VI / VODKA.
+    Ativa ou desativa completamente o mod ViceWaves na pasta do GTA VI (VODKA ou LMB).
 .PARAMETER GameDir
-    Caminho da pasta onde fica o vodka.exe (padrao: C:\Jogos_C\GTA_VI_Vodka).
+    Pasta do vodka.exe (VODKA) ou do larp-launcher.exe (LMB). Padrao: C:\Jogos_C\GTA_VI_Vodka.
 .PARAMETER Mode
     'toggle' (padrao), 'disable' ou 'enable'.
 #>
@@ -14,7 +14,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$vodkaProc = Get-Process -Name "vodka", "larp*" -ErrorAction SilentlyContinue
+# No LMB os mods ficam na pasta "bin".
+if (-not (Test-Path -LiteralPath (Join-Path $GameDir "vodka.exe")) -and (Test-Path -LiteralPath (Join-Path $GameDir "bin\larp.exe"))) {
+    $GameDir = Join-Path $GameDir "bin"
+}
+
+$vodkaProc = Get-Process -Name "vodka", "larp", "larp-znver5" -ErrorAction SilentlyContinue
 $asiActive = Join-Path $GameDir "plugins\vicewaves_audio.asi"
 $asiDisabledDir = Join-Path $GameDir "plugins\.disabled"
 $asiDisabled = Join-Path $asiDisabledDir "vicewaves_audio.asi"
@@ -36,7 +41,7 @@ if (-not $targetEnable) {
         Move-Item -Force -Path $luauActive -Destination $luauDisabled
     }
     if ($vodkaProc) {
-        Write-Host "[ViceWaves] Script Luau desativado imediatamente com o jogo aberto! Feche o VODKA e rode novamente se quiser descarregar tambem a DLL (.asi)." -ForegroundColor Yellow
+        Write-Host "[ViceWaves] Script Luau desativado imediatamente com o jogo aberto! Feche o jogo e rode novamente se quiser descarregar tambem a DLL (.asi)." -ForegroundColor Yellow
     } else {
         New-Item -ItemType Directory -Force -Path $asiDisabledDir | Out-Null
         if (Test-Path $asiActive) {

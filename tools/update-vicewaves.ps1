@@ -40,17 +40,33 @@ $ErrorActionPreference = "Stop"
 # A barra de progresso do PowerShell 5.1 deixa downloads e extracoes muito mais lentos.
 $ProgressPreference = "SilentlyContinue"
 
-if (-not $Verificar -and (Get-Process vodka -ErrorAction SilentlyContinue)) {
-    Write-Host "[ERRO] O GTA VI (vodka.exe) esta aberto no momento!" -ForegroundColor Red
+if (-not $Verificar -and (Get-Process vodka, larp, larp-znver5 -ErrorAction SilentlyContinue)) {
+    Write-Host "[ERRO] O GTA VI esta aberto no momento!" -ForegroundColor Red
     Write-Host "Feche o jogo primeiro e depois abra Atualizar_ViceWaves.bat novamente." -ForegroundColor Yellow
     exit 1
+}
+
+# A pasta do mod e a que tem o jogo: vodka.exe (VODKA e parentes) ou larp.exe (LMB / LarpMoreBetter).
+# No LMB o jogo, o VISE e os mods ficam em "bin"; quem aponta a pasta do larp-launcher.exe tambem acerta.
+function Find-PastaDoJogo {
+    param([string]$Pasta)
+    if ([string]::IsNullOrWhiteSpace($Pasta)) { return "" }
+    foreach ($p in @($Pasta, (Join-Path $Pasta "bin"))) {
+        foreach ($exe in "vodka.exe", "larp.exe", "larp-znver5.exe") {
+            if (Test-Path -LiteralPath (Join-Path $p $exe)) { return $p.TrimEnd('\', '/') }
+        }
+    }
+    return ""
 }
 
 function Resolve-UpdateTarget {
     param([string]$ExplicitTarget)
 
     if (-not [string]::IsNullOrWhiteSpace($ExplicitTarget)) {
-        return (Resolve-Path -LiteralPath $ExplicitTarget).Path.TrimEnd('\', '/')
+        $dada = (Resolve-Path -LiteralPath $ExplicitTarget).Path.TrimEnd('\', '/')
+        $achada = Find-PastaDoJogo $dada
+        if ($achada) { return $achada }
+        return $dada
     }
 
     $scriptParent = Split-Path -Parent $PSScriptRoot
@@ -62,29 +78,35 @@ function Resolve-UpdateTarget {
         "C:\VODKA",
         "D:\VODKA",
         "D:\GTA_VI_Vodka",
+        # LMB (LarpMoreBetter)
+        "C:\Jogos_C\GTA_VI_LMB",
+        "C:\GTA_VI_LMB",
+        "D:\GTA_VI_LMB",
+        "C:\LMB",
+        "D:\LMB",
+        "C:\Games\LMB",
         # Ports do mesmo motor (mesmo vodka.exe) instalados pelo Launcher do Rafa: Sherex AMD (Radeon), VODKA, VODKA RDNA
         (Join-Path $env:LOCALAPPDATA "sherex-amd"),
         (Join-Path $env:LOCALAPPDATA "vodka"),
         (Join-Path $env:LOCALAPPDATA "vodka-rdna")
     )
     foreach ($cand in $candidates) {
-        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path (Join-Path $cand "vodka.exe"))) {
-            return $cand
-        }
+        $achada = Find-PastaDoJogo $cand
+        if ($achada) { return $achada }
     }
     return ""
 }
 
 $ResolvedTarget = Resolve-UpdateTarget -ExplicitTarget $Target
 if ([string]::IsNullOrWhiteSpace($ResolvedTarget) -or -not (Test-Path $ResolvedTarget)) {
-    Write-Host "[ERRO] Nao foi possivel encontrar a pasta do VODKA (onde fica vodka.exe)." -ForegroundColor Red
-    Write-Host "Coloque Atualizar_ViceWaves.bat dentro da pasta principal do VODKA ou passe -Target." -ForegroundColor Yellow
+    Write-Host "[ERRO] Nao foi possivel encontrar a pasta do jogo (VODKA ou LMB)." -ForegroundColor Red
+    Write-Host "Coloque Atualizar_ViceWaves.bat ao lado do vodka.exe (VODKA) ou do larp.exe (LMB, pasta bin) ou passe -Target." -ForegroundColor Yellow
     exit 1
 }
 
-if (-not (Test-Path -LiteralPath (Join-Path $ResolvedTarget "vodka.exe"))) {
-    Write-Host "[ERRO] Esta pasta nao tem o vodka.exe: $ResolvedTarget" -ForegroundColor Red
-    Write-Host "O Atualizar_ViceWaves.bat precisa ficar na pasta principal do VODKA. Nada foi alterado." -ForegroundColor Yellow
+if (-not (Find-PastaDoJogo $ResolvedTarget)) {
+    Write-Host "[ERRO] Esta pasta nao tem o jogo (vodka.exe ou larp.exe): $ResolvedTarget" -ForegroundColor Red
+    Write-Host "O Atualizar_ViceWaves.bat precisa ficar ao lado do vodka.exe (VODKA) ou do larp.exe (LMB, pasta bin). Nada foi alterado." -ForegroundColor Yellow
     exit 1
 }
 
@@ -260,7 +282,10 @@ function Update-Mod {
 function Find-PackManifestSource {
     if (-not [string]::IsNullOrWhiteSpace($ManifestFile)) { return @{ kind = "file"; value = $ManifestFile } }
     if (-not [string]::IsNullOrWhiteSpace($ManifestUrl)) { return @{ kind = "url"; value = $ManifestUrl } }
-    foreach ($cand in @((Join-Path $ResolvedTarget "pack-manifest.json"), (Join-Path $ResolvedTarget "scripts\pack-manifest.json"), (Join-Path $PSScriptRoot "pack-manifest.json"))) {
+    $lugares = @((Join-Path $ResolvedTarget "pack-manifest.json"), (Join-Path $ResolvedTarget "scripts\pack-manifest.json"), (Join-Path $PSScriptRoot "pack-manifest.json"))
+    # No LMB a pasta que o jogador conhece e a do launcher, uma acima do bin.
+    if ((Split-Path -Leaf $ResolvedTarget) -ieq "bin") { $lugares += (Join-Path (Split-Path -Parent $ResolvedTarget) "pack-manifest.json") }
+    foreach ($cand in $lugares) {
         if (Test-Path -LiteralPath $cand) { return @{ kind = "file"; value = $cand } }
     }
     return $null
@@ -300,7 +325,7 @@ function Update-Pack {
     if (-not $src) {
         Write-Host "[--] Pack de musicas: nenhum pack-manifest.json encontrado." -ForegroundColor Yellow
         Write-Host "     O pack e distribuido a parte (nao fica no GitHub). Pegue o pack-manifest.json no Discord," -ForegroundColor Yellow
-        Write-Host "     coloque na pasta do jogo (onde fica vodka.exe) e rode de novo, ou use -ManifestUrl <link https>." -ForegroundColor Yellow
+        Write-Host "     coloque na mesma pasta do Atualizar_ViceWaves.bat e rode de novo, ou use -ManifestUrl <link https>." -ForegroundColor Yellow
         return
     }
     Write-Host "Verificando o pack de musicas ($($src.kind): $($src.value)) ..." -ForegroundColor Cyan
