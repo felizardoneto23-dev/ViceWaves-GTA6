@@ -2666,6 +2666,15 @@ local AMBIENT_SPEECH_MAX_DIST = 5.0
 local CAR_EXTERIOR_RANGE = 16.0
 local CAR_EXTERIOR_GAIN = 0.20
 local CAR_EXTERIOR_MUFFLE = 0.62 -- corta acima de ~1,6 kHz: sobra o grave abafado da lataria
+-- O carro dos outros soa como o do jogador por fora (pedido dele em 24/12/2026): mesmo alcance, volume
+-- e lataria. Do jogo vem so quem esta com radio, a estacao e o quanto o carro esta aberto.
+function Guard.car_reach(open: number): number
+	return CAR_EXTERIOR_RANGE + open * 18.0
+end
+function Guard.car_outside(open: number, g: number, m: number): (number, number)
+	local floor = clamp(CAR_EXTERIOR_MUFFLE * (1.0 - open * 0.78), 0.12, CAR_EXTERIOR_MUFFLE)
+	return g * (CAR_EXTERIOR_GAIN + open * 0.38), clamp(floor + m * 0.35, floor, 0.92)
+end
 local function nearby_ped_speech(dt: number, ped: string?): (number?, boolean)
 	if nearby_speech_failed or ped == nil or not vise.native.handle_valid(ped) then
 		return nil, false
@@ -3609,10 +3618,11 @@ local function game_neighbor(dt: number, px: number, py: number, pz: number, own
 		local own = (own_veh ~= nil or last_radio_veh ~= nil) and (c[1] - mine_x) ^ 2 + (c[2] - mine_y) ^ 2 + (c[3] - mine_z) ^ 2 < 9.0
 		if c[5] == 1 and not own and wheel_by_hash[c[4]] ~= nil then
 			local d = math.sqrt((c[1] - px) ^ 2 + (c[2] - py) ^ 2 + (c[3] - pz) ^ 2)
-			if c[19] == neighbor_sent_key then
+			local reach = Guard.car_reach(clamp(c[6], 0.0, 1.0))
+			if c[19] == neighbor_sent_key and d < reach + 3.0 then
 				cur, cur_d = c, d
 			end
-			if d < best_d then
+			if d < best_d and d < reach then
 				best, best_d = c, d
 			end
 		end
@@ -3637,13 +3647,14 @@ local function game_neighbor(dt: number, px: number, py: number, pz: number, own
 		return
 	end
 	neighbor_send_timer = 0.1
-	local d, _g, p = compute_spatial_3d(c[1], c[2], c[3], px, py, pz, 1.5, 60.0, 0.85, "npc_car", nil, 0.1)
+	local open = clamp(c[6], 0.0, 1.0)
+	local d, g, p, m = compute_spatial_3d(c[1], c[2], c[3], px, py, pz, 1.5, Guard.car_reach(open), 0.85, "npc_car", nil, 0.1)
+	local gain, muffle = Guard.car_outside(open, g, m)
 	-- De dentro do seu carro, com o radio desligado, ainda tem o seu vidro no meio.
 	local glass = if own_veh ~= nil then 1.0 - state.veh_openness(own_veh) else 0.0
 	emit_cmd({
-		action = "neighbor_spatial", mode = 6, pan = p * 0.8, muffle = clamp(Guard.occ * 0.30 + glass * 0.55, 0.0, 0.9),
-		gain = Guard.car_gain(c, d) * (1.0 - glass * 0.55),
-		lpf = c[8], hpf = c[10], q = { c[9], c[11] }, eq = { c[12], c[13], c[14], c[15], c[16], c[17] },
+		action = "neighbor_spatial", mode = 0, pan = p * 0.8, muffle = clamp(muffle + glass * 0.55, 0.0, 0.94),
+		gain = gain * (1.0 - glass * 0.55), lpf = 16200, hpf = 40,
 	})
 	if neighbor_sent_key == nil then
 		local h = Guard.heard[c[19]]

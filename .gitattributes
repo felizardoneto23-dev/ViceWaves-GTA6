@@ -1,2 +1,4 @@
 # O Atualizar_ViceWaves.bat troca a si mesmo enquanto roda: precisa ter sempre os mesmos bytes (CRLF).
 *.bat text eol=crlf
+# O VISE recusa script acima de 262.144 bytes: sem o CR em cada linha sobram ~7 KB no pacote.
+*.luau text eol=lf
