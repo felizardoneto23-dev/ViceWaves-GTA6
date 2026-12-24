@@ -361,6 +361,37 @@ function Guard.is_boat(veh: string, class: any): boolean
 	end
 	return class == 14
 end
+-- Barco dos outros fica mudo: so toca o que o jogador usou, do jeito que ele deixou (24/12/2026).
+-- A lista do jogo traz so o lugar; aqui se acha o veiculo que esta nele. Sem resposta, conta como carro.
+Guard.boats, Guard.boats_n = {}, 0
+function Guard.boat_at(c: any): boolean
+	local b: any = Guard.boats[c[19]]
+	if b ~= nil and Guard.clock - b[1] < 4.0 then
+		return b[2]
+	end
+	if b == nil then
+		Guard.boats_n += 1
+		if Guard.boats_n > 24 then
+			Guard.boats, Guard.boats_n = {}, 1
+		end
+	end
+	local found = false
+	for _, flags in ipairs({ 12294, 70, 127 }) do -- 12294 = barcos; os outros dois, qualquer veiculo
+		local ok, veh = pcall(vise.native.call, "VEHICLE::GET_CLOSEST_VEHICLE", "v3,f32,u64,i32->h", c[1], c[2], c[3], 6.0, "0x0000000000000000", flags)
+		if ok and veh ~= nil and vise.native.handle_valid(veh) then
+			local ok_c, x, y = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", veh, true)
+			if ok_c and type(x) == "number" and (x - c[1]) ^ 2 + (y - c[2]) ^ 2 < 4.0 then
+				found = Guard.is_boat(veh, nil)
+				break
+			end
+		end
+	end
+	if found and (b == nil or not b[2]) then
+		vise.log("ViceWaves rua: barco " .. c[19] .. " fica mudo")
+	end
+	Guard.boats[c[19]] = { Guard.clock, found }
+	return found
+end
 function Guard.doors(veh: string): any
 	local now = Guard.clock
 	local d: any = Guard.doors_seen[veh]
@@ -3575,7 +3606,7 @@ local function scan_neighbor_vehicle(ped: string, px: number, py: number, pz: nu
 			local v = VehicleHelpers.current_vehicle(h)
 			if v ~= nil and v ~= own_veh and v ~= last_radio_veh and not seen[v] then
 				seen[v] = true
-				if neighbor_radio_on(v) and VehicleHelpers.is_engine_running(v) then
+				if neighbor_radio_on(v) and VehicleHelpers.is_engine_running(v) and not Guard.doors(v).boat then
 					local ok_c, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", v, true)
 					if ok_c and type(x) == "number" then
 						local dx, dy, dz = x - px, y - py, z - pz
@@ -3616,9 +3647,9 @@ local function game_neighbor(dt: number, px: number, py: number, pz: number, own
 	local best, best_d, cur, cur_d = nil, 60.0, nil, 60.0
 	for _, c in ipairs(Guard.cars) do
 		local own = (own_veh ~= nil or last_radio_veh ~= nil) and (c[1] - mine_x) ^ 2 + (c[2] - mine_y) ^ 2 + (c[3] - mine_z) ^ 2 < 9.0
-		if c[5] == 1 and not own and wheel_by_hash[c[4]] ~= nil then
-			local d = math.sqrt((c[1] - px) ^ 2 + (c[2] - py) ^ 2 + (c[3] - pz) ^ 2)
-			local reach = Guard.car_reach(clamp(c[6], 0.0, 1.0))
+		local d = math.sqrt((c[1] - px) ^ 2 + (c[2] - py) ^ 2 + (c[3] - pz) ^ 2)
+		local reach = Guard.car_reach(clamp(c[6], 0.0, 1.0))
+		if c[5] == 1 and not own and wheel_by_hash[c[4]] ~= nil and d < reach + 3.0 and not Guard.boat_at(c) then
 			if c[19] == neighbor_sent_key and d < reach + 3.0 then
 				cur, cur_d = c, d
 			end
