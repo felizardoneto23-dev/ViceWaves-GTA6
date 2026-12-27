@@ -9,7 +9,7 @@
         "fields": [
           {
             "name": "🐧 Suporte nativo ao Linux (PengVIn)",
-            "value": "• Motor de áudio nativo (PipeWire/ALSA), roda de rádios, podcasts, vinhetas, clima vivo e **Smart Trunk v1.1.0**.\n• Fix automático do painel **`F3`** no Linux (`Guard.hud_canvas_upload`): cabeçalho, capas, abas e **Extras & Mods** nítidos sem afetar o Windows.\n• Pasta `pengvin/` oficial e guia completo no novo canal **`#🐧-linux-pengvin`**."
+            "value": "• Motor de áudio nativo (PipeWire/ALSA), roda de rádios, podcasts, vinhetas, clima vivo e **Smart Trunk v1.1.0**.\n• Fix automático do painel **`F3`** no Linux (`Guard.hud_canvas_upload`): cabeçalho, capas, abas e **Extras & Mods** nítidos sem afetar o Windows.\n• Pasta `pengvin/` oficial e guia completo no novo canal <#1586788393164079194>."
           },
           {
             "name": "⚡ Instalar ou atualizar no Linux (1 comando)",
@@ -27,6 +27,6 @@
     ]
   },
   "anuncios": {
-    "content": "🐧 **ViceWaves v0.8.4 já está no ar — agora também no Linux (PengVIn)!**\nO script oficial agora detecta o Linux automaticamente (com o painel **`F3`** 100% funcionando, **Extras & Mods**, **Smart Trunk v1.1.0** e instalador de **1 comando**!).\n\n🪟 **Windows:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`**.\n🐧 **Linux:** confira o guia completo no novo canal **`#🐧-linux-pengvin`**!\n🎵 **Pack Completo v0.8.2** (Rock FM) não mudou — não precisa baixar de novo!\n📜 Detalhes: <#1582455447854514176>"
+    "content": "🐧 **ViceWaves v0.8.4 já está no ar — agora também no Linux (PengVIn)!**\nO script oficial agora detecta o Linux automaticamente (com o painel **`F3`** 100% funcionando, **Extras & Mods**, **Smart Trunk v1.1.0** e instalador de **1 comando**!).\n\n🪟 **Windows:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`**.\n🐧 **Linux:** confira o guia completo no novo canal <#1586788393164079194>!\n🎵 **Pack Completo v0.8.2** (Rock FM) não mudou — não precisa baixar de novo!\n📜 Detalhes: <#1582455447854514176>"
   }
 }

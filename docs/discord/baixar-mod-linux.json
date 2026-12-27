@@ -1,0 +1,13 @@
+{
+  "embeds": [
+    {
+      "title": "🐧 ViceWaves no Linux (PengVIn + VISE)",
+      "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.8.4",
+      "color": 2278750,
+      "description": "A partir da **v0.8.4**, o **ViceWaves** roda nativamente no **Linux** através do **PengVIn + VISE**!\n\nCom o **jogo fechado**, abra o terminal e rode:\n```sh\ncurl -sSfL https://raw.githubusercontent.com/felizardoneto23-dev/ViceWaves-GTA6/main/instalar-linux.sh | bash\n```\n• **Pré-requisito:** instale e ative o **VISE** em **PengVIn → Mods → Explorar → VISE**.\n• **Músicas (opcional):** baixe o `pack-manifest.json` em <#1582455459451895840>, salve em `~/Downloads` e rode o comando acima de novo.\n• **Guia completo, controles e dicas:** <#1586788393164079194>",
+      "footer": {
+        "text": "ViceWaves v0.8.4 • Linux (PengVIn + VISE)"
+      }
+    }
+  ]
+}
