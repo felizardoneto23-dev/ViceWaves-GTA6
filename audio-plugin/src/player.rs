@@ -3765,6 +3765,15 @@ pub enum PlayerCmd {
         #[serde(default)]
         notify: bool,
     },
+    SetMenuMusic {
+        enabled: bool,
+    },
+    SetWeatherFx {
+        #[serde(default)]
+        storm_sky: Option<bool>,
+        #[serde(default)]
+        no_heat_haze: Option<bool>,
+    },
     ToggleSmartRadio {
         #[serde(default)]
         notify: bool,
@@ -4012,6 +4021,8 @@ struct EngineState {
     auto_paused: bool,
     game_paused: bool,
     vm_suspended_paused: bool,
+    keep_playing_in_menu: bool,
+    menu_duck_active: bool,
     mod_enabled: bool,
     car_only: bool,
     active_category: usize,
@@ -4263,6 +4274,8 @@ impl EngineState {
             auto_paused: false,
             game_paused: false,
             vm_suspended_paused: false,
+            keep_playing_in_menu: false,
+            menu_duck_active: false,
             mod_enabled: true,
             car_only: true,
             active_category: 0,
@@ -5085,7 +5098,13 @@ impl EngineState {
 
     /// Ganho do "engasgo" da batida (1.0 = normal).
     fn sync_spatial_controls(&self) {
-        let main_gain = self.duck * self.music_dj_duck;
+        let menu_gain = if self.menu_duck_active { 0.42 } else { 1.0 };
+        let eff_muffle = if self.menu_duck_active {
+            self.last_muffle.max(0.45)
+        } else {
+            self.last_muffle
+        };
+        let main_gain = self.duck * self.music_dj_duck * menu_gain;
         let is_podcast = self
             .active_station_idx
             .and_then(|i| self.stations.get(i))
@@ -5094,7 +5113,7 @@ impl EngineState {
         let eff_fm = if is_podcast { 0.0 } else { self.last_fm_static };
         self.spatial.set_full(
             self.last_pan,
-            self.last_muffle,
+            eff_muffle,
             main_gain,
             self.last_acoustic_mode,
             self.last_reverb,
@@ -5110,7 +5129,7 @@ impl EngineState {
         self.spatial.set_native_q(self.last_native_q);
         self.outgoing_spatial.set_full(
             self.last_pan,
-            self.last_muffle,
+            eff_muffle,
             main_gain,
             self.last_acoustic_mode,
             self.last_reverb,
@@ -5122,10 +5141,10 @@ impl EngineState {
         self.outgoing_spatial.set_native_q(self.last_native_q);
         self.vinheta_spatial.set_full(
             self.last_pan,
-            self.last_muffle,
+            eff_muffle,
             // No extra voice boost here: the +1 dB voice bias is already in the pre-measured
             // static gain (`VOICE_BIAS_DB`). The old `* 1.12` would double it in game.
-            self.duck.clamp(0.0, 1.65) * self.dj_voice_fade_gain(),
+            self.duck.clamp(0.0, 1.65) * self.dj_voice_fade_gain() * menu_gain,
             self.last_acoustic_mode,
             self.last_reverb,
         );
@@ -7043,6 +7062,28 @@ impl EngineState {
     }
 
     fn sync_vm_suspend(&mut self, suspended: bool) {
+        if self.keep_playing_in_menu {
+            let changed = self.menu_duck_active != suspended || self.vm_suspended_paused;
+            self.vm_suspended_paused = false;
+            self.menu_duck_active = suspended;
+            if changed {
+                self.sync_spatial_controls();
+                self.sync_all_sink_pause_states();
+                if !suspended {
+                    self.last_heartbeat = self
+                        .spatial
+                        .load_heartbeat()
+                        .wrapping_add(self.vinheta_spatial.load_heartbeat());
+                    self.last_heartbeat_at = Instant::now();
+                    self.last_listen_tick = Instant::now();
+                }
+            }
+            return;
+        }
+        if self.menu_duck_active {
+            self.menu_duck_active = false;
+            self.sync_spatial_controls();
+        }
         if self.vm_suspended_paused == suspended {
             return;
         }
@@ -7866,6 +7907,43 @@ impl EngineState {
                     };
                     self.render_custom_toast("ViceWaves", msg, Some("#38bdf8"));
                 }
+            }
+            PlayerCmd::SetMenuMusic { enabled } => {
+                self.keep_playing_in_menu = enabled;
+                if enabled && self.vm_suspended_paused {
+                    self.vm_suspended_paused = false;
+                    self.menu_duck_active = true;
+                    if let Some(sidx) = self.active_station_idx {
+                        if let Some(Some(clock)) = self.radio_clocks.get_mut(sidx) {
+                            if let Some(p_el) = clock.paused_elapsed.take() {
+                                clock.track_started_at = Instant::now()
+                                    .checked_sub(Duration::from_secs_f64(p_el))
+                                    .unwrap_or_else(Instant::now);
+                            }
+                        }
+                    }
+                    self.sync_spatial_controls();
+                    self.sync_all_sink_pause_states();
+                } else if !enabled && self.menu_duck_active {
+                    self.menu_duck_active = false;
+                    self.vm_suspended_paused = true;
+                    if !self.game_paused {
+                        if let Some(sidx) = self.active_station_idx {
+                            let cur_el = self.current_elapsed();
+                            if let Some(Some(clock)) = self.radio_clocks.get_mut(sidx) {
+                                clock.paused_elapsed = Some(cur_el);
+                            }
+                        }
+                    }
+                    self.sync_spatial_controls();
+                    self.sync_all_sink_pause_states();
+                }
+            }
+            PlayerCmd::SetWeatherFx {
+                storm_sky,
+                no_heat_haze,
+            } => {
+                crate::native_meta::set_weather_fx(storm_sky, no_heat_haze);
             }
             PlayerCmd::ToggleSmartRadio { notify } => {
                 self.smart_radio_enabled = !self.smart_radio_enabled;
@@ -10908,6 +10986,49 @@ mod tests {
 
         engine.auto_paused = false;
         assert!(!engine.is_effectively_paused());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn menu_music_keeps_radio_playing_softly_when_vm_suspends() {
+        let tmp = std::env::temp_dir().join("vw_test_menu_music");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut engine = EngineState::new(tmp.clone(), tmp.clone());
+        engine.active_station_idx = Some(0);
+        engine.radio_clocks.clear();
+        engine.radio_clocks.push(Some(RadioClock {
+            order: vec![0],
+            cursor: 0,
+            track_started_at: Instant::now() - Duration::from_secs(5),
+            paused_elapsed: None,
+        }));
+
+        // Default off: VM suspend pauses playback
+        engine.sync_vm_suspend(true);
+        assert!(engine.is_effectively_paused());
+        assert!(!engine.menu_duck_active);
+
+        // Enable menu music while suspended: resumes smoothly with soft duck
+        engine.apply_cmd(PlayerCmd::SetMenuMusic { enabled: true });
+        assert!(!engine.is_effectively_paused());
+        assert!(engine.menu_duck_active);
+
+        // Exiting pause map clears duck
+        engine.sync_vm_suspend(false);
+        assert!(!engine.is_effectively_paused());
+        assert!(!engine.menu_duck_active);
+
+        // Re-entering pause map with menu music ON stays playing & ducks softly
+        engine.sync_vm_suspend(true);
+        assert!(!engine.is_effectively_paused());
+        assert!(engine.menu_duck_active);
+        assert!(engine.radio_clocks[0].as_ref().unwrap().paused_elapsed.is_none());
+
+        // Turning menu music OFF while suspended pauses cleanly
+        engine.apply_cmd(PlayerCmd::SetMenuMusic { enabled: false });
+        assert!(engine.is_effectively_paused());
+        assert!(!engine.menu_duck_active);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

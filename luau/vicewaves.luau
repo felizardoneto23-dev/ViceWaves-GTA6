@@ -130,32 +130,14 @@ type WheelSlotBinding = {
 	pic_key: string?,
 }
 
--- F3 B2: uma fileira so de radios, 6 por vez, rolando para os lados.
 local GRID_COLS = 6
 local MAX_VISIBLE_ROWS = 1
--- VISE aceita ate 16 estacoes nossas na roda nativa (docs/ui/radio.md): cada uma toma o lugar
--- de uma radio original, da vaga 20 (WKTT) descendo, sempre vizinhas.
--- Vagas da roda que o ViceWaves usa, em ordem. 20..17: o VISE troca a radio na tabela do jogo
--- (station_add). Abaixo de 17 essa troca derruba o jogo (testado: vaga 16 = radio_the_wipe), entao
--- nelas so trocamos nome e capa da radio original, sem mexer na tabela. A 11 fica de fora: o mod nao
--- sabe o nome dela, e sem nome nao da para trocar a capa.
 local WHEEL_SLOT_ORDER: { number } = { 20, 19, 18, 17, 16, 15, 14, 13, 12, 10, 9, 8, 7, 6, 5, 4 }
--- Nenhuma vaga mexe mais na tabela do jogo (station_add): reinserir na mesma partida, ao
--- religar pelo Ctrl+F3, fazia o VISE republicar a vaga 16 e derrubava o jogo. Todas as vagas
--- agora so trocam nome e capa da radio original, que da para desfazer e refazer a vontade.
 local WHEEL_PUBLISH_MIN_SLOT = 99
--- Roda do carro, tecla Q com o F3 aberto (salvo em "wheel_mode"), em ciclo:
---   "quatro"   so as 4 radios escolhidas no F3 com 1-4 (padrao, roda mais limpa)
---   "todas"    todas as radios do mod (ate 16 vagas)
---   "original" nenhuma: a roda fica 100% com as radios do jogo
---   "mundo"    as 16 melhores radios AO VIVO do mundo (Brasil, Miami e Mundo)
--- O tamanho da roda e sempre MAX_WHEEL_STATIONS: 4, 16, 0 ou 16.
 local MAX_WHEEL_STATIONS = if vise.storage.get("wheel_mode") == "todas" or vise.storage.get("wheel_mode") == "mundo"
 	then #WHEEL_SLOT_ORDER
 	elseif vise.storage.get("wheel_mode") == "original" then 0
 	else 4
--- A capa do quadradinho pode estar sob um nome diferente do nome da radio. O VISE so guarda
--- 16 trocas de capa no total, entao cada estacao usa uma so: o nome da capa, se for diferente.
 local WHEEL_PICTURE_NAME_FIX: { [string]: string } = {
 	radio_kaleidoscope_fm = "radio_kaleidoscope",
 }
@@ -254,16 +236,22 @@ local categories: { string } = { "Todas" }
 local active_category_idx = 1
 local mod_enabled = vise.storage.get("mod_enabled") ~= false -- default: true
 local car_only = vise.storage.get("car_only") ~= false -- default: true (car radio)
--- [M] no F3: com missao ativa, boate fica com o som original do jogo (musica da cena).
--- Fora de missao a boate toca as nossas estacoes. Padrao: ligado.
 local mission_original_sound = vise.storage.get("mission_original_sound") ~= false
 local club_yielded_to_mission = false
--- [K] no F3: Clima Dinamico de Leonida — chuva, temporal de fim de tarde, neblina e furacao raro.
--- So sorteia fora de missao e encerra a chuva se uma missao comecar. Padrao: ligado.
--- Tudo do clima fica numa tabela so: o script ja esta no limite de 200 locais do Luau.
 local Wx: any = {
 	boost = vise.storage.get("rain_boost") ~= false,
-	-- Duracao de um degrau do ceu, em segundos reais.
+	varied_login = vise.storage.get("varied_login") ~= false,
+	login_applied = false,
+	raw_loading = true,
+	raw_faded = true,
+	screen_fading_in = false,
+	saw_loading = false,
+	login_target_h = -1,
+	login_target_m = 0,
+	login_lock_secs = 0.0,
+	mission_saved_preset = "",
+	mission_restore_cd = 0.0,
+	time_idx = 0,
 	STEP_AUTO = 60.0,
 	STEP_QUICK = 34.0, -- a musica chamou: a chuva precisa chegar antes de ela acabar
 	STEP_MANUAL = 24.0, -- F6
@@ -287,7 +275,6 @@ local Wx: any = {
 	rain_cd = 0.0,
 	apply_cd = 0.0,
 	sea_cd = 0.0,
-	-- mar, vento e pocas andam junto com o ceu
 	cur_beaufort = 1.0,
 	from_beaufort = 1.0,
 	last_beaufort_i = -1,
@@ -296,14 +283,12 @@ local Wx: any = {
 	sent_wind = -1.0,
 	cur_puddle = 0.0,
 	sent_puddle = -1.0,
-	-- Seletor manual F6 (spam-proof)
 	manual_preset = "",
 	manual_idx = 1,
 	pending_id = "",
 	pending_timer = 0.0,
 	last_clock_mins = -1,
 	lightning_timer = 0.0,
-	-- Badge discreto no HUD
 	hud_enabled = true,
 	hud_kind = "clear",
 	hud_hour = 12,
@@ -318,17 +303,10 @@ local Wx: any = {
 }
 local in_vehicle = false
 local game_paused = false
--- Relogio do jogo parado so conta como pausa se o tempo do jogo tambem congelou: missoes param o
--- relogio (PAUSE_CLOCK) com o jogo rodando, e isso deixava a radio muda no meio da missao.
 local last_game_timer: number? = nil
 local game_timer_frozen_secs = 0.0
--- Rede de seguranca do som: se calamos a radio/boate do jogo mas a nossa musica nao esta saindo
--- de verdade (posicao parada), devolvemos o som original. Pior caso vira radio do jogo, nunca silencio.
--- Rede de seguranca do silencio (tabela unica: o script esta no limite de 200 locais do Luau).
-local Guard: any = { SECS = 3.0, last_elapsed = -1.0, last_track = -1, stalled_secs = 0.0, tripped = false, hit_at = -99.0, hit_ref_at = 0.0 }
+local Guard: any = { SECS = 3.0, last_elapsed = -1.0, last_track = -1, stalled_secs = 0.0, tripped = false, hit_at = -99.0, hit_ref_at = 0.0, menu_music = vise.storage.get("menu_music") == true, menu_music_sent = false, storm_sky = vise.storage.get("storm_sky") ~= false, no_heat_haze = vise.storage.get("no_heat_haze") ~= false, weather_fx_sent = false }
 Guard.frame, Guard.clock, Guard.memo, Guard.st_known, Guard.st_next = 0, 0.0, {}, {}, {}
--- A mesma pergunta varias vezes no mesmo quadro: o jogo responde uma vez so. Com `secs`, a resposta
--- vale por esse tempo (so para o que muda devagar).
 function Guard.ask(name: string, sig: string, h: any, secs: number?): (boolean, any)
 	local m = Guard.memo[name]
 	if m == nil then
@@ -348,9 +326,6 @@ function Guard.ask(name: string, sig: string, h: any, secs: number?): (boolean, 
 end
 
 Guard.doors_seen, Guard.doors_n = {}, 0
--- Portas do carro (abertura 0..1 e arrancada), perguntadas ao jogo no maximo 15 vezes por segundo.
--- Eram 10 perguntas por quadro so nisto, e a porta nao abre mais rapido do que isso.
--- Barco nao tem cabine: so por isso saia quase 3 vezes mais alto que o carro fechado.
 function Guard.is_boat(veh: string, class: any): boolean
 	local ok_m, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
 	if ok_m and model ~= nil then
@@ -361,9 +336,6 @@ function Guard.is_boat(veh: string, class: any): boolean
 	end
 	return class == 14
 end
--- Barco dos outros fica mudo: so toca o que o jogador usou, do jeito que ele deixou (24/12/2026).
--- A lista do jogo traz so o lugar; o veiculo sai de quem esta dentro dele (`Guard.vehicle_at`).
--- Nunca usar `VEHICLE::GET_CLOSEST_VEHICLE`: derrubou o jogo em 24/12/2026. Sem resposta, conta como carro.
 Guard.boats, Guard.boats_n = {}, 0
 function Guard.boat_at(c: any): boolean
 	local b: any = Guard.boats[c[19]]
@@ -460,7 +432,6 @@ local cutscene_flag_secs = 0.0
 local duck_log_timer = 0.0
 local voice_quiet_secs = 99.0
 local som_log_timer = 0.0
--- Dialogo de verdade (alguem falando, conversa de missao, cena): o plugin trava o DJ nessa hora.
 local dialogue_active = false
 local dialogue_last_source = ""
 local passenger_speech_timer = 0.0
@@ -488,7 +459,6 @@ local function entity_numeric_id(ent: any): number
 	return (tonumber(string.match(s, "(%d+)")) or 0) % 4294967295
 end
 
--- 3D World Audio Environments: Vehicle Exterior (60m), Portable Speakers (45m), Nightclubs (52m)
 local PORTABLE_SPEAKER_RANGE = 45.0 -- o volume cai pela curva do jogo (Guard.game_gain)
 local CLUB_STAGE_RANGE = 52.0
 
@@ -588,7 +558,6 @@ local toast_timer = 0.0
 local last_seen_toast_gen = 0
 local manual_toast_allow_timer = 0.0
 
--- Native GTA VI car radio wheel integration (VISE v0.4.0 `vise.gameui.radio.*` + `picture_bind`)
 local STOCK_RADIO_CANDIDATES: { string } = {
 	"radio_wktt",
 	"radio_worldwide",
@@ -680,7 +649,6 @@ local wheel_reload_requested = false
 local wheel_rebuild_settle = 0.0
 local wheel_setup_attempts = 0
 local wheel_retry_timer = 1.0
--- Why the native wheel is not registered yet (logged once per change, never silent).
 local wheel_wait_reason = ""
 
 local function wheel_wait(reason: string)
@@ -699,10 +667,6 @@ local last_sent_mute_stock: boolean? = nil
 local mute_dbg = ""
 local last_sent_mute_world: boolean? = nil
 
--- Per-entity stock radio mute (cars, house stereos, portable speakers / caixinhas).
--- World radio objects (CObject) do NOT pass through the global radio voice path that the
--- Rust plugin silences, so we must zero `_SET_ENTITY_RADIO_VOLUME` on the exact entity while
--- ViceWaves owns it, and restore 1.0 as soon as we release it.
 local muted_radio_entities: { [string]: boolean } = {}
 local touched_radio_entities: { [string]: boolean } = {}
 
@@ -712,7 +676,6 @@ local function mute_entity_radio(h: string?)
 	end
 	touched_radio_entities[h] = true
 	muted_radio_entities[h] = true
-	-- Re-applied every tick: the game resets it when the player toggles the stereo/speaker.
 	pcall(vise.native.call, "AUDIO::_SET_ENTITY_RADIO_VOLUME", "h,f32,b->b", h, 0.0, true)
 end
 
@@ -730,8 +693,6 @@ local function release_entity_radios(release_all: boolean)
 	end
 	touched_radio_entities = {}
 end
--- Binary-verified GTA VI 1.0.2.1 `AUDIO::SET_AUDIO_FLAG` (`0x04C03EA0`) takes an integer index 0..84;
--- table @ 0x6681880 confirms index 3 == 0x3C9E76BA (`FrontendRadioDisabled`).
 local FRONTEND_RADIO_DISABLED_FLAG = 3
 local active_song_key_hash = 0
 local active_artist_key_hash = 0
@@ -739,7 +700,6 @@ local logged_text_key_once = false
 local last_native_song_label = ""
 local last_native_artist_label = ""
 
--- ABI 1.1 shared-memory bridge + DLSS-FG-safe Live Canvas caches
 local bridge_info: any = nil
 do
 	local ok, mod = pcall(require, "vicewaves_bridge")
@@ -763,7 +723,6 @@ local toast_canvas: CanvasSlot? = nil
 local modal_canvas: CanvasSlot? = nil
 local scratch_buf: buffer? = nil
 
--- Pure helper functions (safe on both tick & render threads)
 
 local function clamp(v: number, lo: number, hi: number): number
 	if v < lo then
@@ -823,8 +782,6 @@ local function rebuild_categories()
 	active_category_idx = matched
 end
 
--- A fileira de baixo segue a aba escolhida no Q: "Ao Vivo" mostra so as radios ao vivo; as outras
--- abas, so as do mod. O plugin aplica a mesma regra em `stations_shown_in_mode`.
 local function visible_stations(): { StationSummary }
 	local want_live = state.wheel_mode == "mundo"
 	local cat = if active_category_idx > 1 then categories[active_category_idx] else nil
@@ -863,10 +820,6 @@ local function emit_cmd(payload: { [string]: any })
 	end
 	cmd_seq += 1
 	payload.seq = cmd_seq
-	-- The plugin states in `vicewaves_bridge.luau` which channel it actually listens on:
-	--   uses_events == true  -> host event bus (ABI 1.3+); storage only as fallback on emit failure
-	--   uses_events == false -> plugin polls `.data/vicewaves.json` (ABI 1.1): storage is mandatory
-	--   nil (older plugin)   -> send on both, so no command is ever silently lost
 	local plugin_events = if bridge_info ~= nil then bridge_info.uses_events else nil
 	local delivered = false
 	if plugin_events ~= false then
@@ -899,7 +852,6 @@ local function emit_ui_state()
 		modal_target = if slot_modal_target ~= nil then slot_modal_target.id else "",
 		modal_idx = slot_modal_idx,
 		mission_sound = mission_original_sound,
-		-- o F3 mostra os quatro modos da roda (tecla Q) com o ativo aceso
 		wheel_mode = state.wheel_mode,
 		car_voices = Guard.voices,
 	})
@@ -948,15 +900,11 @@ local function switch_category(delta: number)
 	emit_cmd({ action = "set_category", index = active_category_idx - 1 })
 end
 
--- DLSS-FG-safe RGBA8 surface streaming via `vise.ui.canvas_*` (tick thread ONLY)
--- Uploads at most 1 surface per tick (0 stalls, 0 synchronous DX12 waits).
 
--- Conta igual a do plugin (`scaled` em ui_render.rs), so com inteiros: 1 px de diferenca entorta a imagem.
 local function ui_px(v: number): number
 	return math.floor((v * math.floor(state.ui_scale * 1000 + 0.5) + 500) / 1000)
 end
 
--- Pede as imagens do F3 no tamanho exato em que aparecem na tela (Guard.want_*, medidos no HUD).
 local function request_ui_size()
 	local want: number? = Guard.want_scale
 	local tile: number? = Guard.want_tile
@@ -970,7 +918,6 @@ local function request_ui_size()
 	if math.abs(scale - state.ui_scale) < 0.0015 and tile == Guard.tile_px then
 		return
 	end
-	-- O plugin responde em poucos quadros; repetir a cada segundo cobre um pedido perdido.
 	if ui_pulse_time - (Guard.size_asked_at or -9.0) < 1.0 then
 		return
 	end
@@ -978,8 +925,6 @@ local function request_ui_size()
 	emit_cmd({ action = "set_ui_scale", scale = scale, tile = tile })
 end
 
--- Faltou memoria ou o VISE recusou a imagem. A coleta de lixo do Luau costuma liberar em alguns
--- quadros, entao so desce para 1x se continuar falhando, e so nesta sessao.
 local function note_ui_failure()
 	Guard.up = nil
 	Guard.ui_fails = (Guard.ui_fails or 0) + 1
@@ -990,8 +935,6 @@ local function note_ui_failure()
 	end
 end
 
--- Copia no maximo 640 KB por quadro. O topo do F3 inteiro de uma vez travava o jogo por ~50 ms e
--- enchia de lixo a memoria do script. `keep` guarda o buffer das imagens que mudam sempre.
 local function upload_rgba_surface(
 	existing: CanvasSlot?,
 	addr_hex: any,
@@ -1053,7 +996,6 @@ local function upload_rgba_surface(
 
 	local fresh = not (existing ~= nil and existing.w == w and existing.h == h)
 	if fresh and existing ~= nil then
-		-- tamanho mudou: libera o canvas velho antes (o VISE limita a 16)
 		pcall(vise.ui.canvas_destroy, existing.id)
 		existing = nil
 	end
@@ -1080,7 +1022,6 @@ local function sync_one_ui_surface()
 	end
 	request_ui_size()
 
-	-- 1. Header surface + category filter tabs (1024 x 114)
 	local hdr_info = bridge_info.header_ui
 	if state.header_gen > 0 and type(hdr_info) == "table" then
 		if header_canvas == nil or header_canvas.gen ~= state.header_gen then
@@ -1096,7 +1037,6 @@ local function sync_one_ui_surface()
 		end
 	end
 
-	-- 2. Footer surface (1024 x 116) — skip re-uploading while grid is closed unless never loaded
 	local ftr_info = bridge_info.footer_ui
 	if state.footer_gen > 0 and type(ftr_info) == "table" and (grid_open or footer_canvas == nil) then
 		if footer_canvas == nil or footer_canvas.gen ~= state.footer_gen then
@@ -1112,7 +1052,6 @@ local function sync_one_ui_surface()
 		end
 	end
 
-	-- 3. Floating Toast surface (400 x 72)
 	local tst_info = bridge_info.toast_ui
 	if state.toast_gen > 0 and type(tst_info) == "table" then
 		if toast_canvas == nil or toast_canvas.gen ~= state.toast_gen then
@@ -1127,7 +1066,6 @@ local function sync_one_ui_surface()
 		end
 	end
 
-	-- 3b. Favorite / Replace Car Slot Modal surface (560 x 392)
 	local mdl_info = bridge_info.modal_ui
 	if slot_modal_open and state.modal_gen > 0 and type(mdl_info) == "table" then
 		if modal_canvas == nil or modal_canvas.gen ~= state.modal_gen then
@@ -1142,7 +1080,6 @@ local function sync_one_ui_surface()
 		end
 	end
 
-	-- 4. Station Tile cards (up to 12 slots, 256 x 256 each)
 	local tiles_tbl = bridge_info.tiles
 	local dim: number = Guard.tile_px or 236
 	if type(tiles_tbl) ~= "table" then
@@ -1184,7 +1121,6 @@ local function sync_one_ui_surface()
 	end
 end
 
--- State decoders (ABI 1.1 shared-memory wire format + ABI 1.3+ JSON events)
 
 local function apply_wire_state(raw: string)
 	local stations: { StationSummary } = {}
@@ -1193,7 +1129,6 @@ local function apply_wire_state(raw: string)
 
 	for line in string.gmatch(raw, "[^\n]+") do
 		if string.sub(line, 1, 3) == "ST|" then
-			-- A lista de radios quase nunca muda: a linha igual a da vez passada reaproveita a tabela.
 			local known = Guard.st_known[line]
 			if known ~= nil then
 				table.insert(stations, known)
@@ -1257,7 +1192,6 @@ local function apply_wire_state(raw: string)
 	state.footer_gen = tonumber(kv["FG"] or "") or state.footer_gen
 	local new_toast_gen = tonumber(kv["NG"] or "") or state.toast_gen
 	state.toast_gen = new_toast_gen
-	-- fator das imagens do F3 e lado do cartao de radio, em pixels da tela
 	state.ui_scale = math.clamp(tonumber(kv["US"] or "") or 1, 0.85, 2)
 	Guard.tile_px = tonumber(kv["TP"] or "") or 236
 	state.modal_gen = tonumber(kv["MG"] or "") or state.modal_gen
@@ -1359,8 +1293,6 @@ local function apply_wire_state(raw: string)
 		last_seen_clubs_gen = new_clubs_gen
 		reload_saved_clubs()
 		if Guard.rescan_pending then
-			-- F11 terminou de verdade: so agora o banco de capas do plugin esta atualizado. O
-			-- recarregamento por tempo (1,5 s) podia pegar as capas antigas em bibliotecas grandes.
 			Guard.rescan_pending = false
 			Guard.wheel_slot_tile = nil
 			for _, b in pairs(wheel_by_slot) do
@@ -1423,13 +1355,7 @@ local function poll_memory_bridge()
 	apply_wire_state(table.concat(pieces))
 end
 
--- Note: `poll_memory_bridge()` is the single authoritative state + canvas-gen reader across
--- both VISE ABI 1.1 (v0.4.0) and ABI 1.3–1.5 (v0.5.0+).
 
--- Native GTA VI car radio wheel integration (tick thread ONLY)
--- Registers ViceWaves stations on the native LB/RB (L1/R1) car radio bar using
--- VISE v0.4.0 `vise.gameui.radio.station_add` + `picture_load` + `picture_bind`
--- + `VISE::_SET_TEXT_LABEL`. Zero game files modified; 100% DLSS-FG safe.
 
 local function make_nul_buf(words: string): buffer
 	local b = buffer.create(#words + 1)
@@ -1449,10 +1375,6 @@ local function ensure_stock_hash_table(): { [number]: string }
 	return map
 end
 
--- Capas da roda: o VISE tem um limite fixo de 16 vagas de imagem e o picture_release falha quando
--- a roda nativa ainda segura referencia da textura. Usando 16 nomes fixos ("vw_slot_1..16") com
--- vise.gameui.picture_rgba, cada troca de radio ou de modo (Q) sobrescreve a textura da propria
--- vaga no lugar (in-place) sem precisar liberar nem estourar o limite de 16 imagens.
 local function load_wheel_pic(g: any, wheel_pos: number, tile_idx: number): string?
 	if type(g) ~= "table" or wheel_pos < 1 or wheel_pos > #WHEEL_SLOT_ORDER then
 		return nil
@@ -1464,7 +1386,6 @@ local function load_wheel_pic(g: any, wheel_pos: number, tile_idx: number): stri
 		return loaded_wheel_pics[wheel_pos]
 	end
 
-	-- Caminho principal: atualizacao in-place via vise.gameui.picture_rgba lendo do banco em memoria.
 	if type(g.picture_rgba) == "function"
 		and bridge_info ~= nil
 		and type(bridge_info.wheel_tiles) == "table"
@@ -1543,7 +1464,6 @@ local function load_wheel_pic(g: any, wheel_pos: number, tile_idx: number): stri
 		end
 	end
 
-	-- Fallback para plugin .asi antigo sem `wheel_tiles`: carrega PNG pelo picture_load.
 	if type(g.picture_load) ~= "function" then
 		return nil
 	end
@@ -1594,12 +1514,8 @@ local function get_wheel_slot_for_station(station_id: string): number?
 	return nil
 end
 
--- Sonda SO DE LEITURA das radios escondidas (indices depois das liberadas). Nao libera nada,
--- nao mexe na roda. Grava so codigos numericos, nunca nomes (evita spoiler da historia).
 local hidden_probe_next = -1
 local hidden_probe_timer = 0.0
--- Ferramenta de pesquisa: desligada para o jogador (enchia o vise.log com ~30 linhas por sessao e o
--- VISE descartava avisos uteis). Para usar, grave "debug_sonda": true em .data/vicewaves.json.
 local hidden_probe_done = vise.storage.get("debug_sonda") ~= true
 local HIDDEN_PROBE_LAST = 140
 local function tick_hidden_probe(dt: number)
@@ -1624,7 +1540,6 @@ local function tick_hidden_probe(dt: number)
 	end
 	local first = hidden_probe_next
 	local last = math.min(first + 7, HIDDEN_PROBE_LAST)
-	-- Linha antes da leitura: se o jogo cair, o log mostra em qual grupo.
 	vise.log(string.format("ViceWaves sonda: lendo %d..%d", first, last))
 	local parts: { string } = {}
 	local zeros = 0
@@ -1649,7 +1564,6 @@ local function try_setup_native_wheel(dt: number)
 		return
 	end
 	if wheel_setup_done then
-		-- Fica de olho em capas que faltaram ou precisam ser atualizadas (ex.: apos F11).
 		if (Guard.pic_retry_left or 0) > 0 then
 			Guard.pic_retry_timer = (Guard.pic_retry_timer or 1.0) - dt
 			if Guard.pic_retry_timer <= 0 then
@@ -1693,7 +1607,6 @@ local function try_setup_native_wheel(dt: number)
 		return
 	end
 	if MAX_WHEEL_STATIONS == 0 then
-		-- modo "original" (tecla Q): nada a montar, a roda e so do jogo
 		wheel_setup_done = true
 		return
 	end
@@ -1720,10 +1633,6 @@ local function try_setup_native_wheel(dt: number)
 		return
 	end
 
-	-- Religado pelo Ctrl+F3: trocar as estacoes da roda com a radio do jogo tocando no carro
-	-- derruba o jogo. A roda so e montada de novo quando o jogador estiver fora do carro.
-	-- Religado pelo Ctrl+F3 no carro: a radio do jogo fica calada (com aviso de carregando) e a
-	-- roda so e remontada 2 s depois, igual ao recarregamento do script, que nunca travou.
 	if wheel_rebuild_on_foot and in_vehicle then
 		if not frontend_radio_disabled then
 			wheel_rebuild_settle = 2.0
@@ -1740,8 +1649,6 @@ local function try_setup_native_wheel(dt: number)
 	if wheel_retry_timer > 0 then
 		return
 	end
-	-- Never give up: the game may unlock its radio list late (loading screens, cutscenes,
-	-- save loading). Retry fast at first, then every 5 s; each try is one native call.
 	wheel_setup_attempts += 1
 	wheel_retry_timer = if wheel_setup_attempts < 20 then 1.5 else 5.0
 
@@ -1755,14 +1662,9 @@ local function try_setup_native_wheel(dt: number)
 		return
 	end
 
-	-- Choose up to 4 stations for the native L1/R1 wheel:
-	-- 1. User's saved custom layout from in-game [1/2/3/4] swaps (`vise.storage.get("wheel_slots")`)
-	-- 2. Stations explicitly marked `wheel = true` in `station.ini`
-	-- 3. Otherwise the first non-club stations (unless `wheel = false`)
 	local wheel_picks: { { st: StationSummary, tile_idx: number } } = {}
 	local picked_ids: { [string]: boolean } = {}
 	if state.wheel_mode == "mundo" then
-		-- Modo "mundo": somente radios AO VIVO do mundo (nunca mistura com offline)
 		for idx, st in ipairs(state.stations) do
 			if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and st.is_live then
 				table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
@@ -1770,7 +1672,6 @@ local function try_setup_native_wheel(dt: number)
 			end
 		end
 	else
-		-- Pasta sem musica ou radio ao vivo nao entra nos modos offline da roda.
 		local function wheel_eligible(st: StationSummary): boolean
 			return not st.is_live and st.wheel ~= false and not st.club and st.track_count > 0
 		end
@@ -1790,14 +1691,10 @@ local function try_setup_native_wheel(dt: number)
 				end
 			end
 		end
-		-- Ordem que o jogador montou no modo "todas" (inclusive a vaga 1) vem antes de tudo.
 		if state.wheel_mode == "todas" then
 			add_saved(vise.storage.get("wheel_slots_todas"))
 		end
-		-- Estacao de conversa (podcast) primeiro: ela cai na vaga 20, a WKTT, que e radio de conversa
-		-- no jogo. Assim as estacoes de musica ficam em vagas de musica e o R2 de dancar aparece nelas.
 		for idx, st in ipairs(state.stations) do
-			-- Com so 4 vagas, quem manda e a escolha 1-4 do jogador: o podcast nao toma a primeira.
 			if MAX_WHEEL_STATIONS > 4 and #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) and st.mode == "podcast" then
 				table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
 				picked_ids[st.id] = true
@@ -1820,12 +1717,9 @@ local function try_setup_native_wheel(dt: number)
 
 	local lookup = ensure_stock_hash_table()
 	local registered_any = false
-	-- Uma estacao por vez, com intervalo: se uma vaga derrubar o jogo, o log mostra qual foi.
 	local added_this_pass = false
-	-- Uma vez por sessao: o que o jogo tem em cada vaga da roda, para saber quais sao de conversa.
 	if not wheel_stock_logged then
 		wheel_stock_logged = true
-		-- Uma linha por grupo: o log do VISE corta muitas linhas no mesmo instante.
 		local parts: { string } = {}
 		for s = 0, unlocked - 1 do
 			local ok_n, h = pcall(vise.native.call, "AUDIO::GET_RADIO_STATION_NAME", "i32->u32", s)
@@ -1841,24 +1735,20 @@ local function try_setup_native_wheel(dt: number)
 		local st = pick.st
 		local tile_idx = pick.tile_idx
 		local slot = wheel_slot_at(i)
-		-- Sem mexer na tabela do jogo (so nome + capa), todas as vagas entram na mesma passada.
 		if wheel_by_slot[slot] == nil and not wheel_slot_refused[slot] then
 			if slot >= WHEEL_PUBLISH_MIN_SLOT then
-				-- So interessa quando a vaga mexe na tabela do jogo (se cair, o log mostra qual foi).
 				vise.log(string.format("ViceWaves wheel: tentando vaga %d com '%s' (%d de %d)", slot, st.name, i, #wheel_picks))
 			end
 			local ok_h, stock_hash = pcall(vise.native.call, "AUDIO::GET_RADIO_STATION_NAME", "i32->u32", slot)
 			local hash_num = if ok_h and type(stock_hash) == "number" then stock_hash else 0
 			local stock_name = if hash_num ~= 0 then lookup[hash_num] else nil
 
-			-- Update fixed wheel slot `vw_slot_<i>` in-place via `picture_rgba` (fallback: `picture_load`)
 			local pic_key = load_wheel_pic(g, i, tile_idx)
 
 			local ok_add, id_or_false, add_err
 			if slot >= WHEEL_PUBLISH_MIN_SLOT then
 				ok_add, id_or_false, add_err = pcall(g.radio.station_add, st.name, pic_key)
 			else
-				-- So nome e capa: a radio original continua na tabela do jogo (id 0 = nao publicada).
 				ok_add, id_or_false, add_err = hash_num ~= 0 and stock_name ~= nil, 0, "vaga sem nome conhecido"
 			end
 			if ok_add and type(id_or_false) == "number" then
@@ -1983,13 +1873,11 @@ local function save_wheel_slots()
 		end
 	end
 	if state.wheel_mode == "todas" then
-		-- Lista propria: gravar as 16 em "wheel_slots" trocava as 4 escolhidas do modo "quatro".
 		vise.storage.set("wheel_slots_todas", list)
 		return
 	end
 	local prev = vise.storage.get("wheel_slots")
 	if type(prev) == "table" and #prev > #list and type(vise.storage.get("wheel_slots_todas")) ~= "table" then
-		-- lista antiga de 16 (versoes ate a 0.7.4): guarda para o modo "todas"
 		vise.storage.set("wheel_slots_todas", prev)
 	end
 	vise.storage.set("wheel_slots", list)
@@ -2019,7 +1907,6 @@ local function apply_binding_visuals(g: any, binding: WheelSlotBinding, st: Stat
 			pcall(g.radio.tile_set, binding.vise_id, pic_key)
 		end
 	else
-		-- falhou agora (memoria/leitura): o vigia de capas tenta de novo em vez de ficar sem capa
 		Guard.pic_retry_left = math.max(Guard.pic_retry_left or 0, 10)
 		Guard.pic_retry_timer = 1.0
 	end
@@ -2033,7 +1920,6 @@ local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary
 	local binding = wheel_by_slot[slot]
 	local g: any = (vise :: any).gameui
 	if not mod_enabled then
-		-- Disabled mod never registers the car wheel, so slots 1-4 cannot exist yet.
 		emit_cmd({
 			action = "show_toast",
 			title = "ViceWaves esta DESATIVADO",
@@ -2114,7 +2000,6 @@ local function assign_station_to_wheel_slot(slot_num: number, st: StationSummary
 	})
 end
 
--- 3D World Spatial Audio Helpers (tick thread ONLY — binary-verified 1.0.2.1)
 
 local function get_player_ped_coords(): (string?, boolean, number, number, number, number)
 	local ok_ped, ped = pcall(vise.native.call, "PLAYER::GET_PLAYER_PED", "i32->h", 0)
@@ -2152,16 +2037,12 @@ local function get_entity_room_key(h: string?): number
 	return 0
 end
 
--- Obstaculo entre o ouvido e a fonte (parede, carro, poste): teste de linha de visao do jogo,
--- assincrono (resultado chega em ate alguns ticks) e no maximo ~4 por segundo por fonte.
--- Se qualquer chamada falhar, a checagem desliga sozinha e o som fica como antes.
 local compute_spatial_3d
 do -- bloco fechado: as variaveis daqui nao contam no limite de 200 do Luau
 local OCCLUSION_PROBE_SECS = 0.25
 local occlusion_failed = false
 type OccState = { probe: number?, next_at: number, blocked: boolean, amount: number }
 local occlusion: { [string]: OccState } = {}
--- Relogio do proprio jogo em segundos (o Luau do VISE nao tem relogio de sistema).
 local function occlusion_now(): number
 	local ok, ms = pcall(vise.native.call, "MISC::GET_GAME_TIMER", "->i32")
 	if ok and type(ms) == "number" then
@@ -2198,7 +2079,6 @@ local function occlusion_amount(key: string, lx: number, ly: number, lz: number,
 		end
 	elseif occlusion_now() >= st.next_at then
 		st.next_at = occlusion_now() + OCCLUSION_PROBE_SECS
-		-- 1 mundo + 2 veiculos + 16 objetos; ignora a propria fonte (o carro que toca)
 		local ok_s, h
 		if ignore ~= nil and vise.native.handle_valid(ignore) then
 			ok_s, h = pcall(vise.native.call, "SHAPETEST::START_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32", lx, ly, lz, sx, sy, sz + 0.6, 19, ignore, 7)
@@ -2214,7 +2094,6 @@ local function occlusion_amount(key: string, lx: number, ly: number, lz: number,
 			st.probe = h
 		end
 	end
-	-- transicao suave (~0,4 s) para nao "piscar" quando algo passa na frente
 	local target = if st.blocked then 1.0 else 0.0
 	st.amount += (target - st.amount) * clamp(dt * 2.5, 0.0, 1.0)
 	return st.amount
@@ -2224,16 +2103,8 @@ local function occlusion_forget(key: string)
 	occlusion[key] = nil
 end
 
--- Som 3D no estilo do jogo:
---   * ouvido num ponto entre o personagem e a camera (girar a camera quase nao muda o volume);
---   * cheio perto, queda rapida e um rabo baixinho ate sumir no alcance maximo;
---   * quanto mais longe, mais o ar come os agudos (gradual);
---   * `occ_key` liga o teste de obstaculo: parede/carro no meio abafa e abaixa.
--- Note: GTA VI 1.0.2.1 `CAMERA::GET_GAMEPLAY_CAM_ROT(2)` returns Euler angles in RADIANS.
 local LISTENER_CAM_BLEND = 0.35
 Guard.occ = 0.0
--- A curva do jogo (`0x04DAFB70` + `0x04DB0410`): cheio ate 5 m, depois -6 dB a cada dobro de
--- distancia, com um reforco que some aos 55 m. `scale` e o alcance de cada som.
 function Guard.game_gain(d: number, scale: number): number
 	local s = if scale > 0.0 then scale else 1.0
 	local m = if s < 1.0 then d / s elseif d <= 5.0 then d else 5.0 + (d - 5.0) / s
@@ -2243,9 +2114,6 @@ function Guard.game_gain(d: number, scale: number): number
 	local db = -20.0 * math.log10(m) - 8.0 + 24.954 * math.max(0.0, 1.0 - (m - 5.0) / 50.0)
 	return 10.0 ^ (math.min(db, 0.0) / 20.0)
 end
--- Os carros com radio, como o proprio jogo os ve (evento `vicewaves:cars`): 1-3 lugar, 4 estacao,
--- 5 ligado, 6 aberto, 7 dB, 8-9 corte de agudo, 10-11 de grave, 12-17 duas faixas, 18 alcance, 19 id.
--- Os cortes da caixinha do jogo, guardados para a caixa portatil (F10) soar como ela.
 Guard.box = vise.storage.get("caixinha")
 function Guard.box_seen(now: { number })
 	local old = Guard.box
@@ -2275,7 +2143,6 @@ function Guard.cars_read(text: any)
 		end
 	end
 end
--- A radio de cada carro: a que se ouve da rua e a mesma de quando voce entra nele.
 Guard.heard, Guard.keep = {}, {}
 function Guard.hear(key: string, station: string, hash: number)
 	if Guard.heard[key] == nil then
@@ -2286,8 +2153,6 @@ function Guard.hear(key: string, station: string, hash: number)
 	end
 	Guard.heard[key] = { station, hash }
 end
--- `now` e a vaga em que o jogo diz que o carro esta. Ao pegar um carro que vinha tocando na rua,
--- passa o radio dele para aquela estacao; se o jogo demorar ou recusar, ela vale do mesmo jeito.
 function Guard.same_radio(veh: string, now: any): any
 	local k = Guard.keep
 	if k.veh ~= veh then
@@ -2320,7 +2185,6 @@ function Guard.same_radio(veh: string, now: any): any
 	end
 	return now
 end
--- A fonte de radio do carro que esta neste lugar (nil = o jogo nao mostrou nenhuma).
 function Guard.car_at(x: number, y: number, z: number): any
 	local best, best_d = nil, 12.0
 	if Guard.clock - Guard.cars_at < 0.6 then
@@ -2333,8 +2197,6 @@ function Guard.car_at(x: number, y: number, z: number): any
 	end
 	return best
 end
--- Volume de um carro a `d` metros. O 0,7 e nosso: a diferenca entre a radio de dentro e a da rua na
--- mesa de som do jogo ainda nao foi medida.
 function Guard.car_gain(c: any, d: number): number
 	return 0.7 * 10.0 ^ (math.min(c[7], 3.0) / 20.0) * Guard.game_gain(d, c[18]) * (1.0 - Guard.occ * 0.40)
 end
@@ -2372,7 +2234,6 @@ function compute_spatial_3d(
 		return dist, 0.0, 0.0, max_muffle
 	end
 
-	-- Curva do jogo: 1/(1 + r/rolloff) depois do raio cheio, e um fade final nos ultimos 30%.
 	local span = math.max(1.0, max_range - full_radius)
 	local rel = math.max(0.0, dist - full_radius)
 	local rolloff = span * 0.22
@@ -2396,7 +2257,6 @@ function compute_spatial_3d(
 	end
 
 	if occ_key ~= nil then
-		-- Sem a referencia do carro que toca, o teste para antes dele para nao bater na propria lataria.
 		local k = if occ_key == "npc_car" and dist > 4.0 then 1.0 - 3.0 / dist else 1.0
 		local occ = occlusion_amount(occ_key, lx, ly, lz, lx + dx * k, ly + dy * k, lz + dz * k, occ_ignore, dt or 0.016)
 		Guard.occ = occ
@@ -2528,8 +2388,6 @@ local function club_offset_mins(ckey: string): number
 	return ((h % 97) * 1.37)
 end
 
--- Estacao que serve para a boate: do mod (nunca radio ao vivo) e com musica na pasta. Quem nao
--- baixou uma das estacoes do horario ficava com a boate muda nesse horario.
 local function club_station_playable(id: string): boolean
 	if #state.stations == 0 then
 		return true -- lista ainda nao chegou do plugin
@@ -2558,7 +2416,6 @@ local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
 		local ok_d, dow = pcall(vise.native.call, "CLOCK::GET_CLOCK_DAY_OF_WEEK", "->i32")
 		local cur_day: number? = if ok_d and type(dow) == "number" then dow else nil
 		if ok_h and type(h) == "number" then
-			-- Primeiro os horarios marcados para o dia, depois a agenda da noite e por fim os gerais.
 			for pass = 1, 2 do
 			local tema = if pass == 2 then Guard.night_here(c.x, c.y) else nil
 			if tema ~= nil then
@@ -2616,10 +2473,6 @@ local function resolve_club_station_id(c: SavedClubZone, ckey: string): string
 	return c.station_id
 end
 
--- Rockstar-style automatic Voice / NPC Interaction / Cutscene Ducking.
--- Keeps spoken dialogue crystal clear without abrupt volume pumping between lines.
--- Alguem no carro do jogador (Lucia no banco do passageiro, parceiro de missao) esta falando?
--- Pergunta banco por banco: fala solta e fala de conversa de missao. Checado ~8x por segundo.
 local function vehicle_occupant_speaking(dt: number, ped: string?, veh: string?): (boolean, string)
 	passenger_speech_timer -= dt
 	if passenger_speech_timer > 0.0 then
@@ -2663,14 +2516,7 @@ local function vehicle_occupant_speaking(dt: number, ped: string?, veh: string?)
 	return passenger_speech_cached, passenger_speech_source
 end
 
--- Pessoas falando na rua (abordagem policial, briga, vendedor, morador reclamando...).
--- GET_PED_NEARBY_PEDS escreve em out[0] um ponteiro para um array de script: contagem u32 em
--- +0x08, referencias de 16 bytes a partir de +0x28 (VISE docs/re-deep/entity-lifecycle). O
--- array some no proximo wait, entao tudo e lido no mesmo tick. Devolve a distancia da pessoa
--- falando mais perto (ou nil).
 local NEARBY_SPEECH_SCAN_SECS = 0.25
--- Alcance da leitura de eventos (o jogo lista pessoas ate ~50 m). Abaixar sozinho so vale perto;
--- de longe, quem decide e o jogador, com o foco do jogo (L3 + R3).
 local NEARBY_SPEECH_MAX_DIST = 40.0
 local STREET_AUTO_FAR_FOOT = 12.0
 local STREET_AUTO_FAR_CAR = 8.0
@@ -2681,7 +2527,6 @@ local nearby_speech_failed = false
 local function read_u64_addr(b: buffer, off: number): number
 	return buffer.readu32(b, off + 4) * 4294967296 + buffer.readu32(b, off)
 end
--- Devolve (distancia, e_evento). Evento = fala de script (evento de rua, cena, missao):
 -- conta a ate 26 m. Fala ambiente (pedestre resmungando, esbarrao) so conta bem perto.
 local AMBIENT_SPEECH_MAX_DIST = 5.0
 
@@ -3377,12 +3222,19 @@ local function update_loading_screen_state(dt: number): boolean
 	local ok_sw, switching = pcall(vise.native.call, "STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS", "->b")
 	local ok_fo, faded_out = pcall(vise.native.call, "CAMERA::IS_SCREEN_FADED_OUT", "->b")
 	local ok_fg, fading_out = pcall(vise.native.call, "CAMERA::IS_SCREEN_FADING_OUT", "->b")
+	local ok_fi, fading_in = pcall(vise.native.call, "CAMERA::IS_SCREEN_FADING_IN", "->b")
 
 	local raw_loading = (ok_l1 and load_act == true)
 		or (ok_l2 and init_load == true)
 		or (ok_sw and switching == true)
 	local raw_faded = (ok_fo and faded_out == true)
 		or (ok_fg and fading_out == true)
+	Wx.raw_loading = raw_loading
+	Wx.raw_faded = raw_faded
+	Wx.screen_fading_in = (ok_fi and fading_in == true)
+	if raw_loading or raw_faded or Wx.screen_fading_in then
+		Wx.saw_loading = true
+	end
 
 	if raw_loading then
 		post_load_grace = math.max(post_load_grace, 1.0)
@@ -3830,65 +3682,70 @@ end
 -- Clima Vivo de Leonida v3: o dia tem roteiro, o ceu anda um degrau por vez (so da o proximo
 -- quando o jogo confirma que o anterior acabou) e mar, vento e pocas vao junto.
 Wx.PRESETS = {
-	clear = { target = "extrasunny", beaufort = 1, wind = 2.0, puddle = 0.0 },
-	sun_clouds = { target = "clouds", beaufort = 2, wind = 4.0, puddle = 0.0 },
-	sunshower = { target = "clearing", beaufort = 3, wind = 6.5, puddle = 0.32 },
-	clouds_fog = { target = "foggy", beaufort = 1, wind = 2.5, puddle = 0.08 },
-	overcast = { target = "overcast", beaufort = 4, wind = 8.0, puddle = 0.0 }, -- ceu fechado, sem chuva: o aviso
-	overcast_drizzle = { target = "drizzle", beaufort = 4, wind = 8.0, puddle = 0.38 },
-	rain_wind = { target = "rain", beaufort = 5, wind = 12.0, puddle = 0.68 },
-	storm = { target = "thunder", beaufort = 8, wind = 18.0, puddle = 0.88 },
-	hail_storm = { target = "hail", beaufort = 9, wind = 22.0, puddle = 0.94 },
-	hurricane = { target = "hurricane", beaufort = 12, wind = 28.0, puddle = 1.0 },
+	clear = { target = "am_sunny", beaufort = 1, wind = 2.0, puddle = 0.0 },
+	sun_clouds = { target = "am_clouds", beaufort = 2, wind = 4.0, puddle = 0.0 },
+	summer_haze = { target = "am_haze_su", beaufort = 1, wind = 3.0, puddle = 0.0 },
+	overcast = { target = "am_overcast", beaufort = 3, wind = 6.5, puddle = 0.04 },
+	clouds_fog = { target = "am_fog", beaufort = 1, wind = 2.5, puddle = 0.08 },
+	thick_fog = { target = "am_veryfoggy", beaufort = 1, wind = 2.0, puddle = 0.12 },
+	overcast_drizzle = { target = "am_drizzle", beaufort = 3, wind = 7.5, puddle = 0.34 },
+	sunshower = { target = "am_shower_thick_sp", beaufort = 4, wind = 9.0, puddle = 0.48 },
+	rain_wind = { target = "am_rain", beaufort = 5, wind = 12.5, puddle = 0.70 },
+	heavy_rain = { target = "am_heavyrain", beaufort = 7, wind = 16.0, puddle = 0.86 },
+	storm = { target = "am_thunder_storm", beaufort = 8, wind = 19.0, puddle = 0.90 },
+	hail_storm = { target = "am_tropical_storm", beaufort = 10, wind = 24.0, puddle = 0.96 },
+	hurricane = { target = "am_hurricane", beaufort = 12, wind = 29.0, puddle = 1.0 },
 }
 
 Wx.NATIVE_TO_PRESET = {
-	extrasunny = "clear",
-	clear = "clear",
-	sunny = "clear",
-	clouds = "sun_clouds",
-	foggy = "clouds_fog",
-	smog = "clouds_fog",
-	overcast = "overcast",
-	clearing = "sunshower",
-	wind = "overcast",
-	drizzle = "overcast_drizzle",
-	rain = "rain_wind",
-	thunder = "storm",
-	hail = "hail_storm",
-	hurricane = "hurricane",
+	am_sunny = "clear", extrasunny = "clear", clear = "clear", sunny = "clear",
+	am_clouds = "sun_clouds", clouds = "sun_clouds",
+	am_haze_su = "summer_haze",
+	am_overcast = "overcast", overcast = "overcast", wind = "overcast",
+	am_fog = "clouds_fog", foggy = "clouds_fog", smog = "clouds_fog",
+	am_veryfoggy = "thick_fog",
+	am_drizzle = "overcast_drizzle", drizzle = "overcast_drizzle",
+	am_shower_thick_sp = "sunshower", clearing = "sunshower",
+	am_rain = "rain_wind", rain = "rain_wind",
+	am_heavyrain = "heavy_rain",
+	am_thunder_storm = "storm", thunder = "storm",
+	am_tropical_storm = "hail_storm", hail = "hail_storm",
+	am_hurricane = "hurricane", hurricane = "hurricane",
 }
 
 Wx.PRESET_ORDER = {
-	"auto",
-	"clear",
-	"sun_clouds",
-	"sunshower",
-	"clouds_fog",
-	"overcast",
-	"overcast_drizzle",
-	"rain_wind",
-	"storm",
-	"hail_storm",
-	"hurricane",
+	"auto", "clear", "sun_clouds", "summer_haze", "overcast", "clouds_fog", "thick_fog",
+	"overcast_drizzle", "sunshower", "rain_wind", "heavy_rain", "storm", "hail_storm", "hurricane",
+}
+
+Wx.TIME_SLOTS = {
+	{ h = 6, m = 0, label = "06:00 — Amanhecer" },
+	{ h = 10, m = 0, label = "10:00 — Manha" },
+	{ h = 14, m = 0, label = "14:00 — Tarde" },
+	{ h = 17, m = 30, label = "17:30 — Por do Sol" },
+	{ h = 20, m = 30, label = "20:30 — Noite" },
+	{ h = 23, m = 30, label = "23:30 — Madrugada" },
+	{ h = 2, m = 30, label = "02:30 — Balada" },
 }
 
 Wx.HUD_META = {
 	auto = { "CLIMA AUTO", 0.44, 0.86, 0.78 },
-	clear = { "SOL", 0.94, 0.78, 0.36 },
+	clear = { "ENSOLARADO", 0.94, 0.78, 0.36 },
 	night = { "NOITE", 0.72, 0.80, 0.92 },
-	sun_clouds = { "SOL E NUVENS", 0.92, 0.82, 0.48 },
-	sunshower = { "CHUVA C/ SOL", 0.56, 0.82, 0.94 },
-	clouds_fog = { "NEBLINA", 0.74, 0.80, 0.86 },
+	sun_clouds = { "NUBLADO", 0.88, 0.86, 0.70 },
+	summer_haze = { "NEBLINA VERAO", 0.92, 0.80, 0.46 },
+	overcast = { "ENCOBERTO", 0.64, 0.70, 0.78 },
+	clouds_fog = { "NEVOEIRO", 0.74, 0.80, 0.86 },
+	thick_fog = { "NEVOEIRO DENSO", 0.68, 0.76, 0.84 },
 	overcast_drizzle = { "GAROA", 0.48, 0.78, 0.92 },
+	sunshower = { "CHUVA FRACA", 0.44, 0.76, 0.95 },
 	rain_wind = { "CHUVA", 0.36, 0.72, 0.96 },
-	storm = { "TEMPESTADE", 0.68, 0.62, 0.94 },
-	hail_storm = { "TEMPORAL", 0.76, 0.68, 0.96 },
+	heavy_rain = { "CHUVA FORTE", 0.30, 0.64, 0.96 },
+	storm = { "CHUVA E TROVOES", 0.64, 0.62, 0.96 },
+	hail_storm = { "TEMPESTADE", 0.72, 0.56, 0.98 },
 	hurricane = { "FURACAO", 0.92, 0.44, 0.50 },
-	-- Compatibilidade com clima nativo quando o motor continuo esta inativo
-	clouds = { "NUVENS", 0.78, 0.82, 0.88 },
-	overcast = { "NUBLADO", 0.64, 0.70, 0.78 },
-	foggy = { "NEBLINA", 0.74, 0.80, 0.86 },
+	clouds = { "NUBLADO", 0.78, 0.82, 0.88 },
+	foggy = { "NEVOEIRO", 0.74, 0.80, 0.86 },
 	drizzle = { "GAROA", 0.48, 0.78, 0.92 },
 	rain = { "CHUVA", 0.36, 0.72, 0.96 },
 	thunder = { "TEMPESTADE", 0.68, 0.62, 0.94 },
@@ -3899,34 +3756,30 @@ function Wx.ensure_hashes()
 		return
 	end
 	Wx.HASH_TO_KIND = {
-		[vise.joaat("extrasunny")] = "clear",
-		[vise.joaat("clear")] = "clear",
-		[vise.joaat("sunny")] = "clear",
-		[vise.joaat("clouds")] = "clouds",
-		[vise.joaat("clearing")] = "clouds",
-		[vise.joaat("overcast")] = "overcast",
-		[vise.joaat("foggy")] = "foggy",
-		[vise.joaat("smog")] = "foggy",
-		[vise.joaat("drizzle")] = "drizzle",
-		[vise.joaat("rain")] = "rain",
-		[vise.joaat("thunder")] = "thunder",
-		[vise.joaat("hurricane")] = "hurricane",
+		[vise.joaat("am_sunny")] = "clear", [vise.joaat("extrasunny")] = "clear", [vise.joaat("clear")] = "clear", [vise.joaat("sunny")] = "clear",
+		[vise.joaat("am_clouds")] = "clouds", [vise.joaat("clouds")] = "clouds",
+		[vise.joaat("am_haze_su")] = "summer_haze",
+		[vise.joaat("am_overcast")] = "overcast", [vise.joaat("overcast")] = "overcast",
+		[vise.joaat("am_fog")] = "foggy", [vise.joaat("foggy")] = "foggy", [vise.joaat("smog")] = "foggy",
+		[vise.joaat("am_veryfoggy")] = "thick_fog",
+		[vise.joaat("am_drizzle")] = "drizzle", [vise.joaat("drizzle")] = "drizzle",
+		[vise.joaat("am_shower_thick_sp")] = "sunshower", [vise.joaat("clearing")] = "clouds",
+		[vise.joaat("am_rain")] = "rain", [vise.joaat("rain")] = "rain",
+		[vise.joaat("am_heavyrain")] = "heavy_rain",
+		[vise.joaat("am_thunder_storm")] = "storm", [vise.joaat("thunder")] = "thunder",
+		[vise.joaat("am_tropical_storm")] = "hail_storm", [vise.joaat("am_hurricane")] = "hurricane", [vise.joaat("hurricane")] = "hurricane",
 	}
 	Wx.HASH_TO_NATIVE = {
-		[vise.joaat("extrasunny")] = "extrasunny",
-		[vise.joaat("clear")] = "clear",
-		[vise.joaat("sunny")] = "sunny",
-		[vise.joaat("clouds")] = "clouds",
-		[vise.joaat("clearing")] = "clearing",
-		[vise.joaat("overcast")] = "overcast",
-		[vise.joaat("foggy")] = "foggy",
-		[vise.joaat("smog")] = "smog",
-		[vise.joaat("drizzle")] = "drizzle",
-		[vise.joaat("rain")] = "rain",
-		[vise.joaat("thunder")] = "thunder",
-		[vise.joaat("hurricane")] = "hurricane",
-		[vise.joaat("hail")] = "hail",
-		[vise.joaat("wind")] = "wind",
+		[vise.joaat("am_sunny")] = "am_sunny", [vise.joaat("am_clouds")] = "am_clouds", [vise.joaat("am_haze_su")] = "am_haze_su",
+		[vise.joaat("am_overcast")] = "am_overcast", [vise.joaat("am_fog")] = "am_fog", [vise.joaat("am_veryfoggy")] = "am_veryfoggy",
+		[vise.joaat("am_drizzle")] = "am_drizzle", [vise.joaat("am_shower_thick_sp")] = "am_shower_thick_sp", [vise.joaat("am_rain")] = "am_rain",
+		[vise.joaat("am_heavyrain")] = "am_heavyrain", [vise.joaat("am_thunder_storm")] = "am_thunder_storm",
+		[vise.joaat("am_tropical_storm")] = "am_tropical_storm", [vise.joaat("am_hurricane")] = "am_hurricane",
+		[vise.joaat("extrasunny")] = "extrasunny", [vise.joaat("clear")] = "clear", [vise.joaat("sunny")] = "sunny",
+		[vise.joaat("clouds")] = "clouds", [vise.joaat("clearing")] = "clearing", [vise.joaat("overcast")] = "overcast",
+		[vise.joaat("foggy")] = "foggy", [vise.joaat("smog")] = "smog", [vise.joaat("drizzle")] = "drizzle",
+		[vise.joaat("rain")] = "rain", [vise.joaat("thunder")] = "thunder", [vise.joaat("hurricane")] = "hurricane",
+		[vise.joaat("hail")] = "hail", [vise.joaat("wind")] = "wind",
 	}
 end
 
@@ -4147,6 +4000,7 @@ function Wx.cycle_manual()
 	if not vise.native.available() or not mod_enabled or game_paused or loading_screen_active or state.mission_active == true then
 		return
 	end
+	Wx.login_applied = true
 	if Wx.pending_id == "" then
 		-- O primeiro toque so MOSTRA a escolha atual: esbarrar no F6 nao muda o clima.
 		Wx.pending_id = if Wx.manual_preset ~= "" then Wx.manual_preset else "auto"
@@ -4159,6 +4013,79 @@ function Wx.cycle_manual()
 	Wx.pending_id = Wx.PRESET_ORDER[Wx.manual_idx]
 	Wx.pending_timer = Wx.SELECT_COMMIT_SECS
 	Wx.hud_hold = math.max(Wx.hud_hold, 8.0)
+end
+
+function Wx.cycle_time()
+	if not vise.native.available() or not mod_enabled or game_paused or loading_screen_active then return end
+	Wx.login_applied = true
+	Wx.login_lock_secs = 0.0
+	Wx.time_idx = ((Wx.time_idx or 0) % #Wx.TIME_SLOTS) + 1
+	local s = Wx.TIME_SLOTS[Wx.time_idx]
+	if pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", s.h, s.m, 0, false) then
+		Wx.hud_hour, Wx.hud_min, Wx.last_clock_mins = s.h, s.m, s.h * 60 + s.m
+		Wx.hud_hold = math.max(Wx.hud_hold, 8.0)
+		emit_cmd({ action = "show_toast", title = "Hora do Dia [Shift+F6]", subtitle = s.label, accent = if s.h >= 19 or s.h <= 5 then "#818cf8" else "#f59e0b" })
+	end
+end
+
+function Wx.seed_rng()
+	local n = (tonumber(vise.storage.get("login_rng_nonce")) or 0) + 1
+	vise.storage.set("login_rng_nonce", n)
+	local raw = n * 2654435761 + (Wx.hud_hour * 60 + Wx.hud_min) * 97
+	if type(last_game_timer) == "number" then raw += math.floor(last_game_timer) * 31 end
+	local ok_g, gt = pcall(vise.native.call, "MISC::GET_GAME_TIMER", "->i32")
+	if ok_g and type(gt) == "number" then raw += gt * 17 end
+	local ok_c, cs = pcall(vise.native.call, "CLOCK::GET_CLOCK_SECONDS", "->i32")
+	if ok_c and type(cs) == "number" then raw += cs * 1013 end
+	if type(state.elapsed) == "number" then raw += math.floor(state.elapsed * 1000) * 13 end
+	local sd = math.floor(math.abs(raw)) % 2147483647
+	pcall(math.randomseed, if sd == 0 then 1 else sd)
+	math.random(); math.random(); math.random()
+end
+
+function Wx.pick_login_time(): (number, number, string)
+	local last_b = tostring(vise.storage.get("last_login_band") or "")
+	local bs = { { "dawn", 18 }, { "afternoon", 24 }, { "night", 36 }, { "latenight", 22 } }
+	local b = Wx.pick_weighted(bs)
+	for _ = 1, 5 do if b ~= last_b then break end b = Wx.pick_weighted(bs) end
+	local h = if b == "dawn" then math.random(6, 8) elseif b == "afternoon" then math.random(15, 18) elseif b == "night" then math.random(19, 23) else math.random(0, 3)
+	return h, math.random(0, 11) * 5, b
+end
+
+function Wx.pick_login_wx(): string
+	local last_w = tostring(vise.storage.get("last_login_wx") or "")
+	local os_w = {
+		{ "clear", 8 }, { "sun_clouds", 10 }, { "summer_haze", 4 }, { "overcast", 9 },
+		{ "clouds_fog", 6 }, { "thick_fog", 3 }, { "overcast_drizzle", 8 }, { "sunshower", 8 },
+		{ "rain_wind", 11 }, { "heavy_rain", 10 }, { "storm", 11 }, { "hail_storm", 9 }, { "hurricane", 3 },
+	}
+	local w = Wx.pick_weighted(os_w)
+	for _ = 1, 5 do if w ~= last_w then break end w = Wx.pick_weighted(os_w) end
+	return w
+end
+
+function Wx.apply_varied_login(change_clock: boolean, instant: boolean)
+	Wx.seed_rng()
+	local w = Wx.pick_login_wx()
+	local h, m, b = Wx.hud_hour, Wx.hud_min, "keep"
+	if change_clock then
+		h, m, b = Wx.pick_login_time()
+		if pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", h, m, 0, false) then
+			Wx.hud_hour, Wx.hud_min, Wx.last_clock_mins = h, m, h * 60 + m
+			Wx.login_target_h, Wx.login_target_m, Wx.login_lock_secs = h, m, 1.5
+		end
+		vise.storage.set("last_login_band", b)
+	end
+	Wx.goal = w
+	Wx.go(w, if instant then 0.25 else 15.0)
+	Wx.hud_kind, Wx.hud_last_kind = w, w
+	Wx.hud_hold = math.max(Wx.hud_hold, 10.0)
+	vise.storage.set("last_login_wx", w)
+	vise.log(string.format("ViceWaves clima: entrada variada -> %s (%02d:%02d, %s, clock=%s)", w, h, m, b, tostring(change_clock)))
+	if state.connected then
+		local meta = Wx.HUD_META[w]
+		emit_cmd({ action = "show_toast", title = "Entrada Variada de Leonida", subtitle = string.format("%s — %02d:%02d", if meta ~= nil then meta[1] else w, h, m), accent = "#38bdf8" })
+	end
 end
 
 function Wx.commit_manual()
@@ -4326,24 +4253,28 @@ function Wx.follow(dt: number)
 end
 
 -- Escada do ceu: so se anda um degrau por vez, para cima e para baixo.
-Wx.CHAIN = { "clear", "sun_clouds", "overcast", "overcast_drizzle", "rain_wind", "storm", "hail_storm", "hurricane" }
+Wx.CHAIN = { "clear", "sun_clouds", "overcast", "overcast_drizzle", "rain_wind", "heavy_rain", "storm", "hail_storm", "hurricane" }
 Wx.RANK = {}
 for i, id in ipairs(Wx.CHAIN) do
 	Wx.RANK[id] = i
 end
-Wx.WET = { sunshower = true, overcast_drizzle = true, rain_wind = true, storm = true, hail_storm = true, hurricane = true }
+Wx.WET = { sunshower = true, overcast_drizzle = true, rain_wind = true, heavy_rain = true, storm = true, hail_storm = true, hurricane = true }
 
 function Wx.next_step(cur: string, goal: string): string
 	if cur == goal then
 		return goal
 	end
 	local r, g = Wx.RANK[cur], Wx.RANK[goal]
-	if cur == "clouds_fog" then
+	if cur == "clouds_fog" or cur == "thick_fog" then
+		return if g ~= nil and g >= 3 then "overcast" else "sun_clouds"
+	elseif cur == "summer_haze" then
 		return if g ~= nil and g >= 3 then "overcast" else "sun_clouds"
 	elseif cur == "sunshower" then
 		return if g ~= nil and g >= 3 then "overcast_drizzle" else "sun_clouds"
-	elseif goal == "clouds_fog" then
-		return if r <= 3 then "clouds_fog" else Wx.CHAIN[r - 1]
+	elseif goal == "clouds_fog" or goal == "thick_fog" then
+		return if r <= 3 then goal else Wx.CHAIN[r - 1]
+	elseif goal == "summer_haze" then
+		return if r <= 3 then goal else Wx.CHAIN[r - 1]
 	elseif goal == "sunshower" then
 		return if r == 1 then "sun_clouds" elseif r <= 4 then "sunshower" else Wx.CHAIN[r - 1]
 	end
@@ -4615,13 +4546,47 @@ function Wx.tick(dt: number)
 	end
 	Wx.poll_hud(dt)
 	if not mod_enabled or state.mission_active == true then
+		Wx.login_applied, Wx.login_lock_secs = true, 0.0
+		if state.mission_active == true and Wx.manual_preset ~= "" and Wx.mission_saved_preset == "" then
+			Wx.mission_saved_preset = Wx.manual_preset
+			Wx.mission_restore_cd = 3.0
+		end
 		Wx.finish(if mod_enabled then "missao" else "mod desligado")
-		-- O relogio anda durante a missao: sem zerar, a volta parecia "o jogador dormiu".
 		Wx.last_clock_mins = -1
 		Wx.hold = 40.0
 		return
 	end
+	if not Wx.login_applied and not Wx.raw_loading then
+		Wx.login_applied = true
+		if Wx.boost and Wx.varied_login and Wx.manual_preset == "" and Wx.pending_id == "" then
+			if Wx.raw_faded or Wx.screen_fading_in then
+				Wx.apply_varied_login(true, true)
+			elseif Wx.saw_loading then
+				Wx.apply_varied_login(false, false)
+			end
+		end
+	end
+	if Wx.login_lock_secs > 0.0 then
+		Wx.login_lock_secs -= dt
+		if (Wx.raw_faded or Wx.screen_fading_in) and Wx.login_target_h >= 0 and Wx.hud_hour ~= Wx.login_target_h then
+			if pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", Wx.login_target_h, Wx.login_target_m, 0, false) then
+				Wx.hud_hour, Wx.hud_min, Wx.last_clock_mins = Wx.login_target_h, Wx.login_target_m, Wx.login_target_h * 60 + Wx.login_target_m
+			end
+		end
+		if not Wx.raw_faded and not Wx.screen_fading_in then Wx.login_lock_secs = 0.0 end
+	end
 	if game_paused or loading_screen_active then
+		return
+	end
+	if Wx.mission_saved_preset ~= "" then
+		Wx.mission_restore_cd -= dt
+		if Wx.mission_restore_cd <= 0.0 then
+			local r = Wx.mission_saved_preset
+			Wx.mission_saved_preset, Wx.manual_preset, Wx.goal = "", r, r
+			Wx.go(r, Wx.STEP_MANUAL)
+			Wx.hud_kind, Wx.hud_last_kind, Wx.hud_hold = r, r, math.max(Wx.hud_hold, 9.0)
+			vise.log("ViceWaves clima: restaurado pos-missao -> " .. r)
+		end
 		return
 	end
 	if Wx.diary == nil then
@@ -5344,6 +5309,14 @@ local function poll_game_state(dt: number)
 	Guard.feel.src = nil
 	if last_select_req_timer > 0 then
 		last_select_req_timer = math.max(0.0, last_select_req_timer - dt)
+	end
+	if state.connected and not Guard.menu_music_sent then
+		Guard.menu_music_sent = true
+		emit_cmd({ action = "set_menu_music", enabled = Guard.menu_music == true })
+	end
+	if state.connected and not Guard.weather_fx_sent then
+		Guard.weather_fx_sent = true
+		emit_cmd({ action = "set_weather_fx", storm_sky = Guard.storm_sky == true, no_heat_haze = Guard.no_heat_haze == true })
 	end
 	if state.connected and last_sent_mod_enabled ~= mod_enabled then
 		last_sent_mod_enabled = mod_enabled
@@ -6275,8 +6248,12 @@ local function poll_game_state(dt: number)
 		or ((ok_fg and fg_on == true) and (state.mission_active == true or cam_not_gameplay))
 
 	if (game_paused or cutscene_pause or player_dead) and not grid_open then
-		want_auto_pause = true
-		base_gain = 0.0
+		if Guard.menu_music == true and game_paused and not cutscene_pause and not player_dead and state.playing and not state.paused then
+			want_auto_pause, base_gain, out_muffle = false, 0.42, 0.45
+		else
+			want_auto_pause = true
+			base_gain = 0.0
+		end
 	elseif grid_open then
 		want_auto_pause = false
 		base_gain = 1.0
@@ -6514,7 +6491,7 @@ local function handle_input()
 		return
 	end
 	if key_pressed("F6") then
-		Wx.cycle_manual()
+		if vise.input.is_down("SHIFT") then Wx.cycle_time() else Wx.cycle_manual() end
 		return
 	end
 	local toggle_hit = key_pressed("F3") or (pad_down("LB") and pad_pressed("DPAD_UP"))
@@ -6839,6 +6816,28 @@ local function handle_input()
 				else "Desligado: clima normal do jogo",
 			accent = if Wx.boost then "#38bdf8" else "#94a3b8",
 		})
+	elseif key_pressed("P") then
+		Guard.menu_music = not (Guard.menu_music == true)
+		vise.storage.set("menu_music", Guard.menu_music)
+		Guard.menu_music_sent = true
+		emit_cmd({ action = "set_menu_music", enabled = Guard.menu_music })
+		emit_cmd({ action = "show_toast", title = "Radio no Mapa/Pausa [P]", subtitle = if Guard.menu_music then "Ligada: continua suave ao abrir o mapa" else "Desligada: pausa no mapa", accent = if Guard.menu_music then "#22c55e" else "#94a3b8" })
+	elseif key_pressed("N") then
+		Guard.storm_sky = not (Guard.storm_sky == true)
+		vise.storage.set("storm_sky", Guard.storm_sky)
+		Guard.weather_fx_sent = true
+		emit_cmd({ action = "set_weather_fx", storm_sky = Guard.storm_sky })
+		emit_cmd({ action = "show_toast", title = "Ceu Fechado na Chuva [N]", subtitle = if Guard.storm_sky then "Ligado: nuvens fechadas + chuva forte" else "Desligado: nuvens originais", accent = if Guard.storm_sky then "#38bdf8" else "#94a3b8" })
+	elseif key_pressed("H") then
+		Guard.no_heat_haze = not (Guard.no_heat_haze == true)
+		vise.storage.set("no_heat_haze", Guard.no_heat_haze)
+		Guard.weather_fx_sent = true
+		emit_cmd({ action = "set_weather_fx", no_heat_haze = Guard.no_heat_haze })
+		emit_cmd({ action = "show_toast", title = "Sem Distorcao de Calor [H]", subtitle = if Guard.no_heat_haze then "Ligado: asfalto limpo sem ar tremendo" else "Desligado: calor original", accent = if Guard.no_heat_haze then "#22c55e" else "#94a3b8" })
+	elseif key_pressed("T") then
+		Wx.varied_login = not (Wx.varied_login == true)
+		vise.storage.set("varied_login", Wx.varied_login)
+		emit_cmd({ action = "show_toast", title = "Entrada Variada [T]", subtitle = if Wx.varied_login then "Ligada: clima e hora variados ao abrir" else "Desligada: mantem o save ao abrir", accent = if Wx.varied_login then "#38bdf8" else "#94a3b8" })
 	elseif key_pressed("Q") then
 		-- Roda do carro em ciclo (4 modos): 4 radios -> todas -> original -> mundo (Ao Vivo) -> 4 radios
 		local prev_mode = state.wheel_mode

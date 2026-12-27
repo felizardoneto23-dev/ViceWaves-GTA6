@@ -103,6 +103,19 @@ const RVA_G_MISSION_FLAG: usize = 0x09E4_0E38;
 const RVA_BINK_OPEN_WRAPPER: usize = 0x0442_EFE0;
 const RVA_BW_MOVIE_UPDATE: usize = 0x0442_F340;
 const RVA_BW_MOVIE_DECODE: usize = 0x002E_F0E0;
+const RVA_WX_TYPES: usize = 0x0AB4_5E80;
+const WX_TYPE_STRIDE: usize = 0x38;
+const WX_CLOUD_STRIDE: usize = 0x170;
+const WX_CLOUD_MAP_A_OFF: usize = 0x154;
+const WX_CLOUD_MAP_B_OFF: usize = 0x158;
+const HASH_AM_HURRICANE: u32 = 0x0365_3F47;
+const HASH_AM_RAIN: u32 = 0x2F55_E2BE;
+const HASH_HURRICANE_CLOUD_A: u32 = 0x3A07_EB48;
+const HASH_HURRICANE_CLOUD_B: u32 = 0xC7B2_069E;
+const RVA_HEAT_HAZE_CALL: usize = 0x017B_DFB2;
+const EXPECTED_HEAT_HAZE_CALL: [u8; 5] = [0xE8, 0xB9, 0xFF, 0x12, 0x01];
+const RVA_HEAT_HAZE_RENDER_FN: usize = 0x028E_DF70;
+const RVA_HEAT_HAZE_SKIP_RT_PTR: usize = 0x0A95_8670;
 const EXPECTED_BINK_OPEN_WRAPPER_PROLOGUE: [u8; 16] = [
     0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28,
 ];
@@ -212,6 +225,226 @@ static CLUB_VIDEO_CHAPTERS: [[AtomicU64; CLUB_THEME_COUNT]; CLUB_SCREEN_COUNT] =
     ],
 ];
 static CLUB_VIDEO_LOG_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static STORM_SKY_WANTED: AtomicBool = AtomicBool::new(true);
+static STORM_SKY_FORCE_SYNC: AtomicBool = AtomicBool::new(true);
+static NO_HEAT_HAZE_ENABLED: AtomicBool = AtomicBool::new(true);
+static HEAT_HAZE_CALL_ADDR: AtomicU64 = AtomicU64::new(0);
+
+struct StormSkyBackup {
+    type_ptr: usize,
+    orig_cloud: usize,
+    orig_rain: u32,
+    patched_rain: bool,
+    _copy_cloud: Box<[u8; WX_CLOUD_STRIDE]>,
+}
+
+#[derive(Default)]
+struct StormSkyState {
+    applied: bool,
+    verified_failed: bool,
+    slots: Vec<StormSkyBackup>,
+}
+
+static STORM_SKY_STATE: Mutex<StormSkyState> = Mutex::new(StormSkyState {
+    applied: false,
+    verified_failed: false,
+    slots: Vec::new(),
+});
+
+const fn joaat_lower_bytes(s: &[u8]) -> u32 {
+    let mut h: u32 = 0;
+    let mut i = 0;
+    while i < s.len() {
+        let b = s[i];
+        let lc = if b >= b'A' && b <= b'Z' { b + 32 } else { b };
+        h = h.wrapping_add(lc as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h = h.wrapping_add(h << 15);
+    h
+}
+
+const HASH_AM_HEAVYRAIN: u32 = joaat_lower_bytes(b"am_heavyrain");
+const HASH_AM_THUNDER_STORM: u32 = joaat_lower_bytes(b"am_thunder_storm");
+const HASH_AM_TROPICAL_STORM: u32 = joaat_lower_bytes(b"am_tropical_storm");
+
+fn patch_cloud_record_for_storm_sky(orig: &[u8; WX_CLOUD_STRIDE]) -> Box<[u8; WX_CLOUD_STRIDE]> {
+    let mut copy = Box::new(*orig);
+    copy[WX_CLOUD_MAP_A_OFF..WX_CLOUD_MAP_A_OFF + 4]
+        .copy_from_slice(&HASH_HURRICANE_CLOUD_A.to_le_bytes());
+    copy[WX_CLOUD_MAP_B_OFF..WX_CLOUD_MAP_B_OFF + 4]
+        .copy_from_slice(&HASH_HURRICANE_CLOUD_B.to_le_bytes());
+    copy
+}
+
+pub fn set_weather_fx(storm_sky: Option<bool>, no_heat_haze: Option<bool>) {
+    if let Some(v) = storm_sky {
+        STORM_SKY_WANTED.store(v, Ordering::Release);
+        STORM_SKY_FORCE_SYNC.store(true, Ordering::Release);
+    }
+    if let Some(v) = no_heat_haze {
+        NO_HEAT_HAZE_ENABLED.store(v, Ordering::Release);
+    }
+}
+
+pub fn take_storm_sky_force_sync() -> bool {
+    STORM_SKY_FORCE_SYNC.swap(false, Ordering::AcqRel)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn restore_storm_sky_locked(st: &mut StormSkyState) -> usize {
+    let n = st.slots.len();
+    for slot in st.slots.drain(..) {
+        if slot.type_ptr != 0 {
+            unsafe {
+                *((slot.type_ptr + 0x28) as *mut usize) = slot.orig_cloud;
+                if slot.patched_rain {
+                    *((slot.type_ptr + 0x20) as *mut u32) = slot.orig_rain;
+                }
+            }
+        }
+    }
+    st.applied = false;
+    n
+}
+
+pub fn sync_storm_sky_if_needed() -> Option<String> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        if !INSTALLED.load(Ordering::Acquire) {
+            return None;
+        }
+        let wanted = STORM_SKY_WANTED.load(Ordering::Acquire);
+        let mut st = match STORM_SKY_STATE.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        if !wanted {
+            if !st.applied {
+                return None;
+            }
+            let n = restore_storm_sky_locked(&mut st);
+            return Some(format!(
+                "ViceWaves weather_fx: storm_sky=OFF ({n} climas restaurados ao original)"
+            ));
+        }
+        if st.applied || st.verified_failed {
+            return None;
+        }
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        if base == 0 {
+            return None;
+        }
+        unsafe {
+            let wx = base + RVA_WX_TYPES;
+            let num_types = *(wx as *const u32) as usize;
+            let num_clouds = *((wx + 0x04) as *const u32) as usize;
+            let clouds_base = *((wx + 0x18) as *const usize);
+            let types_base = *((wx + 0x38) as *const usize);
+            if num_types == 0
+                || num_types > 512
+                || num_clouds == 0
+                || num_clouds > 128
+                || clouds_base == 0
+                || types_base == 0
+            {
+                return None;
+            }
+            let clouds_end = clouds_base.saturating_add(num_clouds.saturating_mul(WX_CLOUD_STRIDE));
+            let mut hurricane_cloud = 0usize;
+            let mut rain_precip = 0u32;
+            let mut rain_found = false;
+            for i in 0..num_types {
+                let entry = types_base + i * WX_TYPE_STRIDE;
+                let hash = *(entry as *const u32);
+                if hash == HASH_AM_HURRICANE {
+                    hurricane_cloud = *((entry + 0x28) as *const usize);
+                } else if hash == HASH_AM_RAIN {
+                    rain_precip = *((entry + 0x20) as *const u32);
+                    rain_found = true;
+                }
+            }
+            if hurricane_cloud < clouds_base
+                || hurricane_cloud.saturating_add(WX_CLOUD_STRIDE) > clouds_end
+                || ((hurricane_cloud - clouds_base) % WX_CLOUD_STRIDE) != 0
+            {
+                st.verified_failed = true;
+                return Some(
+                    "ViceWaves weather_fx: storm_sky desativado (ponteiro de nuvens de am_hurricane inesperado)".to_string(),
+                );
+            }
+            let map_a = *((hurricane_cloud + WX_CLOUD_MAP_A_OFF) as *const u32);
+            let map_b = *((hurricane_cloud + WX_CLOUD_MAP_B_OFF) as *const u32);
+            if map_a != HASH_HURRICANE_CLOUD_A || map_b != HASH_HURRICANE_CLOUD_B {
+                st.verified_failed = true;
+                return Some(format!(
+                    "ViceWaves weather_fx: storm_sky desativado (CloudMapA=0x{map_a:08X} CloudMapB=0x{map_b:08X})"
+                ));
+            }
+            let targets = [
+                HASH_AM_RAIN,
+                HASH_AM_HEAVYRAIN,
+                HASH_AM_THUNDER_STORM,
+                HASH_AM_TROPICAL_STORM,
+            ];
+            let mut patched = 0usize;
+            for i in 0..num_types {
+                let entry = types_base + i * WX_TYPE_STRIDE;
+                let hash = *(entry as *const u32);
+                if !targets.contains(&hash) {
+                    continue;
+                }
+                let orig_cloud = *((entry + 0x28) as *const usize);
+                if orig_cloud < clouds_base
+                    || orig_cloud.saturating_add(WX_CLOUD_STRIDE) > clouds_end
+                {
+                    continue;
+                }
+                let orig_slice =
+                    std::slice::from_raw_parts(orig_cloud as *const u8, WX_CLOUD_STRIDE);
+                let orig_arr: &[u8; WX_CLOUD_STRIDE] = match orig_slice.try_into() {
+                    Ok(a) => a,
+                    Err(_) => continue,
+                };
+                let mut copy_cloud = patch_cloud_record_for_storm_sky(orig_arr);
+                let copy_ptr = copy_cloud.as_mut_ptr() as usize;
+                let orig_rain = *((entry + 0x20) as *const u32);
+                let patched_rain = hash == HASH_AM_THUNDER_STORM && rain_found;
+                *((entry + 0x28) as *mut usize) = copy_ptr;
+                if patched_rain {
+                    *((entry + 0x20) as *mut u32) = rain_precip;
+                }
+                st.slots.push(StormSkyBackup {
+                    type_ptr: entry,
+                    orig_cloud,
+                    orig_rain,
+                    patched_rain,
+                    _copy_cloud: copy_cloud,
+                });
+                patched += 1;
+            }
+            if patched > 0 {
+                st.applied = true;
+                Some(format!(
+                    "ViceWaves weather_fx: storm_sky=ON ({patched} climas com nuvens fechadas de tempestade)"
+                ))
+            } else {
+                st.verified_failed = true;
+                Some(
+                    "ViceWaves weather_fx: storm_sky desativado (nenhum clima de chuva encontrado)".to_string(),
+                )
+            }
+        }
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        None
+    }
+}
 const CLUB_VIDEO_LOG_CAP: usize = 16;
 static CLUB_AVG_ENERGY_BITS: AtomicU32 = AtomicU32::new(0);
 static CLUB_BEAT_STEP: AtomicU32 = AtomicU32::new(0);
@@ -3645,6 +3878,30 @@ mod win64 {
         }
     }
 
+    extern "C" fn hook_heat_haze_render(rcx: usize, rdx: usize, r8: usize) -> usize {
+        if NO_HEAT_HAZE_ENABLED.load(Ordering::Relaxed) {
+            let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+            if base != 0 {
+                unsafe {
+                    let holder = *((base + RVA_HEAT_HAZE_SKIP_RT_PTR) as *const usize);
+                    if holder != 0 {
+                        let rt = *((holder + 0x28) as *const usize);
+                        if rt != 0 {
+                            return rt;
+                        }
+                    }
+                }
+            }
+        }
+        let base = IMAGE_BASE.load(Ordering::Acquire) as usize;
+        if base == 0 {
+            return 0;
+        }
+        let orig: extern "C" fn(usize, usize, usize) -> usize =
+            unsafe { std::mem::transmute(base + RVA_HEAT_HAZE_RENDER_FN) };
+        orig(rcx, rdx, r8)
+    }
+
     pub fn install(base_address: u64, image_size: u64, coff_timestamp: u32) -> Result<String, String> {
         if INSTALLED.load(Ordering::Acquire) {
             return Ok("ja ativo".into());
@@ -3682,6 +3939,7 @@ mod win64 {
         let mut genre_patched: usize = 0;
         let mut club_lights_patched: usize = 0;
         let mut club_video_patched: usize = 0;
+        let mut heat_haze_patched: usize = 0;
         let mut voice_patched: usize = 0;
 
         unsafe {
@@ -4233,11 +4491,24 @@ mod win64 {
                 }
             }
 
+            {
+                let stub_heat_haze = tramp_song.add(2688);
+                write_abs_jmp(stub_heat_haze, hook_heat_haze_render as *const () as usize);
+                let site_addr = base + RVA_HEAT_HAZE_CALL;
+                let cur = std::slice::from_raw_parts(site_addr as *const u8, 5);
+                if cur == EXPECTED_HEAT_HAZE_CALL
+                    && patch_rel32_branch(site_addr, stub_heat_haze as usize, false)
+                {
+                    HEAT_HAZE_CALL_ADDR.store(site_addr as u64, Ordering::Release);
+                    heat_haze_patched = 1;
+                }
+            }
+
             let _ = FlushInstructionCache(GetCurrentProcess(), page, 4096);
             INSTALLED.store(true, Ordering::Release);
         }
         Ok(format!(
-            "vol_db={}, emitter_mute={}/{}, radio_voices={}/{}, dance_hooks={}/21, club_lights={}/7, club_video={}/3",
+            "vol_db={}, emitter_mute={}/{}, radio_voices={}/{}, dance_hooks={}/21, club_lights={}/7, club_video={}/3, heat_haze={}/1",
             vol_patched,
             if emitter_update_patched { emitter_voice_patched } else { 0 },
             EMITTER_VOICE_SITES.len(),
@@ -4245,7 +4516,8 @@ mod win64 {
             RADIO_VOICE_SITES.len(),
             genre_patched,
             club_lights_patched,
-            club_video_patched
+            club_video_patched,
+            heat_haze_patched
         ))
     }
 
@@ -4387,6 +4659,17 @@ mod win64 {
                 BW_MOVIE_DECODE_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize,
                 &EXPECTED_BW_MOVIE_DECODE_PROLOGUE,
             );
+            restore_5_bytes(
+                HEAT_HAZE_CALL_ADDR.swap(0, Ordering::AcqRel) as usize,
+                &EXPECTED_HEAT_HAZE_CALL,
+            );
+            {
+                let mut st = match STORM_SKY_STATE.lock() {
+                    Ok(g) => g,
+                    Err(e) => e.into_inner(),
+                };
+                restore_storm_sky_locked(&mut st);
+            }
             for slot in 0..CLUB_SCREEN_COUNT {
                 CLUB_MOVIE_PTRS[slot].store(0, Ordering::Release);
                 CLUB_MOVIE_BINKS[slot].store(0, Ordering::Release);
@@ -4789,5 +5072,52 @@ mod tests {
                 cell.store(0, Ordering::Release);
             }
         }
+    }
+
+    #[test]
+    fn storm_sky_hashes_and_cloud_record_patch_work() {
+        assert_eq!(joaat_lower_bytes(b"am_hurricane"), HASH_AM_HURRICANE);
+        assert_eq!(joaat_lower_bytes(b"am_rain"), HASH_AM_RAIN);
+        assert_eq!(
+            joaat_lower_bytes(b"cloudMap_4_HurricaneClouds_A"),
+            HASH_HURRICANE_CLOUD_A
+        );
+        assert_eq!(
+            joaat_lower_bytes(b"cloudMap_4_HurricaneClouds_B"),
+            HASH_HURRICANE_CLOUD_B
+        );
+        assert_ne!(HASH_AM_HEAVYRAIN, 0);
+        assert_ne!(HASH_AM_THUNDER_STORM, 0);
+        assert_ne!(HASH_AM_TROPICAL_STORM, 0);
+
+        let mut orig = [0x5Au8; WX_CLOUD_STRIDE];
+        orig[0..4].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        orig[WX_CLOUD_MAP_A_OFF..WX_CLOUD_MAP_A_OFF + 4]
+            .copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        orig[WX_CLOUD_MAP_B_OFF..WX_CLOUD_MAP_B_OFF + 4]
+            .copy_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+
+        let patched = patch_cloud_record_for_storm_sky(&orig);
+        assert_eq!(
+            u32::from_le_bytes(
+                patched[WX_CLOUD_MAP_A_OFF..WX_CLOUD_MAP_A_OFF + 4]
+                    .try_into()
+                    .unwrap()
+            ),
+            HASH_HURRICANE_CLOUD_A
+        );
+        assert_eq!(
+            u32::from_le_bytes(
+                patched[WX_CLOUD_MAP_B_OFF..WX_CLOUD_MAP_B_OFF + 4]
+                    .try_into()
+                    .unwrap()
+            ),
+            HASH_HURRICANE_CLOUD_B
+        );
+        assert_eq!(&patched[..WX_CLOUD_MAP_A_OFF], &orig[..WX_CLOUD_MAP_A_OFF]);
+        assert_eq!(
+            &patched[WX_CLOUD_MAP_B_OFF + 4..],
+            &orig[WX_CLOUD_MAP_B_OFF + 4..]
+        );
     }
 }

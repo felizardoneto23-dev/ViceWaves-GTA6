@@ -430,6 +430,15 @@ extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
         for line in native_meta::drain_club_video_logs() {
             unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
         }
+        {
+            static WX_SYNC_TICK: AtomicU32 = AtomicU32::new(0);
+            let t = WX_SYNC_TICK.fetch_add(1, Ordering::Relaxed);
+            if native_meta::take_storm_sky_force_sync() || (t % 60 == 0) {
+                if let Some(line) = native_meta::sync_storm_sky_if_needed() {
+                    unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &line) };
+                }
+            }
+        }
         if let Some((map_json, summary)) = native_meta::take_completed_club_light_map_json() {
             let out_path = scripts_dir.join("nine1nine_lights_map.json");
             match std::fs::write(&out_path, map_json.as_bytes()) {

@@ -1,0 +1,32 @@
+{
+  "atualizacoes": {
+    "embeds": [
+      {
+        "title": "ViceWaves v0.8.2 — Clima Vivo 13x, Céu Fechado, Sem Calor, Rádio no Mapa & Vodka Continued",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.8.2",
+        "color": 3718648,
+        "description": "Chegaram os 13 climas reais do GTA VI, nuvens fechadas de verdade na chuva, asfalto sem distorção de calor, rádio suave no mapa e suporte ao Vodka Continued!",
+        "fields": [
+          {
+            "name": "⛈️ Clima Vivo & Visual",
+            "value": "• **13 climas reais `am_*` no `F6`** (de Ensolarado a Furacão), com mar/vento/poças acoplados e restauração automática pós-missão.\n• **`Shift + F6`:** troca rápida da hora do dia (7 horários).\n• **Céu Fechado na Chuva (`F3` → `N`):** nuvens fechadas reais nas chuvas e trovoadas — sem chuva com sol saindo!\n• **Sem Distorção de Calor (`F3` → `H`):** estrada mais limpa e nítida (melhora no DLSS).\n• **Entrada Variada (`F3` → `T`):** clima e horário diferentes a cada login, trocados atrás da tela preta de loading."
+          },
+          {
+            "name": "📻 Rádio no Mapa & Vodka Continued",
+            "value": "• **Rádio no Mapa/Pausa (`F3` → `P`):** mantém sua rádio tocando suave (42%) ao abrir o Mapa.\n• **Vodka Continued:** instalador e atualizador agora reconhecem também o **`vodka-continued.exe`** (além de VODKA e LMB).\n• Todos os atalhos anteriores (`M`, `V`, `E`, `K`, `Q`, `D`) continuam iguais!"
+          },
+          {
+            "name": "🔄 Como atualizar",
+            "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (ao lado do `vodka.exe` / `vodka-continued.exe`, ou em `bin` no LMB).\nO **Pack Completo v0.7.0** é o atual — **não precisa baixar as músicas de novo!**\nAchou algo estranho? Conte em <#1582455495514525888>."
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.8.2 • GTA VI (VODKA / Vodka Continued / LMB / VISE)"
+        }
+      }
+    ]
+  },
+  "anuncios": {
+    "content": "📢 **ViceWaves v0.8.2 já está no ar!** Agora com os **13 climas reais `am_*`** (`F6` + hora rápida em `Shift + F6`), **Céu Fechado na Chuva** (`N`), **Sem Distorção de Calor** (`H`), **Rádio suave no Mapa** (`P`), **Entrada Variada atrás da tela preta** (`T`) e suporte ao **Vodka Continued**!\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+  }
+}
