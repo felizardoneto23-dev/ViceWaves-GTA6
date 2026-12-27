@@ -16,6 +16,10 @@
             "value": "• **Rádio no Mapa/Pausa (`F3` → `P`):** mantém sua rádio tocando suave (42%) ao abrir o Mapa.\n• **Vodka Continued:** instalador e atualizador agora reconhecem também o **`vodka-continued.exe`** (além de VODKA e LMB).\n• Todos os atalhos anteriores (`M`, `V`, `E`, `K`, `Q`, `D`) continuam iguais!"
           },
           {
+            "name": "🐧 Linux (em desenvolvimento)",
+            "value": "O suporte para Linux está em processo de adaptação e testes, mas ainda precisa amadurecer um pouco mais antes de liberar — como uso placa **NVIDIA**, o port de Linux ainda está em fase inicial de melhorias para NVIDIA. Assim que ficar estável nos testes, sai atualização!"
+          },
+          {
             "name": "🔄 Como atualizar",
             "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (ao lado do `vodka.exe` / `vodka-continued.exe`, ou em `bin` no LMB).\nO **Pack Completo v0.7.0** é o atual — **não precisa baixar as músicas de novo!**\nAchou algo estranho? Conte em <#1582455495514525888>."
           }
@@ -27,6 +31,6 @@
     ]
   },
   "anuncios": {
-    "content": "📢 **ViceWaves v0.8.2 já está no ar!** Agora com os **13 climas reais `am_*`** (`F6` + hora rápida em `Shift + F6`), **Céu Fechado na Chuva** (`N`), **Sem Distorção de Calor** (`H`), **Rádio suave no Mapa** (`P`), **Entrada Variada atrás da tela preta** (`T`) e suporte ao **Vodka Continued**!\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+    "content": "📢 **ViceWaves v0.8.2 já está no ar!** Agora com os **13 climas reais `am_*`** (`F6` + hora rápida em `Shift + F6`), **Céu Fechado na Chuva** (`N`), **Sem Distorção de Calor** (`H`), **Rádio suave no Mapa** (`P`), **Entrada Variada atrás da tela preta** (`T`) e suporte ao **Vodka Continued**!\n🐧 **Sobre o Linux:** estamos em processo de trazer o ViceWaves para Linux, mas ainda precisa de mais ajustes (especialmente em placas **NVIDIA**, onde o port de Linux ainda está evoluindo).\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
   }
 }
