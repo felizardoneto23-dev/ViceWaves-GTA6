@@ -4055,9 +4055,9 @@ end
 function Wx.pick_login_wx(): string
 	local last_w = tostring(vise.storage.get("last_login_wx") or "")
 	local os_w = {
-		{ "clear", 8 }, { "sun_clouds", 10 }, { "summer_haze", 4 }, { "overcast", 9 },
+		{ "clear", 8 }, { "sun_clouds", 11 }, { "summer_haze", 4 }, { "overcast", 9 },
 		{ "clouds_fog", 6 }, { "thick_fog", 3 }, { "overcast_drizzle", 8 }, { "sunshower", 8 },
-		{ "rain_wind", 11 }, { "heavy_rain", 10 }, { "storm", 11 }, { "hail_storm", 9 }, { "hurricane", 3 },
+		{ "rain_wind", 12 }, { "heavy_rain", 10 }, { "storm", 11 }, { "hail_storm", 9 }, { "hurricane", 1 },
 	}
 	local w = Wx.pick_weighted(os_w)
 	for _ = 1, 5 do if w ~= last_w then break end w = Wx.pick_weighted(os_w) end
@@ -4315,7 +4315,7 @@ Wx.DAYS = {
 		{ 5, "clear" }, { 14, "sun_clouds" }, { 23, "clouds_fog" }, { 26, "sun_clouds" },
 	},
 	furacao = {
-		w = 4, wet = true,
+		w = 2, wet = true,
 		{ 5, "clear" }, { 9, "sun_clouds" }, { 12, "overcast" }, { 13.5, "rain_wind" }, { 15, "storm" },
 		{ 16.5, "hurricane" }, { 18.5, "storm" }, { 20, "rain_wind" }, { 21.5, "overcast" }, { 24, "sun_clouds" },
 	},
@@ -4323,7 +4323,7 @@ Wx.DAYS = {
 Wx.DAY_IDS = {
 	"praia", "nuvens", "mormaco", "passageira", "noite_de_chuva", "cinza", "manha_de_neblina", "noite_de_neblina", "furacao",
 }
-Wx.HURRICANE_GAP = 10 -- dias do jogo, no minimo, entre dois furacoes
+Wx.HURRICANE_GAP = 14 -- dias do jogo, no minimo, entre dois furacoes
 Wx.MAX_DRY = 4500.0 -- 75 min jogando sem uma gota: chama uma chuva
 Wx.MAX_WET = 3000.0 -- 50 min de chuva direto: o ceu abre
 Wx.MAX_FOG = 1500.0 -- 25 min de neblina: dissipa
