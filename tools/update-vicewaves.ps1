@@ -245,6 +245,7 @@ function Update-Mod {
             @("dist\plugins\vicewaves_audio.asi", (Join-Path $PluginsDir "vicewaves_audio.asi"), $true),
             @("luau\vicewaves.luau", (Join-Path $ScriptsDir "vicewaves.luau"), $true),
             @("luau\vicewaves_club_dancers.luau", (Join-Path $ScriptsDir "vicewaves_club_dancers.luau"), $false),
+            @("luau\smart_trunk.luau", (Join-Path $ScriptsDir "smart_trunk.luau"), $false),
             @("luau\lib\vicewaves_bridge.luau", (Join-Path $LibDir "vicewaves_bridge.luau"), $false),
             @("tools\update-vicewaves.ps1", (Join-Path $ScriptsDir "vicewaves_updater.ps1"), $false),
             @("Atualizar_ViceWaves.bat", (Join-Path $ResolvedTarget "Atualizar_ViceWaves.bat"), $false)

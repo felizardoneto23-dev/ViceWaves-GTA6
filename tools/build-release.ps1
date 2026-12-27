@@ -3,7 +3,7 @@
     Compila e empacota uma release limpa do ViceWaves pronta para publicar no GitHub / ViceMods6.
 #>
 param(
-    [string]$Version = "0.8.2",
+    [string]$Version = "0.8.3",
     [switch]$Publish
 )
 
@@ -49,6 +49,9 @@ Copy-Item (Join-Path $AudioDir "target\release\vicewaves_audio.dll") (Join-Path 
 Copy-Item (Join-Path $RepoRoot "luau\vicewaves.luau") (Join-Path $StageDir "luau\vicewaves.luau") -Force
 if (Test-Path (Join-Path $RepoRoot "luau\vicewaves_club_dancers.luau")) {
     Copy-Item (Join-Path $RepoRoot "luau\vicewaves_club_dancers.luau") (Join-Path $StageDir "luau\vicewaves_club_dancers.luau") -Force
+}
+if (Test-Path (Join-Path $RepoRoot "luau\smart_trunk.luau")) {
+    Copy-Item (Join-Path $RepoRoot "luau\smart_trunk.luau") (Join-Path $StageDir "luau\smart_trunk.luau") -Force
 }
 if (Test-Path (Join-Path $RepoRoot "luau\lib\vicewaves_bridge.luau")) {
     Copy-Item (Join-Path $RepoRoot "luau\lib\vicewaves_bridge.luau") (Join-Path $StageDir "luau\lib\vicewaves_bridge.luau") -Force

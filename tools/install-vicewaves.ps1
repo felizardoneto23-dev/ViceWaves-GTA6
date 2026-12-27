@@ -157,6 +157,11 @@ $ClubDancersSrc = Join-Path $RepoRoot "luau\vicewaves_club_dancers.luau"
 if (Test-Path $ClubDancersSrc) {
     Copy-Item -LiteralPath $ClubDancersSrc -Destination (Join-Path $ScriptsDir "vicewaves_club_dancers.luau") -Force
 }
+$SmartTrunkSrc = Join-Path $RepoRoot "luau\smart_trunk.luau"
+if (Test-Path $SmartTrunkSrc) {
+    Copy-Item -LiteralPath $SmartTrunkSrc -Destination (Join-Path $ScriptsDir "smart_trunk.luau") -Force
+    Write-Host "[OK] scripts\smart_trunk.luau (Smart Trunk 1.1.0 - requer VISE 1.0.0+)" -ForegroundColor Green
+}
 # Remove eventual script local de testes/scanner para nao poluir a instalacao publica
 $OldTelaoScanner = Join-Path $ScriptsDir "vicewaves_telao_scanner.luau"
 if (Test-Path -LiteralPath $OldTelaoScanner) {

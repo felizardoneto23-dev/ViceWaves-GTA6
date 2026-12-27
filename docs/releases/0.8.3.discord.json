@@ -1,0 +1,32 @@
+{
+  "atualizacoes": {
+    "embeds": [
+      {
+        "title": "ViceWaves v0.8.3 — Seção Extras & Mods no F3 + Smart Trunk v1.1.0",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.8.3",
+        "color": 3718648,
+        "description": "O painel `F3` ganhou uma seção dedicada para ligar e desligar todos os módulos extras em um só lugar — já com o **Smart Trunk v1.1.0** integrado!",
+        "fields": [
+          {
+            "name": "🎛️ Nova seção Extras & Mods (F3 → Tab / D-Pad Cima)",
+            "value": "Mesmo visual limpo do `F3`, com cards coloridos e status (`LIGADO`, `MANUAL`, `SEM TREMOR`, `DESLIGADO`):\n• **`K`** Clima Vivo • **`N`** Céu Fechado na Chuva • **`H`** Sem Distorção de Calor\n• **`P`** Rádio no Mapa/Pausa • **`T`** Entrada Variada • **`E`** Imersão & Grave\n• **`U`** Smart Trunk (`Manual` / `Automático` / `Desligado`)"
+          },
+          {
+            "name": "🧳 Smart Trunk v1.1.0 integrado",
+            "value": "Organiza sacolas de saque pela metade no porta-malas (`A` / `Shift` atrás do carro, ou automático ao abrir o jogo e ao guardar). Requer VISE `1.0.0+` (ignorado com segurança em versões antigas)."
+          },
+          {
+            "name": "🔄 Como atualizar",
+            "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (ao lado do `vodka.exe` / `vodka-continued.exe`, ou em `bin` no LMB).\nO **Pack Completo v0.8.2** (Rock FM, 1.178 faixas, 5,39 GB) **não mudou** — **não precisa baixar as músicas de novo!**\nAchou algo estranho? Conte em <#1582455495514525888>."
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.8.3 • GTA VI (VODKA / Vodka Continued / LMB / VISE)"
+        }
+      }
+    ]
+  },
+  "anuncios": {
+    "content": "📢 **ViceWaves v0.8.3 já está no ar!** Agora o **`F3`** tem a nova seção **`Extras & Mods`** (`Tab` ou `D-Pad Cima`) para ligar/desligar todos os módulos em um só lugar — já com o **Smart Trunk v1.1.0** integrado (`Manual` / `Automático` / `Desligado`)!\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`**.\n🎵 **Pack Completo v0.8.2** (nova rádio **Rock FM**) não mudou — não precisa baixar de novo!\n📜 Detalhes: <#1582455447854514176>"
+  }
+}

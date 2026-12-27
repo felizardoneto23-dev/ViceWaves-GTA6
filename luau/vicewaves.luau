@@ -1,7 +1,4 @@
 --!strict
--- ViceWaves — Multi-Station Custom Radio & Podcast Grid for GTA VI (VISE v0.4.0+)
---
--- As teclas aparecem no F3. Notas tecnicas: AGENTS.md. O VISE le no maximo 262144 bytes por script.
 
 local VehicleHelpers = require("vehicle_helpers")
 
@@ -231,6 +228,18 @@ local scroll_row = 0
 local last_sent_scroll_row = -1
 local slot_modal_open = false
 local slot_modal_target: StationSummary? = nil
+local f3_section = "radio"
+local extras_idx = 1
+local extras_scroll = 0
+local smart_trunk_mode = "manual"
+local extra_tile_gens: { number } = {}
+if vise.events and vise.events.on then
+	vise.events.on("smart_trunk:state", function(d: any)
+		if type(d) == "table" and (d.mode == "off" or d.mode == "manual" or d.mode == "auto") then
+			smart_trunk_mode = d.mode
+		end
+	end)
+end
 local slot_modal_idx = 4
 local categories: { string } = { "Todas" }
 local active_category_idx = 1
@@ -854,6 +863,15 @@ local function emit_ui_state()
 		mission_sound = mission_original_sound,
 		wheel_mode = state.wheel_mode,
 		car_voices = Guard.voices,
+		f3_section = f3_section,
+		extras_idx = extras_idx - 1,
+		wx_boost = Wx.boost,
+		storm_sky = Guard.storm_sky == true,
+		no_heat_haze = Guard.no_heat_haze == true,
+		menu_music = Guard.menu_music == true,
+		varied_login = Wx.varied_login == true,
+		immersion_mode = if not Guard.im.on then "off" elseif Guard.feel.tremor then "all" else "no_rumble",
+		smart_trunk_mode = smart_trunk_mode,
 	})
 end
 
@@ -1102,6 +1120,21 @@ local function sync_one_ui_surface()
 		return false
 	end
 
+	if f3_section == "extras" then
+		for i = 1, 7 do
+			local eg = extra_tile_gens[i] or 0
+			local ex = tile_canvases[i - 1]
+			if eg > 0 and (ex == nil or ex.gen ~= eg or ex.station_id ~= ("__extra_" .. i)) then
+				local u = upload_rgba_surface(ex, tiles_tbl[i], dim, dim, eg, "extra")
+				if u ~= nil and u ~= ex then
+					u.station_id = "__extra_" .. i
+					tile_canvases[i - 1] = u
+				end
+				return
+			end
+		end
+		return
+	end
 	local vis = visible_stations()
 	if #vis > 0 then
 		local vis_rows = current_visible_rows(#vis)
@@ -1195,6 +1228,14 @@ local function apply_wire_state(raw: string)
 	state.ui_scale = math.clamp(tonumber(kv["US"] or "") or 1, 0.85, 2)
 	Guard.tile_px = tonumber(kv["TP"] or "") or 236
 	state.modal_gen = tonumber(kv["MG"] or "") or state.modal_gen
+	local eg_s = kv["EG"]
+	if type(eg_s) == "string" and eg_s ~= "" then
+		local i = 0
+		for v in string.gmatch(eg_s, "[^,]+") do
+			i += 1
+			extra_tile_gens[i] = tonumber(v) or 0
+		end
+	end
 	state.playing = kv["P"] == "1"
 	state.paused = kv["U"] == "1"
 	state.auto_paused = kv["Z"] == "1"
@@ -2527,15 +2568,11 @@ local nearby_speech_failed = false
 local function read_u64_addr(b: buffer, off: number): number
 	return buffer.readu32(b, off + 4) * 4294967296 + buffer.readu32(b, off)
 end
--- conta a ate 26 m. Fala ambiente (pedestre resmungando, esbarrao) so conta bem perto.
 local AMBIENT_SPEECH_MAX_DIST = 5.0
 
--- Som de um carro com radio ligado ouvido de FORA (antes: 26 m, 42% do volume, quase sem filtro).
 local CAR_EXTERIOR_RANGE = 16.0
 local CAR_EXTERIOR_GAIN = 0.20
 local CAR_EXTERIOR_MUFFLE = 0.62 -- corta acima de ~1,6 kHz: sobra o grave abafado da lataria
--- O carro dos outros soa como o do jogador por fora (pedido dele em 24/12/2026): mesmo alcance, volume
--- e lataria. Do jogo vem so quem esta com radio, a estacao e o quanto o carro esta aberto.
 function Guard.car_reach(open: number): number
 	return CAR_EXTERIOR_RANGE + open * 18.0
 end
@@ -2598,7 +2635,6 @@ local function nearby_ped_speech(dt: number, ped: string?): (number?, boolean)
 					local is_event = ok_sc and scripted == true
 					local limit = if is_event then NEARBY_SPEECH_MAX_DIST else AMBIENT_SPEECH_MAX_DIST
 					if d <= limit then
-						-- evento ganha da fala ambiente mesmo um pouco mais longe
 						if best == nil or (is_event and not best_event) or (is_event == best_event and d < best) then
 							best = d
 							best_event = is_event
@@ -2613,9 +2649,6 @@ local function nearby_ped_speech(dt: number, ped: string?): (number?, boolean)
 	return best, best_event
 end
 
--- Quanto a radio abaixa por uma pessoa falando a `d` metros. Curva suave (sem degrau): perto
--- quase como conversa no carro, longe so um respiro. Dentro do carro a lataria ja abafa a rua,
--- entao a mesma distancia abaixa menos.
 local function street_speech_duck(d: number, inside_car: boolean): number
 	local near, far = 2.5, STREET_AUTO_FAR_FOOT
 	local strongest = 0.45
@@ -2636,9 +2669,6 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
 	local hold_req = 0.0
 	local speech_source = ""
 
-	-- Voz de verdade agora (jogador, quem esta no carro ou alguem falando perto). Os avisos de
-	-- "cena" e "conversa de missao" do jogo podem ficar presos ligados sem ninguem falando: eles
-	-- so abaixam a musica se houve voz real nos ultimos 8 s (pausa normal entre falas).
 	local occ_speaking, occ_source = vehicle_occupant_speaking(dt, ped, veh)
 	local street_d, street_event = nearby_ped_speech(dt, ped)
 	local player_voice = false
@@ -2651,10 +2681,6 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
 	else
 		voice_quiet_secs += dt
 	end
-	-- Quanto tempo de silencio ainda conta como "pausa entre falas". Antes era 8 s fixos: acabada a
-	-- conversa, o aviso de "conversa" do jogo costuma ficar ligado e a musica demorava ~10 s para
-	-- voltar. Agora: dirigindo (indo embora) 1,5 s; parado/andando 3,5 s, o bastante para o som nao
-	-- subir e descer entre uma frase e outra.
 	local moving_away = false
 	if veh ~= nil then
 		local ok_mv, mv = Guard.ask("ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
@@ -2662,7 +2688,6 @@ local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): nu
 	end
 	local voice_recent = voice_quiet_secs < (if moving_away then 1.5 else 3.5)
 
-	-- O aviso de "cena" vale assim que a camera de gameplay realmente saiu (mesmo no inicio mudo
 	-- ou em carro em movimento durante a cutscene).
 	local ok_cs, cs_on = Guard.ask("ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b")
 	local ok_gc, gc_on = Guard.ask("CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b")
@@ -6509,6 +6534,10 @@ local function handle_input()
 			end
 		else
 			toast_timer = 0
+			if vise.events and vise.events.emit then
+				pcall(vise.events.emit, "vicewaves:smart_trunk", { action = "query" })
+			end
+			emit_ui_state()
 			local vis = visible_stations()
 			if state.active_station ~= nil then
 				for i, st in ipairs(vis) do
@@ -6590,6 +6619,54 @@ local function handle_input()
 		return
 	end
 
+local function toggle_extra(idx: number)
+	if idx == 1 then
+		Wx.boost = not Wx.boost
+		vise.storage.set("rain_boost", Wx.boost)
+		if Wx.boost then Wx.hold = 5.0 end
+		emit_cmd({ action = "show_toast", title = "Clima Dinamico [K]", subtitle = if Wx.boost then "Ligado: chuva, temporal, neblina e furacao (fora de missao)" else "Desligado: clima normal do jogo", accent = if Wx.boost then "#38bdf8" else "#94a3b8" })
+	elseif idx == 2 then
+		Guard.storm_sky = not (Guard.storm_sky == true)
+		vise.storage.set("storm_sky", Guard.storm_sky)
+		Guard.weather_fx_sent = true
+		emit_cmd({ action = "set_weather_fx", storm_sky = Guard.storm_sky })
+		emit_cmd({ action = "show_toast", title = "Ceu Fechado na Chuva [N]", subtitle = if Guard.storm_sky then "Ligado: nuvens fechadas + chuva forte" else "Desligado: nuvens originais", accent = if Guard.storm_sky then "#38bdf8" else "#94a3b8" })
+	elseif idx == 3 then
+		Guard.no_heat_haze = not (Guard.no_heat_haze == true)
+		vise.storage.set("no_heat_haze", Guard.no_heat_haze)
+		Guard.weather_fx_sent = true
+		emit_cmd({ action = "set_weather_fx", no_heat_haze = Guard.no_heat_haze })
+		emit_cmd({ action = "show_toast", title = "Sem Distorcao de Calor [H]", subtitle = if Guard.no_heat_haze then "Ligado: asfalto limpo sem ar tremendo" else "Desligado: calor original", accent = if Guard.no_heat_haze then "#22c55e" else "#94a3b8" })
+	elseif idx == 4 then
+		Guard.menu_music = not (Guard.menu_music == true)
+		vise.storage.set("menu_music", Guard.menu_music)
+		Guard.menu_music_sent = true
+		emit_cmd({ action = "set_menu_music", enabled = Guard.menu_music })
+		emit_cmd({ action = "show_toast", title = "Radio no Mapa/Pausa [P]", subtitle = if Guard.menu_music then "Ligada: continua suave ao abrir o mapa" else "Desligada: pausa no mapa", accent = if Guard.menu_music then "#22c55e" else "#94a3b8" })
+	elseif idx == 5 then
+		Wx.varied_login = not (Wx.varied_login == true)
+		vise.storage.set("varied_login", Wx.varied_login)
+		emit_cmd({ action = "show_toast", title = "Entrada Variada [T]", subtitle = if Wx.varied_login then "Ligada: clima e hora variados ao abrir" else "Desligada: mantem o save ao abrir", accent = if Wx.varied_login then "#38bdf8" else "#94a3b8" })
+	elseif idx == 6 then
+		if Guard.im.on and Guard.feel.tremor then
+			Guard.feel.tremor = false
+		else
+			Guard.im.on = not Guard.im.on
+			Guard.feel.tremor = Guard.im.on
+		end
+		vise.storage.set("imersao", Guard.im.on)
+		vise.storage.set("tremor", Guard.feel.tremor)
+		emit_cmd({ action = "show_toast", title = "Imersao [E]", subtitle = if not Guard.im.on then "Desligada: som e ruas como antes" elseif Guard.feel.tremor then "Ligada: vento, raio, boletim, agenda e controle no grave" else "Ligada, mas sem o controle tremer", accent = if Guard.im.on then "#22c55e" else "#94a3b8" })
+	elseif idx == 7 then
+		smart_trunk_mode = if smart_trunk_mode == "manual" then "auto" elseif smart_trunk_mode == "auto" then "off" else "manual"
+		if vise.events and vise.events.emit then
+			pcall(vise.events.emit, "vicewaves:smart_trunk", { mode = smart_trunk_mode })
+		end
+		emit_cmd({ action = "show_toast", title = "Smart Trunk [U]", subtitle = if smart_trunk_mode == "auto" then "Automatico: organiza ao abrir e ao guardar" elseif smart_trunk_mode == "manual" then "Manual: aperte A/Shift atras do carro" else "Desligado", accent = if smart_trunk_mode == "auto" then "#10b981" elseif smart_trunk_mode == "manual" then "#3b82f6" else "#94a3b8" })
+	end
+	emit_ui_state()
+end
+
 	-- Master Power Switch [L = Ligar] inside F3. Not F4: the VISE Menu opens on F4 too,
 	-- so one press toggled ViceWaves AND opened the trainer menu on top of the grid.
 	if key_pressed("L") then
@@ -6616,6 +6693,42 @@ local function handle_input()
 
 	if key_pressed("BACKSPACE") or pad_pressed("B") then
 		grid_open = false
+		return
+	end
+
+	if key_pressed("TAB") or pad_pressed("DPAD_UP") then
+		f3_section = if f3_section == "radio" then "extras" else "radio"
+		extras_scroll = 0
+		if f3_section == "extras" and vise.events and vise.events.emit then
+			pcall(vise.events.emit, "vicewaves:smart_trunk", { action = "query" })
+		end
+		emit_ui_state()
+		return
+	end
+
+	if f3_section == "extras" then
+		if key_pressed("LEFT") or pad_pressed("DPAD_LEFT") then
+			extras_idx = if extras_idx > 1 then extras_idx - 1 else 7
+			extras_scroll = math.floor((extras_idx - 1) / GRID_COLS)
+			emit_ui_state()
+		elseif key_pressed("RIGHT") or pad_pressed("DPAD_RIGHT") then
+			extras_idx = if extras_idx < 7 then extras_idx + 1 else 1
+			extras_scroll = math.floor((extras_idx - 1) / GRID_COLS)
+			emit_ui_state()
+		elseif pad_pressed("LB") or pad_pressed("RB") then
+			extras_scroll = if extras_scroll == 0 then 1 else 0
+			extras_idx = if extras_scroll == 0 then 1 else 7
+			emit_ui_state()
+		elseif key_pressed("ENTER") or pad_pressed("A") then
+			toggle_extra(extras_idx)
+		elseif key_pressed("K") then toggle_extra(1)
+		elseif key_pressed("N") then toggle_extra(2)
+		elseif key_pressed("H") then toggle_extra(3)
+		elseif key_pressed("P") then toggle_extra(4)
+		elseif key_pressed("T") then toggle_extra(5)
+		elseif key_pressed("E") then toggle_extra(6)
+		elseif key_pressed("U") then toggle_extra(7)
+		end
 		return
 	end
 
@@ -6774,24 +6887,7 @@ local function handle_input()
 				else "Mod toca na boate mesmo durante missao",
 			accent = if mission_original_sound then "#22c55e" else "#f59e0b",
 		})
-	elseif key_pressed("E") then
-		-- Tudo -> sem o controle tremer -> desligada -> tudo
-		if Guard.im.on and Guard.feel.tremor then
-			Guard.feel.tremor = false
-		else
-			Guard.im.on = not Guard.im.on
-			Guard.feel.tremor = Guard.im.on
-		end
-		vise.storage.set("imersao", Guard.im.on)
-		vise.storage.set("tremor", Guard.feel.tremor)
-		emit_cmd({
-			action = "show_toast",
-			title = "Imersao [E]",
-			subtitle = if not Guard.im.on then "Desligada: som e ruas como antes"
-				elseif Guard.feel.tremor then "Ligada: vento, raio, boletim, agenda e controle no grave"
-				else "Ligada, mas sem o controle tremer",
-			accent = if Guard.im.on then "#22c55e" else "#94a3b8",
-		})
+	elseif key_pressed("E") then toggle_extra(6)
 	elseif key_pressed("V") then
 		Guard.voices = not Guard.voices
 		vise.storage.set("som_por_carro", Guard.voices)
@@ -6802,42 +6898,12 @@ local function handle_input()
 			subtitle = if Guard.voices then "Cada carro com seu som" else "Igual ao jogo em todos os carros",
 			accent = if Guard.voices then "#22c55e" else "#94a3b8",
 		})
-	elseif key_pressed("K") then
-		Wx.boost = not Wx.boost
-		vise.storage.set("rain_boost", Wx.boost)
-		if Wx.boost then
-			Wx.hold = 5.0
-		end
-		emit_cmd({
-			action = "show_toast",
-			title = "Clima Dinamico [K]",
-			subtitle = if Wx.boost
-				then "Ligado: chuva, temporal, neblina e furacao (fora de missao)"
-				else "Desligado: clima normal do jogo",
-			accent = if Wx.boost then "#38bdf8" else "#94a3b8",
-		})
-	elseif key_pressed("P") then
-		Guard.menu_music = not (Guard.menu_music == true)
-		vise.storage.set("menu_music", Guard.menu_music)
-		Guard.menu_music_sent = true
-		emit_cmd({ action = "set_menu_music", enabled = Guard.menu_music })
-		emit_cmd({ action = "show_toast", title = "Radio no Mapa/Pausa [P]", subtitle = if Guard.menu_music then "Ligada: continua suave ao abrir o mapa" else "Desligada: pausa no mapa", accent = if Guard.menu_music then "#22c55e" else "#94a3b8" })
-	elseif key_pressed("N") then
-		Guard.storm_sky = not (Guard.storm_sky == true)
-		vise.storage.set("storm_sky", Guard.storm_sky)
-		Guard.weather_fx_sent = true
-		emit_cmd({ action = "set_weather_fx", storm_sky = Guard.storm_sky })
-		emit_cmd({ action = "show_toast", title = "Ceu Fechado na Chuva [N]", subtitle = if Guard.storm_sky then "Ligado: nuvens fechadas + chuva forte" else "Desligado: nuvens originais", accent = if Guard.storm_sky then "#38bdf8" else "#94a3b8" })
-	elseif key_pressed("H") then
-		Guard.no_heat_haze = not (Guard.no_heat_haze == true)
-		vise.storage.set("no_heat_haze", Guard.no_heat_haze)
-		Guard.weather_fx_sent = true
-		emit_cmd({ action = "set_weather_fx", no_heat_haze = Guard.no_heat_haze })
-		emit_cmd({ action = "show_toast", title = "Sem Distorcao de Calor [H]", subtitle = if Guard.no_heat_haze then "Ligado: asfalto limpo sem ar tremendo" else "Desligado: calor original", accent = if Guard.no_heat_haze then "#22c55e" else "#94a3b8" })
-	elseif key_pressed("T") then
-		Wx.varied_login = not (Wx.varied_login == true)
-		vise.storage.set("varied_login", Wx.varied_login)
-		emit_cmd({ action = "show_toast", title = "Entrada Variada [T]", subtitle = if Wx.varied_login then "Ligada: clima e hora variados ao abrir" else "Desligada: mantem o save ao abrir", accent = if Wx.varied_login then "#38bdf8" else "#94a3b8" })
+	elseif key_pressed("K") then toggle_extra(1)
+	elseif key_pressed("P") then toggle_extra(4)
+	elseif key_pressed("N") then toggle_extra(2)
+	elseif key_pressed("H") then toggle_extra(3)
+	elseif key_pressed("T") then toggle_extra(5)
+	elseif key_pressed("U") then toggle_extra(7)
 	elseif key_pressed("Q") then
 		-- Roda do carro em ciclo (4 modos): 4 radios -> todas -> original -> mundo (Ao Vivo) -> 4 radios
 		local prev_mode = state.wheel_mode
@@ -7001,6 +7067,34 @@ local function draw_grid(vw: number, vh: number)
 			0.90,
 			1.0
 		)
+	elseif f3_section == "extras" then
+		local start_idx = extras_scroll * GRID_COLS + 1
+		local end_idx = math.min(7, start_idx + GRID_COLS - 1)
+		for idx = start_idx, end_idx do
+			local slot_pos = idx - start_idx
+			local col = slot_pos % GRID_COLS
+			local is_sel = (idx == extras_idx)
+			local lift = if is_sel then math.floor(3 * scale) else 0
+			local tx = grid_x + col * (tile_size + gap)
+			local ty = grid_y - lift
+			local tile_entry = tile_canvases[idx - 1]
+			if tile_entry ~= nil and tile_entry.station_id == ("__extra_" .. idx) then
+				vise.ui.canvas_draw(tile_entry.id, tx, ty, tile_size, tile_size, 1, 1, 1, if is_sel then 1.0 else 0.90)
+			else
+				vise.ui.draw_rect(tx, ty, tile_size, tile_size, 0.08, 0.085, 0.10, 0.95, 10 * scale)
+			end
+			if is_sel then
+				vise.ui.draw_rect_outline(tx - 1, ty - 1, tile_size + 2, tile_size + 2, 1.0, 1.0, 1.0, 0.94, 10 * scale, 2.2)
+			else
+				vise.ui.draw_rect_outline(tx, ty, tile_size, tile_size, 1.0, 1.0, 1.0, 0.10, 10 * scale, 1.0)
+			end
+		end
+		local sb_h = math.max(3, math.floor(4 * scale))
+		local sb_y = grid_y + grid_h + math.floor(8 * scale)
+		vise.ui.draw_rect(grid_x, sb_y, inner_w, sb_h, 1.0, 1.0, 1.0, 0.10, sb_h / 2)
+		local thumb_w = math.floor(inner_w * 0.5)
+		local thumb_x = grid_x + math.floor((inner_w - thumb_w) * extras_scroll)
+		vise.ui.draw_rect(thumb_x, sb_y, thumb_w, sb_h, 1.0, 1.0, 1.0, 0.45, sb_h / 2)
 	elseif #vis == 0 then
 		vise.ui.draw_rect(grid_x, grid_y, inner_w, grid_h, 0.07, 0.075, 0.09, 0.90, 10 * scale)
 		vise.ui.draw_text(
@@ -7305,4 +7399,4 @@ vise.on_unload(function(reason: string)
 	end
 end)
 
-vise.log("ViceWaves v0.8.1 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.8.3 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

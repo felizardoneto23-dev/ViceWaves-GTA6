@@ -916,7 +916,202 @@ pub struct HeroSlot<'a> {
     pub is_playing: bool,
 }
 
+pub struct ExtraSpec {
+    pub key: &'static str,
+    pub tag: &'static str,
+    pub title: &'static str,
+    pub short_desc: &'static str,
+    pub full_desc: &'static str,
+    pub accent_hex: &'static str,
+}
+
+pub const EXTRAS_ITEMS: [ExtraSpec; 7] = [
+    ExtraSpec {
+        key: "K",
+        tag: "CLIMA",
+        title: "Clima Vivo",
+        short_desc: "13 climas reais e Furacão raro no ciclo.",
+        full_desc: "Ativa os 13 climas reais do GTA VI com transição suave e Furacão raro no ciclo automático (fora de missões).",
+        accent_hex: "#38bdf8",
+    },
+    ExtraSpec {
+        key: "N",
+        tag: "CHUVA",
+        title: "Céu Fechado",
+        short_desc: "Nuvens de tempestade reais na chuva.",
+        full_desc: "Aplica nuvens fechadas de tempestade nas chuvas e trovoadas — acaba com chuva sob céu ensolarado.",
+        accent_hex: "#60a5fa",
+    },
+    ExtraSpec {
+        key: "H",
+        tag: "DLSS",
+        title: "Sem Calor",
+        short_desc: "Remove o ar tremendo no asfalto.",
+        full_desc: "Remove a distorção de calor sobre estradas quentes, deixando a imagem mais limpa e nítida no DLSS.",
+        accent_hex: "#22c55e",
+    },
+    ExtraSpec {
+        key: "P",
+        tag: "MAPA",
+        title: "Rádio no Mapa",
+        short_desc: "Continua suave ao abrir o mapa.",
+        full_desc: "Mantém a rádio tocando suave e abafada (42%) quando você abre o Mapa ou pausa no mapa.",
+        accent_hex: "#f43f5e",
+    },
+    ExtraSpec {
+        key: "T",
+        tag: "LOGIN",
+        title: "Entrada Variada",
+        short_desc: "Clima e hora sorteados ao abrir.",
+        full_desc: "Sorteia clima e horário diferentes a cada login atrás da tela preta de carregamento, sem corte visível.",
+        accent_hex: "#a855f7",
+    },
+    ExtraSpec {
+        key: "E",
+        tag: "GRAVE",
+        title: "Imersão & Grave",
+        short_desc: "Vento, raio, boletim e tremor.",
+        full_desc: "Liga vento, estalos de raio, boletim do tempo, noites temáticas, regiões e vibração do controle no grave.",
+        accent_hex: "#f59e0b",
+    },
+    ExtraSpec {
+        key: "U",
+        tag: "MALA",
+        title: "Smart Trunk",
+        short_desc: "Organiza sacolas no porta-malas.",
+        full_desc: "Junta sacolas de saque pela metade atrás do carro (v1.1.0). Alterna entre Manual, Automático e Desligado.",
+        accent_hex: "#10b981",
+    },
+];
+
+pub struct ExtraCardRenderArgs<'a> {
+    pub spec: &'a ExtraSpec,
+    /// `"on"` (verde), `"mid"` (azul), `"off"` (cinza)
+    pub tone: &'a str,
+    pub status: &'a str,
+}
+
+/// Card de modulo na secao "Extras & Mods" do F3 (mesmo tamanho dos cards de radio).
+pub fn render_extra_card(args: &ExtraCardRenderArgs<'_>) -> Vec<u8> {
+    let f = fonts();
+    let s = tile_px() as f32 / TILE_DIM as f32;
+    let mut c = Canvas::with_pixels(tile_px(), tile_px(), s);
+    let dim = TILE_DIM as f32;
+    let is_on = args.tone != "off";
+    let accent = if is_on {
+        parse_hex_rgba(args.spec.accent_hex)
+    } else {
+        Rgba(113, 113, 122, 255)
+    };
+
+    c.fill_rounded_rect(0.0, 0.0, dim, dim, 12.0, Rgba(23, 24, 30, 255));
+    c.fill_rounded_rect(
+        0.0,
+        0.0,
+        dim,
+        5.0,
+        3.0,
+        if is_on { accent } else { Rgba(63, 63, 70, 255) },
+    );
+    if is_on {
+        c.fill_rounded_rect(0.0, 0.0, dim, 68.0, 12.0, accent.with_alpha(20));
+    }
+
+    // Keycap (topo esquerdo) + tag do modulo (topo direito)
+    c.draw_keycap(16.0, 18.0, 26.0, args.spec.key, 13.5);
+    let tag_tw = measure_text_width(&f.semibold, 11.0, args.spec.tag, 0.8);
+    let pill_w = tag_tw + 16.0;
+    let pill_x = dim - 16.0 - pill_w;
+    c.fill_rounded_rect(pill_x, 20.0, pill_w, 22.0, 11.0, accent.with_alpha(if is_on { 56 } else { 36 }));
+    c.stroke_rounded_rect(pill_x, 20.0, pill_w, 22.0, 11.0, 1.0, accent.with_alpha(if is_on { 150 } else { 70 }));
+    c.draw_text_tracked(
+        &f.semibold,
+        11.0,
+        pill_x + 8.0,
+        centered_baseline_y(20.0, 22.0, 11.0),
+        args.spec.tag,
+        if is_on { Rgba(248, 250, 252, 255) } else { Rgba(180, 180, 188, 255) },
+        0.8,
+    );
+
+    // Icone geometrico discreto com inicial da tag
+    c.fill_circle(34.0, 79.0, 17.0, accent.with_alpha(if is_on { 54 } else { 26 }));
+    c.stroke_rounded_rect(17.0, 62.0, 34.0, 34.0, 17.0, 1.2, accent.with_alpha(if is_on { 190 } else { 80 }));
+    let glyph = args.spec.key;
+    let gw = measure_text_width(&f.display, 21.0, glyph, 0.0);
+    c.draw_text(
+        &f.display,
+        21.0,
+        34.0 - gw * 0.5,
+        centered_baseline_y(62.0, 34.0, 19.0),
+        glyph,
+        if is_on { Rgba(255, 255, 255, 255) } else { Rgba(161, 161, 170, 255) },
+    );
+
+    // Titulo e descricao curta (com quebra de ate 2 linhas)
+    let title = ellipsize(&f.semibold, 20.0, args.spec.title, dim - 32.0);
+    c.draw_text(&f.semibold, 20.0, 16.0, 124.0, &title, HERO_WHITE);
+    let max_desc_w = dim - 32.0;
+    let mut line1 = String::new();
+    let mut line2 = String::new();
+    for word in args.spec.short_desc.split_whitespace() {
+        let cand = if line1.is_empty() { word.to_string() } else { format!("{line1} {word}") };
+        if line2.is_empty() && measure_text_width(&f.regular, 13.0, &cand, 0.0) <= max_desc_w {
+            line1 = cand;
+        } else {
+            let cand2 = if line2.is_empty() { word.to_string() } else { format!("{line2} {word}") };
+            line2 = cand2;
+        }
+    }
+    c.draw_text(&f.regular, 13.0, 16.0, 148.0, &line1, HERO_MUTED);
+    if !line2.is_empty() {
+        let l2 = ellipsize(&f.regular, 13.0, &line2, max_desc_w);
+        c.draw_text(&f.regular, 13.0, 16.0, 166.0, &l2, HERO_MUTED);
+    }
+
+    // Pill de status na base
+    let st_y = dim - 46.0;
+    let st_h = 30.0;
+    let (bg, fg) = match args.tone {
+        "on" => (Rgba(38, 132, 84, 255), HERO_WHITE),
+        "mid" => (Rgba(37, 99, 235, 255), HERO_WHITE),
+        _ => (HERO_FIELD, HERO_MUTED),
+    };
+    c.fill_rounded_rect(16.0, st_y, dim - 32.0, st_h, 8.0, bg);
+    if !is_on {
+        c.stroke_rounded_rect(16.0, st_y, dim - 32.0, st_h, 8.0, 1.0, Rgba(255, 255, 255, 28));
+    }
+    let st_lbl = args.status.to_uppercase();
+    let sw = measure_text_width(&f.semibold, 12.5, &st_lbl, 0.4);
+    let sx = (dim - sw) * 0.5;
+    c.fill_circle(
+        sx - 10.0,
+        st_y + st_h * 0.5,
+        3.5,
+        if is_on { Rgba(255, 255, 255, 230) } else { Rgba(130, 130, 140, 200) },
+    );
+    c.draw_text_tracked(
+        &f.semibold,
+        12.5,
+        sx + 2.0,
+        centered_baseline_y(st_y, st_h, 12.5),
+        &st_lbl,
+        fg,
+        0.4,
+    );
+
+    c.data
+}
+
 pub struct HeaderRenderArgs<'a> {
+    pub f3_section: &'a str,
+    pub extras_active_count: usize,
+    pub selected_extra_key: &'a str,
+    pub selected_extra_title: &'a str,
+    pub selected_extra_desc: &'a str,
+    pub selected_extra_status: &'a str,
+    pub selected_extra_tone: &'a str,
+    pub selected_extra_accent: &'a str,
     pub mod_enabled: bool,
     pub car_only: bool,
     pub mission_original_sound: bool,
@@ -954,6 +1149,83 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     let f = fonts();
     let accent = parse_hex_rgba(args.active_accent_hex);
     let mut c = Canvas::for_ui(HEADER_W, HEADER_H);
+    if args.f3_section == "extras" {
+        let cx = HERO_PAD;
+        let rx = (HEADER_W as f32) - HERO_PAD - HERO_RIGHT_W;
+        let ex_accent = parse_hex_rgba(args.selected_extra_accent);
+        let pink_txt = Rgba(255, 110, 150, 255);
+        c.draw_text_tracked(&f.semibold, 12.5, cx, HERO_TOP + 16.0, "EXTRAS & MÓDULOS • VICEWAVES", pink_txt, 0.7);
+        let kw = c.draw_keycap(cx, HERO_TOP + 34.0, 32.0, args.selected_extra_key, 15.0);
+        let title = ellipsize(&f.semibold, 30.0, args.selected_extra_title, rx - 30.0 - (cx + kw + 14.0));
+        c.draw_text(&f.semibold, 30.0, cx + kw + 14.0, HERO_TOP + 60.0, &title, HERO_WHITE);
+
+        // Descricao (ate 2 linhas)
+        let max_dw = rx - 32.0 - cx;
+        let mut l1 = String::new();
+        let mut l2 = String::new();
+        for w in args.selected_extra_desc.split_whitespace() {
+            let cand = if l1.is_empty() { w.to_string() } else { format!("{l1} {w}") };
+            if l2.is_empty() && measure_text_width(&f.regular, 15.0, &cand, 0.0) <= max_dw {
+                l1 = cand;
+            } else {
+                l2 = if l2.is_empty() { w.to_string() } else { format!("{l2} {w}") };
+            }
+        }
+        c.draw_text(&f.regular, 15.0, cx, HERO_TOP + 92.0, &l1, HERO_MUTED);
+        if !l2.is_empty() {
+            let l2e = ellipsize(&f.regular, 15.0, &l2, max_dw);
+            c.draw_text(&f.regular, 15.0, cx, HERO_TOP + 114.0, &l2e, HERO_MUTED);
+        }
+
+        // Pill de status do modulo selecionado
+        let (st_bg, st_fg) = match args.selected_extra_tone {
+            "on" => (Rgba(38, 132, 84, 255), HERO_WHITE),
+            "mid" => (Rgba(37, 99, 235, 255), HERO_WHITE),
+            _ => (HERO_FIELD, HERO_MUTED),
+        };
+        let st_txt = format!("Status atual: {}", args.selected_extra_status);
+        let st_w = measure_text_width(&f.semibold, 14.0, &st_txt, 0.0) + 34.0;
+        c.fill_rounded_rect(cx, HERO_TOP + 132.0, st_w, 32.0, 9.0, st_bg);
+        c.fill_circle(cx + 14.0, HERO_TOP + 148.0, 4.0, if args.selected_extra_tone != "off" { HERO_WHITE } else { HERO_MUTED });
+        c.draw_text(&f.semibold, 14.0, cx + 24.0, centered_baseline_y(HERO_TOP + 132.0, 32.0, 14.0), &st_txt, st_fg);
+        let _ = ex_accent;
+
+        // Direita: seletor de secao [Tab] Radio | Extras & Mods
+        let sec_y = HERO_TOP + 6.0;
+        let sec_h = 46.0;
+        let tab_kw = c.draw_keycap(rx, sec_y + 11.0, 24.0, "Tab", 12.0);
+        let seg_x = rx + tab_kw + 10.0;
+        let seg_w = HERO_RIGHT_W - tab_kw - 10.0;
+        c.fill_rounded_rect(seg_x, sec_y, seg_w, sec_h, 11.0, HERO_FIELD);
+        let half = (seg_w - 8.0) * 0.5;
+        let r_txt = "Rádio";
+        let rw = measure_text_width(&f.semibold, 15.0, r_txt, 0.0);
+        c.draw_text(&f.semibold, 15.0, seg_x + 4.0 + (half - rw) * 0.5, centered_baseline_y(sec_y, sec_h, 15.0), r_txt, HERO_MUTED);
+        c.fill_rounded_rect(seg_x + 4.0 + half, sec_y + 4.0, half, sec_h - 8.0, 8.0, HERO_PINK);
+        let e_txt = "Extras & Mods";
+        let ew = measure_text_width(&f.semibold, 15.0, e_txt, 0.0);
+        c.draw_text(&f.semibold, 15.0, seg_x + 4.0 + half + (half - ew) * 0.5, centered_baseline_y(sec_y, sec_h, 15.0), e_txt, HERO_WHITE);
+
+        // Resumo de ativos
+        let sum_y = HERO_TOP + 68.0;
+        c.fill_rounded_rect(rx, sum_y, HERO_RIGHT_W, 96.0, 11.0, Rgba(27, 27, 33, 255));
+        c.stroke_rounded_rect(rx, sum_y, HERO_RIGHT_W, 96.0, 11.0, 1.0, Rgba(255, 255, 255, 22));
+        let active_str = format!("{} de {} módulos ativos", args.extras_active_count, EXTRAS_ITEMS.len());
+        c.draw_text(&f.semibold, 17.0, rx + 18.0, sum_y + 30.0, &active_str, HERO_WHITE);
+        c.draw_text(&f.regular, 13.5, rx + 18.0, sum_y + 54.0, "Setas navegam • Enter / A alterna o módulo.", HERO_MUTED);
+        c.draw_text(&f.regular, 13.5, rx + 18.0, sum_y + 74.0, "No jogo: F6 Clima • Shift+F6 Hora do Dia.", HERO_MUTED);
+
+        // Faixa inferior: divisoria limpa + titulo da fileira
+        let full_w = (HEADER_W as f32) - HERO_PAD * 2.0;
+        c.fill_rounded_rect(cx, 214.0, full_w, 40.0, 10.0, Rgba(25, 26, 32, 255));
+        c.stroke_rounded_rect(cx, 214.0, full_w, 40.0, 10.0, 1.0, Rgba(255, 255, 255, 18));
+        c.draw_text(&f.regular, 13.5, cx + 16.0, centered_baseline_y(214.0, 40.0, 13.5), "Cada módulo tem atalho direto e também pode ser ligado ou desligado por aqui — tudo salvo automaticamente.", Rgba(200, 200, 208, 255));
+
+        let rt = format!("Extras & Módulos ({})", EXTRAS_ITEMS.len());
+        let tw = c.draw_text(&f.semibold, 15.0, cx, 286.0, &rt, HERO_WHITE);
+        c.draw_text(&f.regular, 14.0, cx + tw + 12.0, 286.0, "Escolha um módulo e aperte Enter (ou a tecla dele) para alternar.", HERO_MUTED);
+        return c.data;
+    }
     let four = !matches!(args.wheel_mode, "todas" | "original" | "mundo");
 
     // --- Tocando agora ---
@@ -1112,6 +1384,26 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     let tw = c.draw_text(&f.semibold, 15.0, cx, 286.0, &row_title, HERO_WHITE);
     c.draw_text(&f.regular, 14.0, cx + tw + 12.0, 286.0, row_hint, HERO_MUTED);
 
+    // Pill discreta no canto direito para abrir a secao Extras & Mods
+    let pill_label = format!("Extras & Mods ({}/{})", args.extras_active_count, EXTRAS_ITEMS.len());
+    let pl_w = measure_text_width(&f.semibold, 12.5, &pill_label, 0.0);
+    let tk_w = (measure_text_width(&f.mono, 11.5, "Tab", 0.2) + 11.0).ceil();
+    let ep_w = tk_w + 8.0 + pl_w + 22.0;
+    let ep_x = (HEADER_W as f32) - HERO_PAD - ep_w;
+    let ep_y = 266.0;
+    let ep_h = 28.0;
+    c.fill_rounded_rect(ep_x, ep_y, ep_w, ep_h, 8.0, HERO_FIELD);
+    c.stroke_rounded_rect(ep_x, ep_y, ep_w, ep_h, 8.0, 1.0, Rgba(255, 255, 255, 34));
+    c.draw_keycap(ep_x + 6.0, ep_y + 4.0, 20.0, "Tab", 11.5);
+    c.draw_text(
+        &f.semibold,
+        12.5,
+        ep_x + 6.0 + tk_w + 8.0,
+        centered_baseline_y(ep_y, ep_h, 12.5),
+        &pill_label,
+        HERO_WHITE,
+    );
+
     c.data
 }
 
@@ -1123,6 +1415,7 @@ pub struct FooterRenderArgs<'a> {
     pub volume: f32,
     /// As teclas 1 a 4 so agem no modo "4 radios".
     pub pick_slots: bool,
+    pub extras_mode: bool,
     pub error: Option<&'a str>,
 }
 
@@ -1192,7 +1485,16 @@ pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
     let key_px = 12.5f32;
     let lbl_px = 14.0f32;
     let lbl_y = centered_baseline_y(key_y, key_h, lbl_px);
-    let groups = footer_hint_groups(args.has_track, args.pick_slots);
+    let groups = if args.extras_mode {
+        vec![
+            vec![("Setas", "Escolher", 0), ("Enter/A", "Alternar", 0)],
+            vec![("Tab", "Voltar p/ Rádio", 0), ("LB/RB", "Página", 2)],
+            vec![("F6", "Clima", 3), ("Shift+F6", "Hora", 4)],
+            vec![("F3", "Fechar", 0)],
+        ]
+    } else {
+        footer_hint_groups(args.has_track, args.pick_slots)
+    };
     let placed = fit_footer_hints(&groups, right - left, |key, desc| {
         (measure_text_width(&f.mono, key_px, key, 0.2) + 11.0).ceil()
             + 6.0
@@ -1234,7 +1536,7 @@ fn footer_hint_groups(has_track: bool, pick_slots: bool) -> Vec<Vec<FooterHint>>
         ];
     }
     let world = vec![("B", "Balada aqui", 3), ("C", "Caixinha aqui", 4)];
-    let system = vec![("F3", "Fechar", 0), ("Ctrl+F3", "Liga/desliga", 5), ("F11", "Atualizar", 7)];
+    let system = vec![("Tab", "Extras", 3), ("F3", "Fechar", 0), ("Ctrl+F3", "Liga/desliga", 5), ("F11", "Atualizar", 7)];
     vec![station, player, world, system]
 }
 
@@ -1715,7 +2017,7 @@ mod tests {
         let measure = |k: &str, d: &str| (k.chars().count() + d.chars().count()) as f32 * 8.0;
         // Plenty of room: everything is kept.
         let all = fit_footer_hints(&groups, 10_000.0, measure);
-        assert_eq!(all.iter().map(|g| g.len()).sum::<usize>(), 13);
+        assert_eq!(all.iter().map(|g| g.len()).sum::<usize>(), 14);
         // Tight room: essentials (priority 0) survive, F11 (priority 6) goes first.
         let tight = fit_footer_hints(&groups, 420.0, measure);
         let flat: Vec<&str> = tight.iter().flatten().map(|(k, _)| *k).collect();
@@ -1754,6 +2056,14 @@ mod tests {
             HeroSlot { cover: None, accent_hex: "#71717a", filled: false, is_playing: false },
         ];
         let header = render_header(&HeaderRenderArgs {
+            f3_section: "radio",
+            extras_active_count: 6,
+            selected_extra_key: "K",
+            selected_extra_title: "Clima Vivo",
+            selected_extra_desc: "Teste",
+            selected_extra_status: "Ligado",
+            selected_extra_tone: "on",
+            selected_extra_accent: "#38bdf8",
             mod_enabled: true,
             car_only: true,
             mission_original_sound: false,
@@ -1782,6 +2092,7 @@ mod tests {
             duration: 221.0,
             volume: 0.75,
             pick_slots: true,
+            extras_mode: false,
             error: None,
         });
         assert_eq!(footer.len(), footer_bytes());
@@ -1935,6 +2246,14 @@ mod tests {
             let act = if playing { list.get(1) } else { None };
             put(
                 render_header(&HeaderRenderArgs {
+                    f3_section: "radio",
+                    extras_active_count: 6,
+                    selected_extra_key: "K",
+                    selected_extra_title: "Clima Vivo",
+                    selected_extra_desc: EXTRAS_ITEMS[0].full_desc,
+                    selected_extra_status: "Ligado",
+                    selected_extra_tone: "on",
+                    selected_extra_accent: "#38bdf8",
                     mod_enabled: true,
                     car_only: true,
                     mission_original_sound: false,
@@ -1982,6 +2301,7 @@ mod tests {
                     duration: 221.0,
                     volume: 0.8,
                     pick_slots: mode == "quatro",
+                    extras_mode: false,
                     error: None,
                 }),
                 fw, fh, 40, 40 + panel_h - fh, 1.0,
@@ -1991,6 +2311,95 @@ mod tests {
                 12.0 * k, 2.2, Rgba(255, 255, 255, 240),
             );
             RgbaImage::from_raw(c.w, c.h, c.data).unwrap().save(out.join(format!("f3_{vh}_{mode}.png"))).unwrap();
+        }
+        // Previa da nova secao Extras & Mods em 1440p
+        {
+            let k = (1440f32 / 1080.0).clamp(0.85, 1.5);
+            let px = |v: f32| (v * k).floor() as u32;
+            set_ui_ss_milli((k * 1000.0).round() as u32);
+            let panel_w = px(1024.0);
+            let (pad, gap) = (px(22.0), px(12.0));
+            let tile = (panel_w - pad * 2 - gap * 5) / 6;
+            set_tile_px(tile);
+            let (hw, hh) = header_dims();
+            let (fw, fh) = footer_dims();
+            let panel_h = hh + px(14.0) + tile + pad + fh;
+            let mut c = Canvas::with_pixels(panel_w + 80, panel_h + 80, 1.0);
+            c.fill_rect(0.0, 0.0, 9999.0, 9999.0, Rgba(58, 52, 66, 255));
+            c.fill_rounded_rect(40.0, 40.0, panel_w as f32, panel_h as f32, 14.0 * k, Rgba(17, 17, 20, 245));
+            let mut put = |img: Vec<u8>, w: u32, h: u32, x: u32, y: u32, a: f32| {
+                for yy in 0..h {
+                    for xx in 0..w {
+                        let i = ((yy * w + xx) * 4) as usize;
+                        c.blend_pixel((x + xx) as i32, (y + yy) as i32, Rgba(img[i], img[i + 1], img[i + 2], img[i + 3]), a);
+                    }
+                }
+            };
+            put(
+                render_header(&HeaderRenderArgs {
+                    f3_section: "extras",
+                    extras_active_count: 6,
+                    selected_extra_key: EXTRAS_ITEMS[0].key,
+                    selected_extra_title: EXTRAS_ITEMS[0].title,
+                    selected_extra_desc: EXTRAS_ITEMS[0].full_desc,
+                    selected_extra_status: "Ligado",
+                    selected_extra_tone: "on",
+                    selected_extra_accent: EXTRAS_ITEMS[0].accent_hex,
+                    mod_enabled: true,
+                    car_only: true,
+                    mission_original_sound: false,
+                    car_voices: false,
+                    wheel_mode: "quatro",
+                    active_is_live: false,
+                    dj_enabled: true,
+                    active_cover: None,
+                    active_name: None,
+                    active_accent_hex: "#ff2a6d",
+                    track_title: "",
+                    track_artist: "",
+                    paused: false,
+                    auto_paused: false,
+                    is_vinheta: false,
+                    slots: &[],
+                    shown_count: 7,
+                }),
+                hw, hh, 40, 40, 1.0,
+            );
+            let sample_states = [
+                ("on", "Ligado"),
+                ("on", "Ligado"),
+                ("on", "Ligado"),
+                ("off", "Desligado"),
+                ("on", "Ligado"),
+                ("mid", "Sem tremor"),
+            ];
+            for (i, (tone, st)) in sample_states.iter().enumerate() {
+                let card = render_extra_card(&ExtraCardRenderArgs {
+                    spec: &EXTRAS_ITEMS[i],
+                    tone,
+                    status: st,
+                });
+                let x = 40 + pad + (i as u32) * (tile + gap);
+                put(card, tile, tile, x, 40 + hh + px(14.0), if i == 0 { 1.0 } else { 0.90 });
+            }
+            put(
+                render_footer(&FooterRenderArgs {
+                    has_track: true,
+                    is_live: false,
+                    elapsed: 84.0,
+                    duration: 221.0,
+                    volume: 0.8,
+                    pick_slots: false,
+                    extras_mode: true,
+                    error: None,
+                }),
+                fw, fh, 40, 40 + panel_h - fh, 1.0,
+            );
+            c.stroke_rounded_rect(
+                39.0 + pad as f32, 39.0 + (hh + px(14.0)) as f32, tile as f32 + 2.0, tile as f32 + 2.0,
+                12.0 * k, 2.2, Rgba(255, 255, 255, 240),
+            );
+            RgbaImage::from_raw(c.w, c.h, c.data).unwrap().save(out.join("f3_1440_extras.png")).unwrap();
         }
     }
 

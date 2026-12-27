@@ -15,9 +15,10 @@ use crate::stations::{
 };
 use crate::stream::{LiveStreamMeta, LiveStreamSource};
 use crate::ui_render::{
-    render_footer, render_header, render_live_cover_art, render_slot_modal, render_tile_card,
-    render_toast, render_wheel_tile, FooterRenderArgs, HeaderRenderArgs, HeroSlot, SlotModalItem,
-    SlotModalRenderArgs, TileRenderArgs, ToastRenderArgs, TILE_DIM,
+    render_extra_card, render_footer, render_header, render_live_cover_art, render_slot_modal,
+    render_tile_card, render_toast, render_wheel_tile, ExtraCardRenderArgs, FooterRenderArgs,
+    HeaderRenderArgs, HeroSlot, SlotModalItem, SlotModalRenderArgs, TileRenderArgs,
+    ToastRenderArgs, EXTRAS_ITEMS, TILE_DIM,
 };
 use image::RgbaImage;
 use crate::decode::MusicFile;
@@ -3907,6 +3908,24 @@ pub enum PlayerCmd {
         /// Modo da roda do carro (tecla Q): "quatro", "todas" ou "original", so para desenhar o F3.
         #[serde(default)]
         wheel_mode: Option<String>,
+        #[serde(default)]
+        f3_section: Option<String>,
+        #[serde(default)]
+        extras_idx: Option<usize>,
+        #[serde(default)]
+        wx_boost: Option<bool>,
+        #[serde(default)]
+        storm_sky: Option<bool>,
+        #[serde(default)]
+        no_heat_haze: Option<bool>,
+        #[serde(default)]
+        menu_music: Option<bool>,
+        #[serde(default)]
+        varied_login: Option<bool>,
+        #[serde(default)]
+        immersion_mode: Option<String>,
+        #[serde(default)]
+        smart_trunk_mode: Option<String>,
     },
     #[serde(skip)]
     Shutdown,
@@ -4071,6 +4090,15 @@ struct EngineState {
     last_footer_key: String,
     last_tile_keys: [String; MAX_TILE_SLOTS],
     wheel_slots: Vec<String>,
+    f3_section: String,
+    extras_idx: usize,
+    ui_wx_boost: bool,
+    ui_storm_sky: bool,
+    ui_no_heat_haze: bool,
+    ui_menu_music: bool,
+    ui_varied_login: bool,
+    ui_immersion_mode: String,
+    ui_smart_trunk_mode: String,
     modal_open: bool,
     modal_target: Option<String>,
     modal_idx: usize,
@@ -4320,6 +4348,15 @@ impl EngineState {
             last_footer_key: String::new(),
             last_tile_keys: std::array::from_fn(|_| String::new()),
             wheel_slots: default_wheel_slots,
+            f3_section: "radio".to_string(),
+            extras_idx: 0,
+            ui_wx_boost: true,
+            ui_storm_sky: true,
+            ui_no_heat_haze: true,
+            ui_menu_music: false,
+            ui_varied_login: true,
+            ui_immersion_mode: "all".to_string(),
+            ui_smart_trunk_mode: "manual".to_string(),
             modal_open: false,
             modal_target: None,
             modal_idx: 4,
@@ -7365,11 +7402,42 @@ impl EngineState {
         if self.active_category >= categories.len() {
             self.active_category = 0;
         }
+        let extra_status = |i: usize| -> (&'static str, &'static str) {
+            match i {
+                0 => if self.ui_wx_boost { ("on", "Ligado") } else { ("off", "Desligado") },
+                1 => if self.ui_storm_sky { ("on", "Ligado") } else { ("off", "Desligado") },
+                2 => if self.ui_no_heat_haze { ("on", "Ligado") } else { ("off", "Desligado") },
+                3 => if self.ui_menu_music { ("on", "Ligado") } else { ("off", "Desligado") },
+                4 => if self.ui_varied_login { ("on", "Ligado") } else { ("off", "Desligado") },
+                5 => match self.ui_immersion_mode.as_str() {
+                    "all" => ("on", "Tudo ligado"),
+                    "no_rumble" => ("mid", "Sem tremor"),
+                    _ => ("off", "Desligado"),
+                },
+                _ => match self.ui_smart_trunk_mode.as_str() {
+                    "auto" => ("on", "Automático"),
+                    "manual" => ("mid", "Manual"),
+                    _ => ("off", "Desligado"),
+                },
+            }
+        };
+        let extras_active_count = (0..EXTRAS_ITEMS.len())
+            .filter(|&i| extra_status(i).0 != "off")
+            .count();
+        let ex_idx = self.extras_idx.min(EXTRAS_ITEMS.len() - 1);
+        let ex_spec = &EXTRAS_ITEMS[ex_idx];
+        let (ex_tone, ex_status) = extra_status(ex_idx);
         {
             let active_st = self.active_station_idx.and_then(|i| self.stations.get(i));
             let active_id = active_st.map(|s| s.id.as_str()).unwrap_or("");
             let header_key = format!(
-                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                self.f3_section,
+                ex_idx,
+                extras_active_count,
+                ex_tone,
+                ex_status,
+                self.ui_smart_trunk_mode,
                 self.wheel_mode,
                 self.cover_epoch,
                 active_id,
@@ -7410,6 +7478,14 @@ impl EngineState {
                     .and_then(|i| self.station_covers.get(i))
                     .and_then(|c| c.as_ref());
                 let rgba = render_header(&HeaderRenderArgs {
+                    f3_section: &self.f3_section,
+                    extras_active_count,
+                    selected_extra_key: ex_spec.key,
+                    selected_extra_title: ex_spec.title,
+                    selected_extra_desc: ex_spec.full_desc,
+                    selected_extra_status: ex_status,
+                    selected_extra_tone: ex_tone,
+                    selected_extra_accent: ex_spec.accent_hex,
                     mod_enabled: self.mod_enabled,
                     car_only: self.car_only,
                     mission_original_sound: self.mission_original_sound,
@@ -7437,7 +7513,22 @@ impl EngineState {
             }
         }
 
-        // 2. Station Tile cards (dynamic window of up to 12 slots for 13+ unlimited stations)
+        // 2. Station Tile cards (dynamic window of up to 12 slots) OR Extras cards (slots 0..7)
+        if self.f3_section == "extras" {
+            for i in 0..EXTRAS_ITEMS.len().min(MAX_TILE_SLOTS) {
+                let (tone, status) = extra_status(i);
+                let tile_key = format!("extra|{}|{}|{}|{}", self.cover_epoch, i, tone, status);
+                if tile_key != self.last_tile_keys[i] {
+                    let rgba = render_extra_card(&ExtraCardRenderArgs {
+                        spec: &EXTRAS_ITEMS[i],
+                        tone,
+                        status,
+                    });
+                    let _ = write_tile_surface(i, &rgba);
+                    self.last_tile_keys[i] = tile_key;
+                }
+            }
+        } else {
         let shown = stations_shown_in_mode(&self.wheel_mode, self.stations.iter().map(|s| s.is_live));
         let st_cats: Vec<&str> = shown.iter().map(|&i| self.stations[i].category.as_str()).collect();
         let window: Vec<(usize, usize)> = compute_visible_tile_slots(
@@ -7510,6 +7601,7 @@ impl EngineState {
                 self.last_tile_keys[slot] = tile_key;
             }
         }
+        } // end radio tile rendering
 
         // 2b. Favorite / Replace Car Slot Modal (560 x 392)
         if self.modal_open {
@@ -7591,7 +7683,8 @@ impl EngineState {
         let has_track = self.active_station_idx.is_some();
         let vol_pct = (self.volume.clamp(0.0, 1.0) * 100.0).round() as u32;
         let footer_key = format!(
-            "{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            self.f3_section,
             self.wheel_mode,
             has_track,
             active_is_live,
@@ -7608,6 +7701,7 @@ impl EngineState {
                 duration: self.current_duration,
                 volume: self.volume,
                 pick_slots: self.wheel_mode == "quatro",
+                extras_mode: self.f3_section == "extras",
                 error: self.last_error.as_deref(),
             });
             let _ = write_footer_surface(&rgba);
@@ -8154,6 +8248,15 @@ impl EngineState {
                 mission_sound,
                 car_voices,
                 wheel_mode,
+                f3_section,
+                extras_idx,
+                wx_boost,
+                storm_sky,
+                no_heat_haze,
+                menu_music,
+                varied_login,
+                immersion_mode,
+                smart_trunk_mode,
             } => {
                 if let Some(ms) = mission_sound {
                     self.mission_original_sound = ms;
@@ -8163,6 +8266,33 @@ impl EngineState {
                 }
                 if let Some(wm) = wheel_mode {
                     self.wheel_mode = wm;
+                }
+                if let Some(sec) = f3_section {
+                    self.f3_section = if sec == "extras" { "extras".to_string() } else { "radio".to_string() };
+                }
+                if let Some(ei) = extras_idx {
+                    self.extras_idx = ei.min(EXTRAS_ITEMS.len() - 1);
+                }
+                if let Some(v) = wx_boost {
+                    self.ui_wx_boost = v;
+                }
+                if let Some(v) = storm_sky {
+                    self.ui_storm_sky = v;
+                }
+                if let Some(v) = no_heat_haze {
+                    self.ui_no_heat_haze = v;
+                }
+                if let Some(v) = menu_music {
+                    self.ui_menu_music = v;
+                }
+                if let Some(v) = varied_login {
+                    self.ui_varied_login = v;
+                }
+                if let Some(v) = immersion_mode {
+                    self.ui_immersion_mode = v;
+                }
+                if let Some(v) = smart_trunk_mode {
+                    self.ui_smart_trunk_mode = v;
                 }
                 if let Some(ws) = wheel_slots {
                     self.wheel_slots = ws;
@@ -8205,6 +8335,15 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
     let mut merged_mission_sound: Option<bool> = None;
     let mut merged_car_voices: Option<bool> = None;
     let mut merged_wheel_mode: Option<String> = None;
+    let mut merged_f3_section: Option<String> = None;
+    let mut merged_extras_idx: Option<usize> = None;
+    let mut merged_wx_boost: Option<bool> = None;
+    let mut merged_storm_sky: Option<bool> = None;
+    let mut merged_no_heat_haze: Option<bool> = None;
+    let mut merged_menu_music: Option<bool> = None;
+    let mut merged_varied_login: Option<bool> = None;
+    let mut merged_immersion_mode: Option<String> = None;
+    let mut merged_smart_trunk_mode: Option<String> = None;
     for cmd in &batch {
         if let PlayerCmd::SetUiState {
             wheel_slots,
@@ -8214,6 +8353,15 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
             mission_sound,
             car_voices,
             wheel_mode,
+            f3_section,
+            extras_idx,
+            wx_boost,
+            storm_sky,
+            no_heat_haze,
+            menu_music,
+            varied_login,
+            immersion_mode,
+            smart_trunk_mode,
         } = cmd
         {
             if mission_sound.is_some() {
@@ -8224,6 +8372,33 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
             }
             if wheel_mode.is_some() {
                 merged_wheel_mode = wheel_mode.clone();
+            }
+            if f3_section.is_some() {
+                merged_f3_section = f3_section.clone();
+            }
+            if extras_idx.is_some() {
+                merged_extras_idx = *extras_idx;
+            }
+            if wx_boost.is_some() {
+                merged_wx_boost = *wx_boost;
+            }
+            if storm_sky.is_some() {
+                merged_storm_sky = *storm_sky;
+            }
+            if no_heat_haze.is_some() {
+                merged_no_heat_haze = *no_heat_haze;
+            }
+            if menu_music.is_some() {
+                merged_menu_music = *menu_music;
+            }
+            if varied_login.is_some() {
+                merged_varied_login = *varied_login;
+            }
+            if immersion_mode.is_some() {
+                merged_immersion_mode = immersion_mode.clone();
+            }
+            if smart_trunk_mode.is_some() {
+                merged_smart_trunk_mode = smart_trunk_mode.clone();
             }
             if wheel_slots.is_some() {
                 merged_wheel_slots = wheel_slots.clone();
@@ -8282,6 +8457,15 @@ fn coalesce_cmd_batch(batch: Vec<PlayerCmd>) -> Vec<PlayerCmd> {
                         mission_sound: merged_mission_sound.take(),
                         car_voices: merged_car_voices.take(),
                         wheel_mode: merged_wheel_mode.take(),
+                        f3_section: merged_f3_section.take(),
+                        extras_idx: merged_extras_idx.take(),
+                        wx_boost: merged_wx_boost.take(),
+                        storm_sky: merged_storm_sky.take(),
+                        no_heat_haze: merged_no_heat_haze.take(),
+                        menu_music: merged_menu_music.take(),
+                        varied_login: merged_varied_login.take(),
+                        immersion_mode: merged_immersion_mode.take(),
+                        smart_trunk_mode: merged_smart_trunk_mode.take(),
                     });
                 }
                 continue;
@@ -10085,6 +10269,15 @@ mod tests {
                 mission_sound: None,
                 car_voices: None,
                 wheel_mode: None,
+                f3_section: None,
+                extras_idx: None,
+                wx_boost: None,
+                storm_sky: None,
+                no_heat_haze: None,
+                menu_music: None,
+                varied_login: None,
+                immersion_mode: None,
+                smart_trunk_mode: None,
             },
             PlayerCmd::Select {
                 station: "03_SubZero_140".into(),
@@ -10099,6 +10292,15 @@ mod tests {
                 mission_sound: None,
                 car_voices: None,
                 wheel_mode: None,
+                f3_section: None,
+                extras_idx: None,
+                wx_boost: None,
+                storm_sky: None,
+                no_heat_haze: None,
+                menu_music: None,
+                varied_login: None,
+                immersion_mode: None,
+                smart_trunk_mode: None,
             },
             PlayerCmd::Next,
             PlayerCmd::Next,
