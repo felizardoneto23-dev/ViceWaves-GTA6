@@ -1,0 +1,27 @@
+{
+  "embeds": [
+    {
+      "title": "🐧 Como instalar no Linux (PengVIn + VISE)",
+      "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.8.4",
+      "color": 2278750,
+      "description": "O **ViceWaves v0.8.4+** também funciona nativamente no **Linux** através do **PengVIn + VISE**, em 3 passos rápidos:",
+      "fields": [
+        {
+          "name": "1️⃣ Instale e ative o VISE",
+          "value": "Dentro do launcher: **PengVIn → Mods → Explorar → VISE → Instalar** (deixe ativado).\nCertifique-se de ter `git`, `cargo`, `cc`, `curl` e `python3` instalados."
+        },
+        {
+          "name": "2️⃣ Instale ou atualize (1 comando)",
+          "value": "Com o **jogo fechado**, rode no terminal:\n```sh\ncurl -sSfL https://raw.githubusercontent.com/felizardoneto23-dev/ViceWaves-GTA6/main/instalar-linux.sh | bash\n```"
+        },
+        {
+          "name": "3️⃣ Músicas (opcional)",
+          "value": "Baixe o `pack-manifest.json` em <#1582455459451895840>, salve em `~/Downloads` e rode o comando acima de novo.\nGuia completo, controles e dicas em <#1586788393164079194>!"
+        }
+      ],
+      "footer": {
+        "text": "ViceWaves v0.8.4 • Linux (PengVIn + VISE)"
+      }
+    }
+  ]
+}
