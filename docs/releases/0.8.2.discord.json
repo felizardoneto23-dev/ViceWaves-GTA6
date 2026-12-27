@@ -21,7 +21,7 @@
           },
           {
             "name": "🔄 Como atualizar",
-            "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (ao lado do `vodka.exe` / `vodka-continued.exe`, ou em `bin` no LMB).\nO **Pack Completo v0.7.0** é o atual — **não precisa baixar as músicas de novo!**\nAchou algo estranho? Conte em <#1582455495514525888>."
+            "value": "Feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (ao lado do `vodka.exe` / `vodka-continued.exe`, ou em `bin` no LMB).\nSaiu também o **Pack Completo v0.8.2** (20 pastas / 19 estações + `_smart`, **1.178 músicas**, **153 vinhetas**, **5,39 GB**) com a nova rádio **Rock FM (+101 músicas!)** e **+38 músicas** em outras 9 rádios — pegue em <#1582455459451895840>!\nAchou algo estranho? Conte em <#1582455495514525888>."
           }
         ],
         "footer": {
@@ -31,6 +31,6 @@
     ]
   },
   "anuncios": {
-    "content": "📢 **ViceWaves v0.8.2 já está no ar!** Agora com os **13 climas reais `am_*`** (`F6` + hora rápida em `Shift + F6`), **Céu Fechado na Chuva** (`N`), **Sem Distorção de Calor** (`H`), **Rádio suave no Mapa** (`P`), **Entrada Variada atrás da tela preta** (`T`) e suporte ao **Vodka Continued**!\n🐧 **Sobre o Linux:** estamos em processo de trazer o ViceWaves para Linux, mas ainda precisa de mais ajustes (especialmente em placas **NVIDIA**, onde o port de Linux ainda está evoluindo).\n*(Obs.: o **Furacão** é **raro** — não aparece constantemente para não pesar no FPS; quando pegar, cai um pouco mas fica tranquilo, e você troca na hora no `F6`.)*\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+    "content": "📢 **ViceWaves v0.8.2 já está no ar!** Agora com os **13 climas reais `am_*`** (`F6` + hora rápida em `Shift + F6`), **Céu Fechado na Chuva** (`N`), **Sem Distorção de Calor** (`H`), **Rádio suave no Mapa** (`P`), **Entrada Variada atrás da tela preta** (`T`) e suporte ao **Vodka Continued**!\n🎸 **Pack Completo v0.8.2 também no ar!** Nova rádio **Rock FM (+101 músicas!)** + **+38 músicas** em 9 estações (total **1.178 faixas**, **153 vinhetas**, **5,39 GB**) em <#1582455459451895840>.\n🐧 **Sobre o Linux:** estamos em processo de trazer o ViceWaves para Linux, mas ainda precisa de mais ajustes (especialmente em placas **NVIDIA**, onde o port de Linux ainda está evoluindo).\n*(Obs.: o **Furacão** é **raro** — não aparece constantemente para não pesar no FPS; quando pegar, cai um pouco mas fica tranquilo, e você troca na hora no `F6`.)*\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`**.\n📜 Detalhes: <#1582455447854514176>"
   }
 }

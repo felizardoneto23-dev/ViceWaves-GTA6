@@ -2,28 +2,28 @@
 
 [![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.8.2)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
-**ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA ou LMB / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
+**ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA, Vodka Continued ou LMB / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
 > Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.8.2-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
-> Ele fica na **pasta do jogo, ao lado do `vodka.exe`** (no **LMB**, dentro da pasta **`bin`**, ao lado do `larp.exe`). Não precisa baixar de novo nem trocar pasta, e as suas músicas ficam intactas.
+> Ele fica na **pasta do jogo, ao lado do `vodka.exe` ou `vodka-continued.exe`** (no **LMB**, dentro da pasta **`bin`**, ao lado do `larp.exe`). Não precisa baixar de novo nem trocar pasta, e as suas músicas ficam intactas.
 
 ---
 
 ## Instalação em 3 Passos (1 Clique, Sem Complicação)
 
 ### Pré-requisitos
-- Windows 10/11 (64 bits) com **VODKA** ou **LMB / LarpMoreBetter** (`GTA VI 1.0.2.1`)
-- **VISE v0.5.0+** já instalado na pasta do VODKA (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`). No **LMB**, instale o VISE pela parte de **Mods** do `larp-launcher.exe`
+- Windows 10/11 (64 bits) com **VODKA**, **Vodka Continued** ou **LMB / LarpMoreBetter** (`GTA VI 1.0.2.1`)
+- **VISE v0.5.0+** já instalado na pasta do VODKA / Vodka Continued (arquivo `vise_core.dll` na mesma pasta de `vodka.exe` ou `vodka-continued.exe`). No **LMB**, instale o VISE pela parte de **Mods** do `larp-launcher.exe`
 
 ### Passo a passo
 1. Baixe **`ViceWaves-v0.8.2-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
-   - Ele encontra a pasta do VODKA ou do LMB sozinho (ou abre uma janela para você escolher a pasta onde está o `vodka.exe` ou o `larp-launcher.exe`). Se achar mais de um, pergunta em qual instalar.
+   - Ele encontra a pasta do VODKA, Vodka Continued ou LMB sozinho (ou abre uma janela para você escolher a pasta onde está o `vodka.exe`, `vodka-continued.exe` ou `larp-launcher.exe`). Se achar mais de um, pergunta em qual instalar.
    - Também dá para **arrastar a pasta do jogo para cima do `Instalar_ViceWaves.bat`**.
    - **No LMB:** ele ajusta `frame_gen_compat = off` no `vise.ini`, porque sem isso o rádio toca mas o painel `F3` não aparece. O painel não funciona junto com a geração de quadros (FG).
    - Copia o plugin `.asi`, o script `.luau`, ativa `enable_overlay = true` no `vise.ini` e **nunca apaga suas músicas**.
@@ -36,7 +36,7 @@
 **Resumo: feche o jogo → duplo clique em `Atualizar_ViceWaves.bat`.** Só isso.
 
 1. **Feche o GTA VI**. Com o jogo aberto o Windows trava o plugin e a atualização não entra.
-2. Abra a **pasta do VODKA (onde está o `vodka.exe`)** ou a **pasta `bin` do LMB (onde está o `larp.exe`)** e dê um **duplo clique em `Atualizar_ViceWaves.bat`**.
+2. Abra a **pasta do VODKA / Vodka Continued (onde está o `vodka.exe` ou `vodka-continued.exe`)** ou a **pasta `bin` do LMB (onde está o `larp.exe`)** e dê um **duplo clique em `Atualizar_ViceWaves.bat`**.
 3. Pronto! Ele baixa a versão mais recente aqui do GitHub, confere a integridade **SHA-256** e atualiza apenas o plugin e o script.
    - **Suas músicas, capas, packs e baladas (`clubs.json`) ficam 100% intactos!**
 
@@ -65,7 +65,7 @@ Cada pasta dentro dela vira um quadradinho no painel **`F3`**:
 3. Ao abrir o jogo (ou apertar **`F11`** dentro do `F3`), o ViceWaves extrai com segurança e move o arquivo instalado para `.packs_installed\`.
 
 ### Jeito 3 — Pack Completo de músicas (distribuído à parte, fora do GitHub)
-O Pack Completo (19 estações, 1.039 faixas, 153 vinhetas, 4,76 GB — Pack v0.7.0) **não fica neste repositório** por causa dos direitos autorais das músicas — o link é divulgado só no Discord do projeto, junto com o arquivo `pack-manifest.json`.
+O Pack Completo (20 pastas / 19 estações + `_smart`, 1.178 faixas, 153 vinhetas, 5,39 GB — Pack v0.8.2) **não fica neste repositório** por causa dos direitos autorais das músicas — o link é divulgado só no Discord do projeto, junto com o arquivo `pack-manifest.json`.
 1. Instale/atualize o mod normalmente (passos acima).
 2. Coloque o `pack-manifest.json` do Discord na mesma pasta do `Atualizar_ViceWaves.bat`.
 3. Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`. Depois do mod, ele pergunta se quer baixar o pack: baixa com retomada automática, confere o **SHA-256** e instala **sem apagar nada seu** (o seu `clubs.json` é preservado).
@@ -124,6 +124,16 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.8.2 — Clima Vivo Completo, Céu Fechado, Sem Calor, Rádio no Mapa, Vodka Continued & Pack Completo v0.8.2
+
+- **13 climas reais do GTA VI (`am_*`) no `F6`:** `Ensolarado`, `Nublado`, `Neblina de Verão`, `Encoberto`, `Nevoeiro`, `Nevoeiro Denso`, `Garoa`, `Chuva Fraca`, `Chuva`, `Chuva Forte`, `Chuva e Trovões`, `Tempestade` e `Furacão` (raro: ~1% ao abrir e intervalo mínimo de 14 dias no jogo), com mar/vento/poças acoplados e restauração automática após missões.
+- **Hora do Dia rápida (`Shift + F6`):** alterna direto entre 7 horários.
+- **Novos controles no `F3`:** `N` (Céu Fechado na Chuva), `H` (Sem Distorção de Calor), `P` (Rádio suave no Mapa/Pausa) e `T` (Entrada Variada atrás da tela preta). Os atalhos `M`, `V`, `E`, `K`, `Q` e `D` continuam iguais.
+- **Suporte ao Vodka Continued:** instalador, atualizador e instalador do pack reconhecem também `vodka-continued.exe` (além de `vodka.exe` e `larp.exe` do LMB).
+- **Novo Pack Completo v0.8.2 (distribuído à parte, fora do GitHub):** **20 pastas (19 estações + `_smart`), 1.178 faixas, 153 vinhetas (5,39 GB)** — inclui a nova rádio **`19_Rock_FM` — Rock FM (+101 músicas!)** e **+38 músicas novas** em 9 estações (`17_Nitro_FM` +9, `06_Baile_da_Rua` +8, `03_SubZero_140` +4, `09_Balada_VIP` +4, `15_Forro` +4, `13_Anime` +3, `01_CDR_2000` +2, `05_Brasilidades_FM` +2 e `11_Chuva_e_Madrugada` +2). Baixe pelo link do Google Drive + novo `pack-manifest.json` no Discord (`#baixar-packs`).
 
 ---
 

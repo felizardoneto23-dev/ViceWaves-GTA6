@@ -24,7 +24,7 @@ E uma experiencia de radio curada pelo autor, com uma lista fixa de estacoes. Na
 | Peca | Arquivo | Tamanho | Onde e publicada | O que contem |
 |---|---|---|---|---|
 | **Mod** (programa) | `dist\ViceWaves-v<versao>-windows-x64.zip` | ~14 MB | GitHub Releases `felizardoneto23-dev/ViceWaves-GTA6` | plugin `.asi`, scripts `.luau`, instalador, atualizador |
-| **Pack Completo** (musicas) | `dist\ViceWaves-Pack-Completo-v<versao>.zip` | ~3,9 GB | **fora do GitHub**, distribuido a parte (link no Discord) | todas as estacoes, musicas, capas, vinhetas e `clubs.json` |
+| **Pack Completo** (musicas) | `dist\ViceWaves-Pack-Completo-v<versao>.zip` | ~5,4 GB | **fora do GitHub**, distribuido a parte (link no Discord) | todas as estacoes, musicas, capas, vinhetas e `clubs.json` |
 
 O `Atualizar_ViceWaves.bat` atualiza **so o Mod**. Musica nova so chega instalando o Pack novo.
 
@@ -92,7 +92,7 @@ Regra de ouro: **o jogo (`vodka.exe`) tem que estar fechado** para instalar ou a
    - `#atualizacoes`: post novo com todas as novidades (`dist\discord_<versao>.json`).
    - `#anuncios`: aviso curto apontando para #atualizacoes (`dist\discord_anuncio_<versao>.json`).
    - `#baixar-packs`: **editar** a mensagem fixada `1582455536727888133` (`-Editar`) com versao, faixas, vinhetas, tamanho, SHA-256, estacoes e o link do pack no botao; postar o `pack-manifest.json` como anexo.
-   - Pelo Actions (`.github/workflows/discord.yml`): posta `docs/discord/*.json` ou edita mensagens antigas (`conferir-edicao`, depois `editar`) com `tools/editar-discord.py`, sem perder banner, botao e anexo. A versao do `pack-manifest.json` e a do PACK: so muda quando o pack muda (senao todo mundo baixa 4,76 GB de novo).
+   - Pelo Actions (`.github/workflows/discord.yml`): posta `docs/discord/*.json` ou edita mensagens antigas (`conferir-edicao`, depois `editar`) com `tools/editar-discord.py`, sem perder banner, botao e anexo. A versao do `pack-manifest.json` e a do PACK: so muda quando o pack muda (senao todo mundo baixa 5,39 GB de novo).
    - `#baixar-mod` e `#como-instalar`: so mudar se o jeito de instalar mudar.
 
 ## Modelo do texto do Discord
@@ -169,6 +169,7 @@ Guia completo (passo a passo, headers Bink 2, mapa de zonas, armadilhas ja desca
 - **`audio-plugin/src/player.rs`:** `SetMenuMusic` (`keep_playing_in_menu`/`menu_duck_active`, mantem radio suave `0.42`/`0.45` no mapa/pausa) e `SetWeatherFx`.
 - **`luau/vicewaves.luau`:** todos os 13 climas reais `am_*` (mantendo `Wx.DAYS`/`Wx.TALK`/`Wx.CHAIN`), `Shift+F6` hora rapida, restauracao pos-missao, Entrada Variada atras da tela preta de loading/fade-in, e teclas no `F3`: **`P`** (Radio no Mapa/Pausa), **`N`** (Ceu Fechado na Chuva), **`H`** (Sem Distorcao de Calor), **`T`** (Entrada Variada). Mantido abaixo de `262144` bytes (VISE hard limit).
 - **Instalador e atualizador:** reconhecem `vodka-continued.exe` (Vodka Continued) alem de `vodka.exe` e `larp.exe` (`LMB`). `Atualizar_ViceWaves.bat` intocado.
+- **Pack Completo v0.8.2:** `20` pastas (`01..19` + `_smart`), **1.178 musicas**, **153 vinhetas**, **5,39 GB** (`5783861786` bytes, SHA-256 `c2d83b5510d96f2379dbcf6dd5d5bfdcb57bc43afa768a8d1b2d0eebda387b6f`). Nova estacao **`19_Rock_FM` (Rock FM, +101 musicas)** + **+38 musicas** em 9 estacoes (`17_Nitro_FM` +9, `06_Baile_da_Rua` +8, `03_SubZero_140` +4, `09_Balada_VIP` +4, `15_Forro` +4, `13_Anime` +3, `01_CDR_2000` +2, `05_Brasilidades_FM` +2 e `11_Chuva_e_Madrugada` +2). Removidos 4 `.wav` de teste que estavam em `tools/pack-removidos.txt`. `tools/build-pack.py` agora tambem reconhece `vodka-continued.exe` / `vodka-continued`.
 - **Som de carro do jogo** (`audio-plugin/src/carros.rs`, modo acustico 6): o plugin le a fonte de radio de cada carro perto do jogador (`action=car_ears`) e manda `vicewaves:cars` (ate 8 carros, 10x por segundo). No Luau: `Guard.car_at`, `Guard.car_gain`, `Guard.game_gain` (curva exata do jogo) e `game_neighbor`. Sem esses dados volta o jeito antigo. Cada som tem o seu caminho: caixinha (modo 2), bares e rua (3 e 4), balada (1) nao passam por aqui. Contas e prova em `docs/RAGE_AUDIO_1021_RESEARCH.md`.
 - `vicewaves.luau` esta com 258 KB; o limite do VISE e 262 KB. O proximo bloco grande precisa ir para outro arquivo.
 - **Radio de cada carro:** da rua sai so radio que esta na roda, no ponto do relogio dela (`advance_radio_clock`). `vicewaves:cars` leva `k`/`s` (carro e radio que tocam na rua); `Guard.heard` guarda por carro e `Guard.same_radio` passa o carro para ela na entrada (`AUDIO::_CHANGE_ENTITY_RADIO_STATION`), nunca em missao. Se o jogo recusar, vale a do mod ate a roda girar.
