@@ -65,7 +65,7 @@ if sys.argv[1] == "revisar":
             print(f"REV #{c['name']}: o bot nao tem acesso")
             continue
         bots = [m for m in ms if m["author"].get("bot")]
-        print(f"REV #{c['name']} ({c['id']}): {len(bots)} do bot, {len(ms) - len(bots)} de membros")
+        print(f"REV #{c['name']} ({c['id']}, parent={c.get('parent_id')}): {len(bots)} do bot, {len(ms) - len(bots)} de membros")
         for m in reversed(bots):
             t = texto(m)
             print(f"REV   {m['id']} {m['timestamp'][:10]} versoes={sorted(set(re.findall(r'v0[.][0-9]+[.][0-9]+', t)))} anexos={[a['filename'] for a in m['attachments']]} botoes={len(m.get('components', []))} fixada={m['pinned']} :: {t[:230]}")

@@ -1,11 +1,12 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.8.3)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.8.4)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
-**ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA, Vodka Continued ou LMB / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
+**ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA, Vodka Continued, LMB no Windows ou PengVIn no Linux / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> Não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.8.3-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> - **Windows:** não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.8.4-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> - **Linux (PengVIn):** use o instalador de 1 comando na seção **[Instalação no Linux (PengVIn)](#-instalação-no-linux-pengvin)** logo abaixo.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
 > **Feche o jogo e dê duplo clique em `Atualizar_ViceWaves.bat`.**
@@ -20,7 +21,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA / Vodka Continued (arquivo `vise_core.dll` na mesma pasta de `vodka.exe` ou `vodka-continued.exe`). No **LMB**, instale o VISE pela parte de **Mods** do `larp-launcher.exe`
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.8.3-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.8.4-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA, Vodka Continued ou LMB sozinho (ou abre uma janela para você escolher a pasta onde está o `vodka.exe`, `vodka-continued.exe` ou `larp-launcher.exe`). Se achar mais de um, pergunta em qual instalar.
@@ -28,6 +29,25 @@
    - **No LMB:** ele ajusta `frame_gen_compat = off` no `vise.ini`, porque sem isso o rádio toca mas o painel `F3` não aparece. O painel não funciona junto com a geração de quadros (FG).
    - Copia o plugin `.asi`, o script `.luau`, ativa `enable_overlay = true` no `vise.ini` e **nunca apaga suas músicas**.
 4. Abra o jogo e aperte **`F3`** (ou **`LB + D-Pad Cima`** no controle) para abrir a grade de rádios!
+
+---
+
+## 🐧 Instalação no Linux (PengVIn)
+
+O **ViceWaves v0.8.4+** roda nativamente no **Linux** com **PengVIn + VISE** (áudio nativo PipeWire/ALSA, painel `F3` completo, **Extras & Mods**, **Clima Vivo** e **Smart Trunk v1.1.0**).
+
+### Pré-requisitos
+- **PengVIn** instalado (com `git`, `cargo`, `cc`, `curl` e `python3`).
+- **VISE** instalado e ativado dentro do launcher: **PengVIn → Mods → Explorar → VISE → Instalar**.
+
+### Instalar ou atualizar (1 comando)
+Com o **GTA VI fechado**, rode no terminal:
+```sh
+curl -sSfL https://raw.githubusercontent.com/felizardoneto23-dev/ViceWaves-GTA6/main/instalar-linux.sh | bash
+```
+- Compila `libvicewaves_pengvin.so` usando o próprio SDK do seu PengVIn (`pengvin-mod` + `vise-bridge`).
+- Copia os scripts Luau e ativa `vicewaves = true` **sem apagar suas músicas, `clubs.json` ou histórico**.
+- **Pack Completo de músicas:** salve o `pack-manifest.json` (do canal `#baixar-packs` no Discord) em `~/Downloads` e rode o comando acima de novo (ou passe `--pack /caminho/pack-manifest.json`). Ele baixa com retomada, confere o **SHA-256** e extrai em `~/.local/share/PengVIn/mods/vicewaves/scripts/vicewaves_stations/`.
 
 ---
 
@@ -124,6 +144,17 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.8.4 — Suporte Nativo ao Linux (PengVIn + VISE)
+
+- **Suporte nativo ao Linux (PengVIn + VISE):** o mesmo **ViceWaves** agora roda no Linux com áudio nativo PipeWire/ALSA, grade `F3` completa (cabeçalho, abas, capas, volume e seção **Extras & Mods**), roda nativa de rádios, podcasts, vinhetas, clima vivo e **Smart Trunk v1.1.0**.
+- **Instalador/atualizador Linux de 1 comando (`instalar-linux.sh`):** compila `libvicewaves_pengvin.so` usando o próprio SDK do PengVIn, preserva suas músicas/`clubs.json`/histórico e também baixa/verifica o **Pack Completo** via `pack-manifest.json`.
+- **Fix automático do painel `F3` no Linux (`Guard.hud_canvas_upload`):** no PengVIn Linux o port do VISE só permite `canvas_create`/`canvas_update` dentro de `vise.ui.on_hud`. O script detecta isso automaticamente (incluindo os cards de **Extras & Mods**) e mantém o Windows 100% inalterado.
+- **Pasta `pengvin/` oficial** com `src/lib.rs`, `mod.toml` e `README.md`.
+
+> O **Pack Completo v0.8.2** de músicas (nova rádio **Rock FM**, 1.178 faixas, 153 vinhetas, 5,39 GB) **não mudou** nesta atualização — não precisa baixar de novo!
 
 ---
 

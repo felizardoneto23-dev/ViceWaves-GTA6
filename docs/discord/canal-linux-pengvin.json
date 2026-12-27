@@ -1,0 +1,41 @@
+{
+  "nome": "🐧-linux-pengvin",
+  "topico": "ViceWaves nativo no Linux com PengVIn + VISE — instalação em 1 comando, atualizações e dicas",
+  "referencia_canal": "1583494274102726727",
+  "fixar": true,
+  "mensagem": {
+    "embeds": [
+      {
+        "title": "🐧 ViceWaves no Linux (PengVIn + VISE) — Guia Oficial",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.8.4",
+        "color": 2278750,
+        "description": "O **ViceWaves v0.8.4+** roda nativamente no **Linux** através do **PengVIn + VISE**, com o mesmo áudio, capas, estações, podcasts, vinhetas, **Clima Vivo**, **Extras & Mods** e **Smart Trunk v1.1.0** do Windows!",
+        "fields": [
+          {
+            "name": "1️⃣ Pré-requisitos",
+            "value": "• **PengVIn** instalado e funcionando (com `git`, `cargo`, `cc`, `curl` e `python3`).\n• **VISE** instalado e **ativado** dentro do launcher: **PengVIn → Mods → Explorar → VISE → Instalar**."
+          },
+          {
+            "name": "2️⃣ Instalar ou atualizar (1 comando)",
+            "value": "Com o **jogo fechado**, abra o terminal e rode:\n```sh\ncurl -sSfL https://raw.githubusercontent.com/felizardoneto23-dev/ViceWaves-GTA6/main/instalar-linux.sh | bash\n```\nEle compila `libvicewaves_pengvin.so` usando o próprio SDK do seu PengVIn, instala os scripts e ativa o mod automaticamente **sem apagar suas músicas, `clubs.json` ou histórico**."
+          },
+          {
+            "name": "3️⃣ Colocar as músicas (Pack Completo)",
+            "value": "Baixe o **`pack-manifest.json`** em <#1582455459451895840>, salve em `~/Downloads` e rode o comando acima de novo (ou passe `--pack /caminho/pack-manifest.json`).\nEle baixa com retomada, confere o **SHA-256** e instala em:\n`~/.local/share/PengVIn/mods/vicewaves/scripts/vicewaves_stations/`"
+          },
+          {
+            "name": "🎮 Controles no jogo",
+            "value": "• **`F3`** (ou **`LB + D-Pad Cima`**): abre a grade de rádios\n• **`Tab`** (ou **`D-Pad Cima`** no `F3`): abre **Extras & Mods** (`K` Clima, `N` Céu Fechado, `H` Sem Calor, `P` Rádio no Mapa, `T` Entrada Variada, `E` Imersão, `U` Smart Trunk)\n• **`F6`** / **`Shift + F6`**: clima / hora do dia\n• **`F11`** dentro do `F3`: recarrega estações e músicas\n• **`Insert`** (ou **`RB + D-Pad Esquerda`**): menu do **VISE**"
+          },
+          {
+            "name": "ℹ️ Notas importantes",
+            "value": "• O mesmo script `vicewaves.luau` agora funciona **tanto no Windows quanto no Linux** (detecta automaticamente que no PengVIn o `canvas_create`/`canvas_update` roda dentro de `on_hud`).\n• Hooks exclusivos de Windows (`native_meta.rs`) ficam desativados automaticamente no Linux.\n• Achou algum problema ou quer mandar feedback do Linux/PengVIn? Pode mandar aqui mesmo!"
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.8.4 • Porta nativa Linux para PengVIn + VISE"
+        }
+      }
+    ]
+  }
+}

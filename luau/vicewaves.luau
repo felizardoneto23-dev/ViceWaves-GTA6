@@ -959,7 +959,8 @@ local function upload_rgba_surface(
 	w: number,
 	h: number,
 	target_gen: number,
-	keep: string?
+	keep: string?,
+	from_hud: boolean?
 ): CanvasSlot?
 	if type(addr_hex) ~= "string" or w < 16 or h < 16 or w > 2048 or h > 2048 then
 		return existing
@@ -1019,6 +1020,12 @@ local function upload_rgba_surface(
 	end
 	local cid: number? = if not fresh then (existing :: CanvasSlot).id else vise.ui.canvas_create(w, h)
 	if cid == nil then
+		if not from_hud and not Guard.hud_canvas_upload then
+			-- PengVIn (Linux): canvas_create/update so valem em on_hud.
+			Guard.hud_canvas_upload = true
+			Guard.up = { addr = addr_hex, gen = target_gen, w = w, h = h, off = total_bytes, buf = pixels }
+			return existing
+		end
 		note_ui_failure()
 		return existing
 	end
@@ -1030,15 +1037,22 @@ local function upload_rgba_surface(
 	if fresh then
 		pcall(vise.ui.canvas_destroy, cid)
 	end
+	if not from_hud and not Guard.hud_canvas_upload then
+		Guard.hud_canvas_upload = true
+		Guard.up = { addr = addr_hex, gen = target_gen, w = w, h = h, off = total_bytes, buf = pixels }
+		return existing
+	end
 	note_ui_failure()
 	return existing
 end
 
-local function sync_one_ui_surface()
+local function sync_one_ui_surface(from_hud: boolean?)
 	if bridge_info == nil or not vise.ui.available() or type(vise.memory) ~= "table" then
 		return
 	end
-	request_ui_size()
+	if not from_hud then
+		request_ui_size()
+	end
 
 	local hdr_info = bridge_info.header_ui
 	if state.header_gen > 0 and type(hdr_info) == "table" then
@@ -1049,7 +1063,8 @@ local function sync_one_ui_surface()
 				ui_px(hdr_info.w or 1024),
 				ui_px(hdr_info.h or 300),
 				state.header_gen,
-				"topo"
+				"topo",
+				from_hud
 			)
 			return
 		end
@@ -1064,7 +1079,8 @@ local function sync_one_ui_surface()
 				ui_px(ftr_info.w or 1024),
 				ui_px(ftr_info.h or 88),
 				state.footer_gen,
-				"rodape"
+				"rodape",
+				from_hud
 			)
 			return
 		end
@@ -1078,7 +1094,9 @@ local function sync_one_ui_surface()
 				tst_info.addr,
 				ui_px(tst_info.w or 400),
 				ui_px(tst_info.h or 72),
-				state.toast_gen
+				state.toast_gen,
+				nil,
+				from_hud
 			)
 			return
 		end
@@ -1092,7 +1110,9 @@ local function sync_one_ui_surface()
 				mdl_info.addr,
 				ui_px(mdl_info.w or 560),
 				ui_px(mdl_info.h or 392),
-				state.modal_gen
+				state.modal_gen,
+				nil,
+				from_hud
 			)
 			return
 		end
@@ -1109,7 +1129,7 @@ local function sync_one_ui_surface()
 		if slot ~= nil and st.tile_gen > 0 then
 			local existing = tile_canvases[slot]
 			if existing == nil or existing.gen ~= st.tile_gen then
-				local updated = upload_rgba_surface(existing, tiles_tbl[slot + 1], dim, dim, st.tile_gen, "cartao")
+				local updated = upload_rgba_surface(existing, tiles_tbl[slot + 1], dim, dim, st.tile_gen, "cartao", from_hud)
 				if updated ~= nil and updated ~= existing then
 					updated.station_id = st.id
 					tile_canvases[slot] = updated
@@ -1125,7 +1145,7 @@ local function sync_one_ui_surface()
 			local eg = extra_tile_gens[i] or 0
 			local ex = tile_canvases[i - 1]
 			if eg > 0 and (ex == nil or ex.gen ~= eg or ex.station_id ~= ("__extra_" .. i)) then
-				local u = upload_rgba_surface(ex, tiles_tbl[i], dim, dim, eg, "extra")
+				local u = upload_rgba_surface(ex, tiles_tbl[i], dim, dim, eg, "extra", from_hud)
 				if u ~= nil and u ~= ex then
 					u.station_id = "__extra_" .. i
 					tile_canvases[i - 1] = u
@@ -7191,6 +7211,15 @@ if not vise.ui.available() then
 	vise.log("ViceWaves: overlay desativado; defina enable_overlay = true no vise.ini")
 end
 
+local last_tick_err = ""
+local function log_tick_err(stage: string, err: any)
+	local msg = stage .. ": " .. tostring(err)
+	if msg ~= last_tick_err then
+		last_tick_err = msg
+		vise.log("ViceWaves [aviso recuperado] " .. msg)
+	end
+end
+
 vise.ui.on_hud(function()
 	local vw, vh = vise.ui.viewport_size()
 	if vw <= 0 or vh <= 0 then
@@ -7203,6 +7232,12 @@ vise.ui.on_hud(function()
 		local inner = math.min(vw - math.floor(64 * s), math.floor(1024 * s)) - math.floor(22 * s) * 2
 		Guard.want_tile = clamp(math.floor((inner - math.floor(12 * s) * (GRID_COLS - 1)) / GRID_COLS), 96, 236)
 	end
+	if Guard.hud_canvas_upload then
+		local ok_ui, err_ui = pcall(sync_one_ui_surface, true)
+		if not ok_ui then
+			log_tick_err("ui_sync_hud", err_ui)
+		end
+	end
 	if grid_open then
 		draw_grid(vw, vh)
 		if not slot_modal_open then
@@ -7213,15 +7248,6 @@ vise.ui.on_hud(function()
 		draw_toast(vw, vh)
 	end
 end)
-
-local last_tick_err = ""
-local function log_tick_err(stage: string, err: any)
-	local msg = stage .. ": " .. tostring(err)
-	if msg ~= last_tick_err then
-		last_tick_err = msg
-		vise.log("ViceWaves [aviso recuperado] " .. msg)
-	end
-end
 
 -- Pausa do jogo enquanto o F3 esta aberto
 -- O mundo desacelera para 1% (SET_TIME_SCALE 0 trava o jogo: o proprio VISE documenta o piso de
@@ -7294,9 +7320,13 @@ vise.on_tick(function(dt: number)
 		log_tick_err("bridge", err_br)
 	end
 
-	local ok_ui, err_ui = pcall(sync_one_ui_surface)
-	if not ok_ui then
-		log_tick_err("ui_sync", err_ui)
+	if Guard.hud_canvas_upload then
+		pcall(request_ui_size)
+	else
+		local ok_ui, err_ui = pcall(sync_one_ui_surface, false)
+		if not ok_ui then
+			log_tick_err("ui_sync", err_ui)
+		end
 	end
 
 	if state.connected and Guard.send_ui_state then
@@ -7399,4 +7429,4 @@ vise.on_unload(function(reason: string)
 	end
 end)
 
-vise.log("ViceWaves v0.8.3 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.8.4 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
