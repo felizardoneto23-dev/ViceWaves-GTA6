@@ -9,7 +9,7 @@
         "fields": [
           {
             "name": "⛈️ Clima Vivo & Visual",
-            "value": "• **13 climas reais `am_*` no `F6`** (de Ensolarado a Furacão), com mar/vento/poças acoplados e restauração automática pós-missão.\n• **`Shift + F6`:** troca rápida da hora do dia (7 horários).\n• **Céu Fechado na Chuva (`F3` → `N`):** nuvens fechadas reais nas chuvas e trovoadas — sem chuva com sol saindo!\n• **Sem Distorção de Calor (`F3` → `H`):** estrada mais limpa e nítida (melhora no DLSS).\n• **Entrada Variada (`F3` → `T`):** clima e horário diferentes a cada login, trocados atrás da tela preta de loading."
+            "value": "• **13 climas reais `am_*` no `F6`** (de Ensolarado a Furacão), com mar/vento/poças acoplados e restauração automática pós-missão.\n• **`Shift + F6`:** troca rápida da hora do dia (7 horários).\n• **Céu Fechado na Chuva (`F3` → `N`):** nuvens fechadas reais nas chuvas e trovoadas — sem chuva com sol saindo!\n• **Sem Distorção de Calor (`F3` → `H`):** estrada mais limpa e nítida (melhora no DLSS).\n• **Entrada Variada (`F3` → `T`):** clima e horário diferentes a cada login, trocados atrás da tela preta de loading.\n• **Aviso sobre o Furacão:** quando pegar o clima **Furacão**, é normal o FPS cair um pouco (chuva, vento, ondas e poças no máximo), mas continua tranquilo de jogar — e se quiser trocar na hora, é só apertar `F6`."
           },
           {
             "name": "📻 Rádio no Mapa & Vodka Continued",
@@ -31,6 +31,6 @@
     ]
   },
   "anuncios": {
-    "content": "📢 **ViceWaves v0.8.2 já está no ar!** Agora com os **13 climas reais `am_*`** (`F6` + hora rápida em `Shift + F6`), **Céu Fechado na Chuva** (`N`), **Sem Distorção de Calor** (`H`), **Rádio suave no Mapa** (`P`), **Entrada Variada atrás da tela preta** (`T`) e suporte ao **Vodka Continued**!\n🐧 **Sobre o Linux:** estamos em processo de trazer o ViceWaves para Linux, mas ainda precisa de mais ajustes (especialmente em placas **NVIDIA**, onde o port de Linux ainda está evoluindo).\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
+    "content": "📢 **ViceWaves v0.8.2 já está no ar!** Agora com os **13 climas reais `am_*`** (`F6` + hora rápida em `Shift + F6`), **Céu Fechado na Chuva** (`N`), **Sem Distorção de Calor** (`H`), **Rádio suave no Mapa** (`P`), **Entrada Variada atrás da tela preta** (`T`) e suporte ao **Vodka Continued**!\n🐧 **Sobre o Linux:** estamos em processo de trazer o ViceWaves para Linux, mas ainda precisa de mais ajustes (especialmente em placas **NVIDIA**, onde o port de Linux ainda está evoluindo).\n*(Obs.: no **Furacão** o FPS baixa um pouco por ser o clima mais pesado, mas fica tranquilo — e você troca na hora no `F6`.)*\n\n🔄 **Para atualizar:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`** (o pack de músicas não mudou).\n📜 Detalhes: <#1582455447854514176>"
   }
 }
