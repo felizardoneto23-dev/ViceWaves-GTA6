@@ -40,7 +40,7 @@ $ErrorActionPreference = "Stop"
 # A barra de progresso do PowerShell 5.1 deixa downloads e extracoes muito mais lentos.
 $ProgressPreference = "SilentlyContinue"
 
-if (-not $Verificar -and (Get-Process vodka, vodka-continued, larp, larp-znver5 -ErrorAction SilentlyContinue)) {
+if (-not $Verificar -and (Get-Process vodka, vodka-continued, tequila, larp, larp-znver5 -ErrorAction SilentlyContinue)) {
     Write-Host "[ERRO] O GTA VI esta aberto no momento!" -ForegroundColor Red
     Write-Host "Feche o jogo primeiro e depois abra Atualizar_ViceWaves.bat novamente." -ForegroundColor Yellow
     exit 1
@@ -52,7 +52,7 @@ function Find-PastaDoJogo {
     param([string]$Pasta)
     if ([string]::IsNullOrWhiteSpace($Pasta)) { return "" }
     foreach ($p in @($Pasta, (Join-Path $Pasta "bin"))) {
-        foreach ($exe in "vodka.exe", "vodka-continued.exe", "larp.exe", "larp-znver5.exe") {
+        foreach ($exe in "vodka.exe", "vodka-continued.exe", "tequila.exe", "larp.exe", "larp-znver5.exe") {
             if (Test-Path -LiteralPath (Join-Path $p $exe)) { return $p.TrimEnd('\', '/') }
         }
     }
@@ -74,10 +74,13 @@ function Resolve-UpdateTarget {
         $scriptParent,
         (Get-Location).Path,
         "C:\Jogos_C\GTA_VI_Vodka",
+        "C:\Jogos_C\GTA_VI_Tequila",
         "C:\GTA_VI_Vodka",
+        "C:\GTA_VI_Tequila",
         "C:\VODKA",
         "D:\VODKA",
         "D:\GTA_VI_Vodka",
+        "D:\GTA_VI_Tequila",
         # LMB (LarpMoreBetter)
         "C:\Jogos_C\GTA_VI_LMB",
         "C:\GTA_VI_LMB",

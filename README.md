@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.8.4)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.8.5)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
-**ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA, Vodka Continued, LMB no Windows ou PengVIn no Linux / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
+**ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA, Vodka Continued, Tequila, LMB no Windows ou PengVIn no Linux / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> - **Windows:** não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.8.4-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> - **Windows:** não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.8.5-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 > - **Linux (PengVIn):** use o instalador de 1 comando na seção **[Instalação no Linux (PengVIn)](#-instalação-no-linux-pengvin)** logo abaixo.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
@@ -17,11 +17,11 @@
 ## Instalação em 3 Passos (1 Clique, Sem Complicação)
 
 ### Pré-requisitos
-- Windows 10/11 (64 bits) com **VODKA**, **Vodka Continued** ou **LMB / LarpMoreBetter** (`GTA VI 1.0.2.1`)
-- **VISE v0.5.0+** já instalado na pasta do VODKA / Vodka Continued (arquivo `vise_core.dll` na mesma pasta de `vodka.exe` ou `vodka-continued.exe`). No **LMB**, instale o VISE pela parte de **Mods** do `larp-launcher.exe`
+- Windows 10/11 (64 bits) com **VODKA**, **Vodka Continued**, **Tequila** ou **LMB / LarpMoreBetter** (`GTA VI 1.0.2.1`)
+- **VISE v0.5.0+** já instalado na pasta do VODKA / Vodka Continued / Tequila (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`, `vodka-continued.exe` ou `tequila.exe`). No **LMB**, instale o VISE pela parte de **Mods** do `larp-launcher.exe`
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.8.4-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.8.5-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA, Vodka Continued ou LMB sozinho (ou abre uma janela para você escolher a pasta onde está o `vodka.exe`, `vodka-continued.exe` ou `larp-launcher.exe`). Se achar mais de um, pergunta em qual instalar.
@@ -144,6 +144,18 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.8.5 — Roda Completa de 22 Estações com Capas Simultâneas, Rótulo Exato & Suporte ao Tequila
+
+- **Todas as 17..22 capas na roda nativa ao mesmo tempo (`pic_binds=3/3`):** eliminado o teto antigo de 16 capas do `picture_bind` do VISE! O `vicewaves_audio.asi` agora encadeia 3 hooks atômicos por ponteiro (`0x04037A10`, `0x013B8A20`, `0x015BE960`, compatível tanto com os detours mid-prologue `+0x12`/`+0x19`/`+0x11` do VODKA quanto com os relays do Tequila) para exibir até **22 estações simultâneas** com suas capas reais nos modos **Todas** e **Ao Vivo** — incluindo **Rock FM** e **Sinfonia do Abismo** juntas sem nenhuma sumir.
+- **22 vagas contínuas na roda (sem buraco da `LJR`):** adicionados os nomes originais do `slot 11` (`radio_leonida_jazz_radio`, LJR) e do `slot 21` (`radio_wwfm`, WorldWide FM), preenchendo a roda em bloco contínuo.
+- **Correção do nome da música/artista na roda (`active_hash`):** o título e artista da música tocando agora aparecem apenas na estação ativa, sem vazar para outras rádios ao girar a roda.
+- **Suporte nativo ao Tequila (Windows):** o plugin (`resolve_stations_dir` para `native\tequila.exe`), o `Instalar_ViceWaves.bat` e o `Atualizar_ViceWaves.bat` agora reconhecem automaticamente pastas do **Tequila** (`tequila.exe`).
+- **Paleta de iluminação Velvet Cabaret (`VelvetRoseSplit` / `VelvetVioletRose`):** iluminação dedicada em tons carmim, rosa-magenta e violeta-bordô para cabarés (`Jack of Hearts` / `Delights Cabaret`).
+
+> O **Pack Completo v0.8.2** de músicas (nova rádio **Rock FM**, 1.178 faixas, 153 vinhetas, 5,39 GB) **não mudou** nesta atualização — não precisa baixar de novo!
 
 ---
 

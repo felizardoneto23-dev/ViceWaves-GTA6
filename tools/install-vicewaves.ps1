@@ -14,7 +14,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-if (Get-Process vodka, vodka-continued, larp, larp-znver5 -ErrorAction SilentlyContinue) {
+if (Get-Process vodka, vodka-continued, tequila, larp, larp-znver5 -ErrorAction SilentlyContinue) {
     Write-Host "[ERRO] O GTA VI esta aberto no momento!" -ForegroundColor Red
     Write-Host "Feche o jogo e tente novamente para evitar arquivos bloqueados." -ForegroundColor Yellow
     exit 1
@@ -26,7 +26,7 @@ function Find-PastaDoJogo {
     param([string]$Pasta)
     if ([string]::IsNullOrWhiteSpace($Pasta)) { return "" }
     foreach ($p in @($Pasta, (Join-Path $Pasta "bin"))) {
-        foreach ($exe in "vodka.exe", "vodka-continued.exe", "larp.exe", "larp-znver5.exe") {
+        foreach ($exe in "vodka.exe", "vodka-continued.exe", "tequila.exe", "larp.exe", "larp-znver5.exe") {
             if (Test-Path -LiteralPath (Join-Path $p $exe)) { return $p.TrimEnd('\', '/') }
         }
     }
@@ -49,10 +49,13 @@ function Resolve-GameTarget {
 
     $candidates = @(
         "C:\Jogos_C\GTA_VI_Vodka",
+        "C:\Jogos_C\GTA_VI_Tequila",
         "C:\GTA_VI_Vodka",
+        "C:\GTA_VI_Tequila",
         "C:\VODKA",
         "D:\VODKA",
         "D:\GTA_VI_Vodka",
+        "D:\GTA_VI_Tequila",
         "C:\Games\GTA_VI_Vodka",
         # LMB (LarpMoreBetter)
         "C:\Jogos_C\GTA_VI_LMB",
@@ -110,7 +113,7 @@ if (-not (Find-PastaDoJogo $ResolvedTarget)) {
     exit 1
 }
 
-$EhLmb = -not ((Test-Path -LiteralPath (Join-Path $ResolvedTarget "vodka.exe")) -or (Test-Path -LiteralPath (Join-Path $ResolvedTarget "vodka-continued.exe")))
+$EhLmb = -not ((Test-Path -LiteralPath (Join-Path $ResolvedTarget "vodka.exe")) -or (Test-Path -LiteralPath (Join-Path $ResolvedTarget "vodka-continued.exe")) -or (Test-Path -LiteralPath (Join-Path $ResolvedTarget "tequila.exe")))
 $Port = if ($EhLmb) { "LMB" } else { "VODKA" }
 Write-Host "Pasta do $Port detectada: $ResolvedTarget" -ForegroundColor Cyan
 

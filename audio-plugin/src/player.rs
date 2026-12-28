@@ -104,11 +104,14 @@ impl Feel {
 }
 
 /// Maps a ViceWaves station ID to a NINE1NINE lighting vibe code:
-/// `1 = Anime/Miku`, `2 = VIP/Verde+Azul`, `3 = Afterhours`, `4 = Baile Funk`, `0 = Default`.
+/// `1 = Anime/Miku`, `2 = VIP/Verde+Azul`, `3 = Afterhours`, `4 = Baile Funk`,
+/// `5 = Velvet/Cabaré Sensual`, `0 = Default`.
 fn classify_club_station_vibe(station_id: &str) -> u32 {
     let id = station_id.to_ascii_lowercase();
     if id.contains("anime") || id.contains("miku") {
         1
+    } else if id.contains("velvet") || id.contains("cabare") || id.contains("sensual") {
+        5
     } else if id.contains("vip") || id.contains("subzero") || id.contains("electro") {
         2
     } else if id.contains("after") || id.contains("chill") || id.contains("lofi") {
@@ -3873,6 +3876,8 @@ pub enum PlayerCmd {
     SetWheelMeta {
         #[serde(default, deserialize_with = "de_opt_lua_vec")]
         hashes: Option<Vec<u32>>,
+        #[serde(default, deserialize_with = "de_opt_lua_vec")]
+        pic_binds: Option<Vec<String>>,
         #[serde(default)]
         active_hash: Option<u32>,
         #[serde(default)]
@@ -8182,6 +8187,7 @@ impl EngineState {
                     native_meta::set_dynamic_label_hashes(0, 0);
                     // Roda volta ao original: nenhuma vaga do jogo segue com metadado nosso.
                     native_meta::set_wheel_hashes(&[]);
+                    native_meta::set_wheel_pic_overrides(&[]);
                     native_meta::set_metadata_state(false, 0);
                 }
                 if notify {
@@ -8209,6 +8215,7 @@ impl EngineState {
             }
             PlayerCmd::SetWheelMeta {
                 hashes,
+                pic_binds,
                 active_hash,
                 song_hash,
                 artist_hash,
@@ -8217,6 +8224,10 @@ impl EngineState {
             } => {
                 if let Some(h) = hashes {
                     native_meta::set_wheel_hashes(&h);
+                }
+                if let Some(pb) = pic_binds {
+                    let pairs = native_meta::parse_wheel_pic_binds(&pb);
+                    native_meta::set_wheel_pic_overrides(&pairs);
                 }
                 if let Some(ah) = active_hash {
                     let has_track = self.active_station_idx.is_some() && !self.current_title.is_empty();
@@ -11095,7 +11106,22 @@ mod tests {
         assert!(matches!(cmd_a, PlayerCmd::SetWheelMeta { hashes: Some(h), .. } if h == vec![123, 456]));
 
         let cmd_m: PlayerCmd = serde_json::from_str(r#"{"action":"set_wheel_meta"}"#).unwrap();
-        assert!(matches!(cmd_m, PlayerCmd::SetWheelMeta { hashes: None, .. }));
+        assert!(matches!(cmd_m, PlayerCmd::SetWheelMeta { hashes: None, pic_binds: None, .. }));
+
+        let cmd_pb: PlayerCmd =
+            serde_json::from_str(r#"{"action":"set_wheel_meta","pic_binds":["0x1=0x2","0x3=0x4"]}"#)
+                .unwrap();
+        assert!(matches!(
+            cmd_pb,
+            PlayerCmd::SetWheelMeta { pic_binds: Some(pb), .. } if pb == vec!["0x1=0x2", "0x3=0x4"]
+        ));
+
+        let cmd_pbe: PlayerCmd =
+            serde_json::from_str(r#"{"action":"set_wheel_meta","pic_binds":{}}"#).unwrap();
+        assert!(matches!(
+            cmd_pbe,
+            PlayerCmd::SetWheelMeta { pic_binds: Some(pb), .. } if pb.is_empty()
+        ));
     }
 
     /// Troca de repertorio na pista: a radio nova assume pela mixagem, com a musica do comeco. Antes

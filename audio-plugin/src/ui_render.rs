@@ -1370,12 +1370,12 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     // --- O que a fileira de baixo esta mostrando ---
     let n = args.shown_count;
     let (row_title, row_hint) = match on_tab {
-        1 => (format!("Rádios do mod ({n})"), "No carro entram até 16 delas."),
+        1 => (format!("Rádios do mod ({n})"), "No carro entram até 22 delas."),
         2 => (
             format!("Rádios do mod ({n})"),
             "No carro ficam as do jogo. As do mod você ainda toca por aqui.",
         ),
-        3 => (format!("Rádios ao vivo ({n})"), "Precisa de internet. No carro entram até 16."),
+        3 => (format!("Rádios ao vivo ({n})"), "Precisa de internet. No carro entram até 22."),
         _ => (
             format!("Rádios do mod ({n})"),
             "Escolha uma e aperte 1, 2, 3 ou 4 para pôr no carro.",

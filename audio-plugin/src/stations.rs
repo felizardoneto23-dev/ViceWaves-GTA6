@@ -383,7 +383,26 @@ pub fn scan_smart_radio_pool(stations_dir: &Path) -> SmartRadioPool {
     }
 }
 
-/// Resolves `<runner>/scripts/vicewaves_stations` reliably even under shadow-copy plugin loading.
+fn resolve_stations_from_roots(roots: &[PathBuf]) -> Option<PathBuf> {
+    // 1) Primeiro onde ja existe `scripts/vicewaves_stations` ou `scripts/vicewaves.luau`
+    for root in roots {
+        let candidate = root.join("scripts").join("vicewaves_stations");
+        let marker = root.join("scripts").join("vicewaves.luau");
+        if candidate.is_dir() || marker.is_file() {
+            return Some(candidate);
+        }
+    }
+    // 2) Depois qualquer raiz que ja tenha a pasta `scripts`
+    for root in roots {
+        if root.join("scripts").is_dir() {
+            return Some(root.join("scripts").join("vicewaves_stations"));
+        }
+    }
+    None
+}
+
+/// Resolves `<runner>/scripts/vicewaves_stations` reliably even under shadow-copy plugin loading
+/// or Tequila Native (where `exe` lives inside `<root>/native/tequila.exe`).
 pub fn resolve_stations_dir() -> PathBuf {
     if let Ok(env_dir) = std::env::var("VICEWAVES_STATIONS_DIR") {
         let p = PathBuf::from(env_dir);
@@ -391,16 +410,26 @@ pub fn resolve_stations_dir() -> PathBuf {
             return p;
         }
     }
+    let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join("scripts").join("vicewaves_stations");
-            if candidate.exists() || dir.join("scripts").exists() {
-                return candidate;
+            roots.push(dir.to_path_buf());
+            if let Some(parent) = dir.parent() {
+                roots.push(parent.to_path_buf());
             }
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        return cwd.join("scripts").join("vicewaves_stations");
+        roots.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            roots.push(parent.to_path_buf());
+        }
+    }
+    if let Some(found) = resolve_stations_from_roots(&roots) {
+        return found;
+    }
+    if let Some(first) = roots.first() {
+        return first.join("scripts").join("vicewaves_stations");
     }
     PathBuf::from("scripts").join("vicewaves_stations")
 }
@@ -1647,6 +1676,78 @@ fn migrate_shipped_club_rotations(entries: &mut [serde_json::Value]) -> bool {
     changed
 }
 
+/// Migra automaticamente as duas casas de strip padrao para `20_Velvet_VIP` somente quando
+/// a estacao existir em disco e a entrada ainda for exatamente a que o pack instalou.
+fn migrate_strip_clubs_to_velvet(
+    entries: &mut [serde_json::Value],
+    stations_dir: &Path,
+) -> bool {
+    if !stations_dir.join("20_Velvet_VIP").is_dir() {
+        return false;
+    }
+    const JACK_OLD_ROT: &[(&str, f64)] = &[("06_Baile_da_Rua", 14.0), ("09_Balada_VIP", 8.0)];
+    const DELIGHTS_NEW_ROT: &[(&str, f64)] = &[
+        ("01_CDR_2000", 12.0),
+        ("09_Balada_VIP", 10.0),
+        ("04_Afterhours", 8.0),
+    ];
+    const DELIGHTS_OLD_ROT: &[(&str, f64)] = &[
+        ("01_CDR_2000", 12.0),
+        ("10_Forro_e_Sertanejo", 10.0),
+        ("06_Baile_da_Rua", 8.0),
+    ];
+
+    let mut changed = false;
+    for club in entries.iter_mut() {
+        let Some(name) = club.get("name").and_then(|v| v.as_str()).map(str::to_owned) else {
+            continue;
+        };
+        let sid = club
+            .get("station_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let target_mission_track = if name == "Jack of Hearts"
+            && sid == "06_Baile_da_Rua"
+            && club
+                .get("rotation")
+                .map(|r| rotation_matches(r, JACK_OLD_ROT))
+                .unwrap_or(false)
+        {
+            Some("One of the Girls|The Hills|I Wanna Be Yours")
+        } else if name == "Delights Cabaret"
+            && sid == "01_CDR_2000"
+            && club
+                .get("rotation")
+                .map(|r| rotation_matches(r, DELIGHTS_NEW_ROT) || rotation_matches(r, DELIGHTS_OLD_ROT))
+                .unwrap_or(false)
+        {
+            Some("One of the Girls|I Wanna Be Yours|Careless Whisper")
+        } else {
+            None
+        };
+
+        if let Some(mission_track) = target_mission_track {
+            if let Some(obj) = club.as_object_mut() {
+                obj.insert(
+                    "station_id".to_string(),
+                    serde_json::Value::String("20_Velvet_VIP".to_string()),
+                );
+                obj.insert(
+                    "station_name".to_string(),
+                    serde_json::Value::String("Velvet VIP".to_string()),
+                );
+                obj.insert("rotation".to_string(), serde_json::Value::Array(Vec::new()));
+                obj.insert(
+                    "mission_entry_track".to_string(),
+                    serde_json::Value::String(mission_track.to_string()),
+                );
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// Ensures `<stations_dir>/clubs.json` exists (pre-seeded with NINE1NINE) and merges its
 /// entries into `<scripts_dir>/.data/vicewaves.json` (`saved_clubs`) without overwriting
 /// existing `car_only`, `mod_enabled`, `cmd`, or other in-game marked clubs.
@@ -1665,7 +1766,9 @@ pub fn sync_clubs_json(scripts_dir: &Path, stations_dir: &Path) {
     if club_entries.is_empty() {
         return;
     }
-    if migrate_shipped_club_rotations(&mut club_entries) {
+    let migrated = migrate_shipped_club_rotations(&mut club_entries)
+        | migrate_strip_clubs_to_velvet(&mut club_entries, stations_dir);
+    if migrated {
         if let Ok(fixed) = serde_json::to_string_pretty(&club_entries) {
             let _ = write_atomic(&clubs_path, fixed);
         }
@@ -1891,6 +1994,82 @@ mod tests {
         assert_eq!(entries[1]["rotation"][0]["station_id"], "10_Forro_e_Sertanejo");
         // segunda passada nao muda mais nada
         assert!(!migrate_shipped_club_rotations(&mut entries));
+    }
+
+    #[test]
+    fn strip_clubs_migrate_to_velvet_vip_only_when_installed_and_unmodified() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vicewaves_velvet_migration_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let mk_entries = || {
+            vec![
+                serde_json::json!({
+                    "name": "Jack of Hearts",
+                    "station_id": "06_Baile_da_Rua",
+                    "station_name": "Baile da Rua",
+                    "mission_entry_track": "FE!N|FEIN|The Hills",
+                    "rotation": [
+                        { "station_id": "06_Baile_da_Rua", "mins": 14.0 },
+                        { "station_id": "09_Balada_VIP", "mins": 8.0 }
+                    ]
+                }),
+                serde_json::json!({
+                    "name": "Delights Cabaret",
+                    "station_id": "01_CDR_2000",
+                    "station_name": "CD-R 2000",
+                    "mission_entry_track": "",
+                    "rotation": [
+                        { "station_id": "01_CDR_2000", "mins": 12.0 },
+                        { "station_id": "09_Balada_VIP", "mins": 10.0 },
+                        { "station_id": "04_Afterhours", "mins": 8.0 }
+                    ]
+                }),
+                serde_json::json!({
+                    "name": "Delights Cabaret",
+                    "station_id": "01_CDR_2000",
+                    "station_name": "CD-R 2000",
+                    "mission_entry_track": "Custom",
+                    "rotation": [{ "station_id": "05_Brasilidades_FM", "mins": 20.0 }]
+                }),
+            ]
+        };
+
+        // 1. Sem a pasta 20_Velvet_VIP, nao migra nada.
+        let mut entries = mk_entries();
+        assert!(!migrate_strip_clubs_to_velvet(&mut entries, &tmp));
+        assert_eq!(entries[0]["station_id"], "06_Baile_da_Rua");
+        assert_eq!(entries[1]["station_id"], "01_CDR_2000");
+
+        // 2. Com 20_Velvet_VIP instalada, migra apenas as entradas padrao e preserva edicao manual.
+        fs::create_dir_all(tmp.join("20_Velvet_VIP")).unwrap();
+        assert!(migrate_strip_clubs_to_velvet(&mut entries, &tmp));
+        assert_eq!(entries[0]["station_id"], "20_Velvet_VIP");
+        assert_eq!(entries[0]["station_name"], "Velvet VIP");
+        assert_eq!(entries[0]["rotation"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            entries[0]["mission_entry_track"],
+            "One of the Girls|The Hills|I Wanna Be Yours"
+        );
+        assert_eq!(entries[1]["station_id"], "20_Velvet_VIP");
+        assert_eq!(entries[1]["station_name"], "Velvet VIP");
+        assert_eq!(entries[1]["rotation"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            entries[1]["mission_entry_track"],
+            "One of the Girls|I Wanna Be Yours|Careless Whisper"
+        );
+        // Edicao customizada do jogador permanece intacta.
+        assert_eq!(entries[2]["station_id"], "01_CDR_2000");
+        assert_eq!(entries[2]["mission_entry_track"], "Custom");
+        assert_eq!(entries[2]["rotation"][0]["station_id"], "05_Brasilidades_FM");
+
+        // 3. Segunda passada nao altera nada.
+        assert!(!migrate_strip_clubs_to_velvet(&mut entries, &tmp));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2192,5 +2371,30 @@ mod tests {
         assert!(!cfg.is_rare_model("0x1A2B3C"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_stations_finds_parent_root_for_tequila_native() {
+        let root = std::env::temp_dir().join(format!(
+            "vw_tequila_layout_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let native_dir = root.join("native");
+        let real_scripts = root.join("scripts");
+        let real_stations = real_scripts.join("vicewaves_stations");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&native_dir).unwrap();
+        fs::create_dir_all(&real_stations).unwrap();
+        // Mesmo se `native/scripts` vazio existir por engano, prefere a raiz real com `vicewaves_stations`
+        fs::create_dir_all(native_dir.join("scripts")).unwrap();
+
+        let got = resolve_stations_from_roots(&[native_dir.clone(), root.clone()]);
+        assert_eq!(got, Some(real_stations));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

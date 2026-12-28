@@ -129,7 +129,7 @@ type WheelSlotBinding = {
 
 local GRID_COLS = 6
 local MAX_VISIBLE_ROWS = 1
-local WHEEL_SLOT_ORDER: { number } = { 20, 19, 18, 17, 16, 15, 14, 13, 12, 10, 9, 8, 7, 6, 5, 4 }
+local WHEEL_SLOT_ORDER: { number } = { 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 21 }
 local WHEEL_PUBLISH_MIN_SLOT = 99
 local MAX_WHEEL_STATIONS = if vise.storage.get("wheel_mode") == "todas" or vise.storage.get("wheel_mode") == "mundo"
 	then #WHEEL_SLOT_ORDER
@@ -568,85 +568,12 @@ local last_seen_toast_gen = 0
 local manual_toast_allow_timer = 0.0
 
 local STOCK_RADIO_CANDIDATES: { string } = {
-	"radio_wktt",
-	"radio_worldwide",
-	"radio_worldwide_fm",
-	"radio_worldwidefm",
-	"radio_afrobank",
-	"radio_afrobank_fm",
-	"radio_afro_bank",
-	"radio_backcountry",
-	"radio_back_country",
-	"radio_backcountry_radio",
-	"radio_circoloco",
-	"radio_circo_loco",
-	"radio_circoloco_records",
-	"radio_cocoteo",
-	"radio_cocoteo_fm",
-	"radio_dirtysouth",
-	"radio_dirty_south",
-	"radio_dirty_south_classics",
-	"radio_emotion",
-	"radio_emotion_983",
-	"radio_emotion983",
-	"radio_emotion_98_3",
-	"radio_flash",
-	"radio_flash_fm",
-	"radio_flashfm",
-	"radio_gloriana",
-	"radio_gloriana_blues",
-	"radio_glorianablues",
-	"radio_honey",
-	"radio_honey_fm",
-	"radio_honeyfm",
-	"radio_kaleidoscope",
-	"radio_kaleidoscope_fm",
-	"radio_leonida_jazz",
-	"radio_leonidajazz",
-	"radio_jazz",
-	"radio_la_ola",
-	"radio_laola",
-	"radio_ola",
-	"radio_on_u",
-	"radio_onu",
-	"radio_on_u_sound",
-	"radio_onusound",
-	"radio_stockyard",
-	"radio_stockyard_fm",
-	"radio_symphony",
-	"radio_symphony_fm",
-	"radio_the_chamber",
-	"radio_chamber",
-	"radio_thechamber",
-	"radio_chamber_1066",
-	"radio_the_wipe",
-	"radio_wipe",
-	"radio_thewipe",
-	"radio_vrock",
-	"radio_v_rock",
-	"radio_vrock_fm",
-	"radio_vice_city_fm",
-	"radio_vicecity_fm",
-	"radio_vicecityfm",
-	"radio_vice_city",
-	"radio_vicecity",
-	"radio_vcrr",
-	"radio_vice_city_rap",
-	"radio_vicecityrap",
-	"radio_rap",
-	"radio_vault",
-	"radio_the_vault",
-	"radio_thevault",
-	"radio_sniper",
-	"radio_la_perle",
-	"radio_laperle",
-	"radio_mudclub",
-	"radio_mud_club",
-	"radio_thrillbilly",
-	"radio_talk_01",
-	"radio_talk_02",
-	"radio_talk_wktt",
-	"radio_talk_wipe",
+	"radio_afrobank_fm", "radio_back_country", "radio_the_chamber", "radio_circoloco",
+	"radio_cocoteo_fm", "radio_dirty_south_classics", "radio_emotion", "radio_flash_fm",
+	"radio_gloriana_blues", "radio_honey_fm", "radio_kaleidoscope_fm", "radio_leonida_jazz_radio",
+	"radio_la_ola", "radio_on_u", "radio_stockyard_fm", "radio_symphony_fm",
+	"radio_the_wipe", "radio_vcrr", "radio_vice_city_fm", "radio_v_rock",
+	"radio_wktt", "radio_wwfm",
 }
 local stock_radio_by_hash: { [number]: string }? = nil
 local wheel_by_slot: { [number]: WheelSlotBinding } = {}
@@ -706,8 +633,7 @@ local FRONTEND_RADIO_DISABLED_FLAG = 3
 local active_song_key_hash = 0
 local active_artist_key_hash = 0
 local logged_text_key_once = false
-local last_native_song_label = ""
-local last_native_artist_label = ""
+local native_label = { song = "", artist = "", hash = -1 }
 
 local bridge_info: any = nil
 do
@@ -843,6 +769,74 @@ local function emit_cmd(payload: { [string]: any })
 	if not delivered then
 		pcall(vise.storage.set, "cmd", payload)
 	end
+end
+
+function Guard.unbind_all_pics(g: any)
+	emit_cmd({ action = "set_wheel_meta", pic_binds = {} })
+	if type(g) == "table" and type(g.picture_bind) == "function" then
+		local done: { [string]: boolean } = {}
+		if type(Guard.pic_bound) == "table" then
+			for _, name in pairs(Guard.pic_bound) do
+				if type(name) == "string" and not done[name] then
+					done[name] = true
+					pcall(g.picture_bind, vise.mm3_64(name), nil)
+				end
+			end
+		end
+		for _, b in pairs(wheel_by_slot) do
+			if b.stock_name ~= nil then
+				local name = WHEEL_PICTURE_NAME_FIX[b.stock_name] or b.stock_name
+				if not done[name] then
+					done[name] = true
+					pcall(g.picture_bind, vise.mm3_64(name), nil)
+				end
+			end
+		end
+	end
+	Guard.pic_bound = {}
+	Guard.pic_win_center = -1
+	Guard.pic_bound_n = 0
+end
+function Guard.sync_pic_window(g: any, center: number?, force: boolean?): number
+	local pairs_hex: { string } = {}
+	local cands: { WheelSlotBinding } = {}
+	for _, b in pairs(wheel_by_slot) do
+		if b.pic_key ~= nil and b.stock_name ~= nil then
+			local pname = WHEEL_PICTURE_NAME_FIX[b.stock_name :: string] or (b.stock_name :: string)
+			table.insert(pairs_hex, vise.mm3_64(pname) .. "=" .. tostring(b.pic_key))
+			table.insert(cands, b)
+		end
+	end
+	table.sort(cands, function(a, b)
+		return a.wheel_pos < b.wheel_pos
+	end)
+	emit_cmd({ action = "set_wheel_meta", pic_binds = pairs_hex })
+	if type(g) == "table" and type(g.picture_bind) == "function" then
+		local want: { [number]: WheelSlotBinding } = {}
+		for i = 1, math.min(16, #cands) do
+			local b = cands[i]
+			want[b.slot] = b
+		end
+		if type(Guard.pic_bound) ~= "table" then
+			Guard.pic_bound = {}
+		end
+		for sl, name in pairs(Guard.pic_bound) do
+			if want[sl] == nil then
+				pcall(g.picture_bind, vise.mm3_64(name), nil)
+				Guard.pic_bound[sl] = nil
+			end
+		end
+		for sl, b in pairs(want) do
+			local pname = WHEEL_PICTURE_NAME_FIX[b.stock_name :: string] or (b.stock_name :: string)
+			if Guard.pic_bound[sl] ~= pname or force then
+				if bind_wheel_picture(g, b.stock_name :: string, b.pic_key) then
+					Guard.pic_bound[sl] = pname
+				end
+			end
+		end
+	end
+	Guard.pic_bound_n = #pairs_hex
+	return #pairs_hex
 end
 
 Guard.voices = vise.storage.get("som_por_carro") == true -- [V] no F3: cada carro com seu som
@@ -1632,6 +1626,7 @@ local function try_setup_native_wheel(dt: number)
 				Guard.pic_retry_left = (Guard.pic_retry_left or 1) - 1
 				local g_r: any = (vise :: any).gameui
 				local missing = 0
+				local reloaded_any = false
 				if type(g_r) == "table" and (type(g_r.picture_rgba) == "function" or type(g_r.picture_load) == "function") then
 					for _, binding in pairs(wheel_by_slot) do
 						if binding.pic_key == nil and binding.stock_name ~= nil then
@@ -1647,13 +1642,14 @@ local function try_setup_native_wheel(dt: number)
 								local pk = load_wheel_pic(g_r, binding.wheel_pos, tidx)
 								if pk ~= nil then
 									binding.pic_key = pk
-									if type(g_r.picture_bind) == "function" then
-										bind_wheel_picture(g_r, binding.stock_name, pk)
-									end
+									reloaded_any = true
 									missing -= 1
 								end
 							end
 						end
+					end
+					if reloaded_any then
+						Guard.sync_pic_window(g_r, nil, true)
 					end
 				end
 				if missing == 0 then
@@ -1722,6 +1718,7 @@ local function try_setup_native_wheel(dt: number)
 		wheel_wait(string.format("jogo liberou so %d radios (precisa 22 para usar os slots 17-20)", unlocked))
 		return
 	end
+	Guard.wheel_total = unlocked
 
 	local wheel_picks: { { st: StationSummary, tile_idx: number } } = {}
 	local picked_ids: { [string]: boolean } = {}
@@ -1779,6 +1776,7 @@ local function try_setup_native_wheel(dt: number)
 	local lookup = ensure_stock_hash_table()
 	local registered_any = false
 	local added_this_pass = false
+	local ok_pics, ok_labels, added_n = 0, 0, 0
 	if not wheel_stock_logged then
 		wheel_stock_logged = true
 		local parts: { string } = {}
@@ -1786,7 +1784,7 @@ local function try_setup_native_wheel(dt: number)
 			local ok_n, h = pcall(vise.native.call, "AUDIO::GET_RADIO_STATION_NAME", "i32->u32", s)
 			local hn = if ok_n and type(h) == "number" then h else 0
 			table.insert(parts, string.format("%d=%s(0x%08X)", s, (if hn ~= 0 then lookup[hn] else nil) or "?", hn))
-			if #parts == 6 or s == unlocked - 1 then
+			if #parts == 11 or s == unlocked - 1 then
 				vise.log("ViceWaves wheel: vagas originais " .. table.concat(parts, " "))
 				table.clear(parts)
 			end
@@ -1797,9 +1795,6 @@ local function try_setup_native_wheel(dt: number)
 		local tile_idx = pick.tile_idx
 		local slot = wheel_slot_at(i)
 		if wheel_by_slot[slot] == nil and not wheel_slot_refused[slot] then
-			if slot >= WHEEL_PUBLISH_MIN_SLOT then
-				vise.log(string.format("ViceWaves wheel: tentando vaga %d com '%s' (%d de %d)", slot, st.name, i, #wheel_picks))
-			end
 			local ok_h, stock_hash = pcall(vise.native.call, "AUDIO::GET_RADIO_STATION_NAME", "i32->u32", slot)
 			local hash_num = if ok_h and type(stock_hash) == "number" then stock_hash else 0
 			local stock_name = if hash_num ~= 0 then lookup[hash_num] else nil
@@ -1815,9 +1810,9 @@ local function try_setup_native_wheel(dt: number)
 			if ok_add and type(id_or_false) == "number" then
 				registered_any = true
 				added_this_pass = true
-				local bound_pic = false
-				if pic_key ~= nil and stock_name ~= nil and type(g.picture_bind) == "function" then
-					bound_pic = bind_wheel_picture(g, stock_name, pic_key)
+				added_n += 1
+				if pic_key ~= nil then
+					ok_pics += 1
 				end
 
 				local relabeled = false
@@ -1830,6 +1825,9 @@ local function try_setup_native_wheel(dt: number)
 						make_nul_buf(st.name)
 					)
 					relabeled = ok_lbl and lbl_res == true
+					if relabeled then
+						ok_labels += 1
+					end
 				end
 
 				local binding: WheelSlotBinding = {
@@ -1859,16 +1857,16 @@ local function try_setup_native_wheel(dt: number)
 						progress = done_n / math.max(1, #wheel_picks),
 					})
 				end
-				vise.log(string.format(
-					"ViceWaves wheel: [slot %d] '%s' -> id=%d hash=0x%08X stock=%s tile=%s label=%s",
-					slot,
-					st.name,
-					id_or_false,
-					hash_num,
-					stock_name or "?",
-					tostring(bound_pic),
-					tostring(relabeled)
-				))
+				if pic_key == nil or not relabeled or stock_name == nil then
+					vise.log(string.format(
+						"ViceWaves wheel: [slot %d] '%s' aviso stock=%s pic=%s label=%s",
+						slot,
+						st.name,
+						stock_name or "?",
+						tostring(pic_key ~= nil),
+						tostring(relabeled)
+					))
+				end
 			else
 				wheel_slot_refused[slot] = true
 				vise.log(string.format(
@@ -1901,6 +1899,13 @@ local function try_setup_native_wheel(dt: number)
 
 	if registered_any then
 		wheel_setup_done = true
+		local bound_n = Guard.sync_pic_window(g, nil, true)
+		if added_n > 0 then
+			vise.log(string.format(
+				"ViceWaves wheel: %d estacoes prontas (%d capas carregadas, %d ativas na janela, centro=%d, rotulos=%d)",
+				added_n, ok_pics, bound_n, Guard.pic_win_center or 12, ok_labels
+			))
+		end
 		if wheel_rebuild_on_foot then
 			wheel_rebuild_on_foot = false
 			vise.storage.set("wheel_reload_toast", false)
@@ -1961,9 +1966,7 @@ local function apply_binding_visuals(g: any, binding: WheelSlotBinding, st: Stat
 	local pic_key = load_wheel_pic(g, binding.wheel_pos, station_index_zero_based(st.id))
 	if pic_key ~= nil then
 		binding.pic_key = pic_key
-		if binding.stock_name ~= nil and type(g.picture_bind) == "function" then
-			bind_wheel_picture(g, binding.stock_name, pic_key)
-		end
+		Guard.sync_pic_window(g, binding.slot, true)
 		if binding.vise_id > 0 and type(g.radio) == "table" and type(g.radio.tile_set) == "function" then
 			pcall(g.radio.tile_set, binding.vise_id, pic_key)
 		end
@@ -3096,12 +3099,22 @@ local function sync_native_wheel_track_labels()
 
 	local song_txt = string.upper(raw_song)
 	local artist_txt = string.upper(raw_artist)
+	local active_h = 0
+	if mod_enabled and state.active_station ~= nil then
+		for _, b in pairs(wheel_by_slot) do
+			if b.station_id == state.active_station and b.stock_hash ~= 0 then
+				active_h = b.stock_hash
+				break
+			end
+		end
+	end
 
-	if song_txt == last_native_song_label and artist_txt == last_native_artist_label then
+	if song_txt == native_label.song and artist_txt == native_label.artist and active_h == native_label.hash then
 		return
 	end
-	last_native_song_label = song_txt
-	last_native_artist_label = artist_txt
+	native_label.song = song_txt
+	native_label.artist = artist_txt
+	native_label.hash = active_h
 
 	local g: any = (vise :: any).gameui
 	local has_tk = type(g) == "table" and type(g.text_key) == "function"
@@ -3118,6 +3131,10 @@ local function sync_native_wheel_track_labels()
 	active_song_key_hash = 0
 	active_artist_key_hash = 0
 
+	if active_h == 0 then
+		song_txt = ""
+		artist_txt = ""
+	end
 	if has_tk and song_txt ~= "" then
 		local ok_s, h_s = pcall(g.text_key, song_txt)
 		if ok_s and type(h_s) == "number" and h_s ~= 0 then
@@ -3142,6 +3159,7 @@ local function sync_native_wheel_track_labels()
 
 	emit_cmd({
 		action = "set_wheel_meta",
+		active_hash = active_h,
 		song_hash = active_song_key_hash,
 		artist_hash = active_artist_key_hash,
 	})
@@ -3182,13 +3200,8 @@ local function teardown_native_wheel()
 		if binding.stock_hash ~= 0 then
 			pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "u32->b", binding.stock_hash)
 		end
-		-- picture_bind(asset, nil) tira a nossa capa e a vaga volta a mostrar a capa original.
-		-- A imagem continua carregada para religar na hora.
-		if binding.stock_name ~= nil and type(g) == "table" and type(g.picture_bind) == "function" then
-			local name = WHEEL_PICTURE_NAME_FIX[binding.stock_name] or binding.stock_name
-			pcall(g.picture_bind, vise.mm3_64(name), nil)
-		end
 	end
+	Guard.unbind_all_pics(g)
 end
 
 -- Ligar: nomes e capas do mod voltam por cima das mesmas vagas, na hora.
@@ -3200,9 +3213,6 @@ local function restore_native_wheel_labels()
 			local pic_key = load_wheel_pic(g, binding.wheel_pos, station_index_zero_based(binding.station_id))
 			if pic_key ~= nil then
 				binding.pic_key = pic_key
-				if binding.stock_name ~= nil and type(g.picture_bind) == "function" then
-					bind_wheel_picture(g, binding.stock_name, pic_key)
-				end
 			end
 		end
 		if binding.stock_hash ~= 0 then
@@ -3211,6 +3221,7 @@ local function restore_native_wheel_labels()
 		end
 	end
 	if #hashes > 0 then
+		Guard.sync_pic_window(g, nil, true)
 		emit_cmd({ action = "set_wheel_meta", hashes = hashes })
 	elseif MAX_WHEEL_STATIONS > 0 then
 		wheel_setup_done = false
@@ -6937,8 +6948,7 @@ end
 			elseif modo == "quatro" then 4
 			else 0
 		local g: any = (vise :: any).gameui
-		-- Sempre desliga todos os slots antes de remontar o modo escolhido; as texturas
-		-- `vw_slot_1..16` ficam estacionadas na tabela de 16 vagas e sao sobrescritas in-place.
+		Guard.unbind_all_pics(g)
 		for i = 1, #WHEEL_SLOT_ORDER do
 			local sl = wheel_slot_at(i)
 			local b = wheel_by_slot[sl]
@@ -6946,9 +6956,6 @@ end
 				if b.stock_hash ~= 0 then
 					pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "u32->b", b.stock_hash)
 					wheel_by_hash[b.stock_hash] = nil
-				end
-				if b.stock_name ~= nil and type(g) == "table" and type(g.picture_bind) == "function" then
-					pcall(g.picture_bind, vise.mm3_64(WHEEL_PICTURE_NAME_FIX[b.stock_name] or b.stock_name), nil)
 				end
 				wheel_by_slot[sl] = nil
 			end
@@ -7249,21 +7256,17 @@ vise.ui.on_hud(function()
 	end
 end)
 
--- Pausa do jogo enquanto o F3 esta aberto
--- O mundo desacelera para 1% (SET_TIME_SCALE 0 trava o jogo: o proprio VISE documenta o piso de
--- 0.01) e os controles de acao ficam desligados, para cliques e teclas do F3 nao baterem no jogo.
--- So mexemos no que ligamos: fechou o F3 (ou o mod descarregou), volta a 1.0.
+-- Pausa do jogo com F3 aberto (SET_TIME_SCALE 0.01; volta a 1.0 ao fechar/descarregar)
 local GAME_PAUSE_SCALE = 0.01
 local game_paused_by_us = false
 
--- Controles de acao do jogo (hashes do build 1.0.2.1, os mesmos que o kit de UI do VISE bloqueia).
 local PAUSE_BLOCK_CONTROLS: { number } = {
-	0x4CF871D0, 0x972F8D1E, 0xAC4BD4F1, -- celular, roda de personagem, roda de menu
-	0x07CE1E61, 0xF84FA74F, 0xB2F377E8, 0xE30CD707, -- atacar, mirar, corpo a corpo, recarregar
-	0x9469BE68, 0xD0842EDF, 0xF78D7337, 0xCEE12B50, -- sacar arma, trocar arma, habilidade
-	0xD9D0E1C0, 0x8FFC75D6, 0xDE794E3E, 0xDB096B85, 0x06052D11, -- pular, correr, cobertura, agachar, mergulho
-	0xCEFD9220, 0xFEFAB9B4, 0x63A0D258, 0x65D24C98, 0x889A626F, -- entrar/sair do carro, buzina, freio de mao, arma do veiculo
-	0x7DCA9C75, 0xB73BCA77, 0xF19BE385, 0xF6BB7378, 0x424BD2D2, -- falar, contexto, interagir
+	0x4CF871D0, 0x972F8D1E, 0xAC4BD4F1,
+	0x07CE1E61, 0xF84FA74F, 0xB2F377E8, 0xE30CD707,
+	0x9469BE68, 0xD0842EDF, 0xF78D7337, 0xCEE12B50,
+	0xD9D0E1C0, 0x8FFC75D6, 0xDE794E3E, 0xDB096B85, 0x06052D11,
+	0xCEFD9220, 0xFEFAB9B4, 0x63A0D258, 0x65D24C98, 0x889A626F,
+	0x7DCA9C75, 0xB73BCA77, 0xF19BE385, 0xF6BB7378, 0x424BD2D2,
 }
 
 local function set_game_time_scale(scale: number): boolean
@@ -7391,8 +7394,6 @@ vise.on_unload(function(reason: string)
 		set_world_emitter_mute(false)
 		release_entity_radios(true)
 		pcall(neighbor_stop_now)
-		-- O plugin continua carregado: tira dele os nomes e vagas antes de libera-los aqui, para a
-		-- roda do jogo nunca consultar um texto que ja nao existe.
 		emit_cmd({ action = "set_wheel_meta", hashes = {}, song_hash = 0, artist_hash = 0 })
 		local g: any = (vise :: any).gameui
 		if type(g) == "table" and type(g.text_key_release) == "function" then
@@ -7405,10 +7406,8 @@ vise.on_unload(function(reason: string)
 				active_artist_key_hash = 0
 			end
 		end
+		Guard.unbind_all_pics(g)
 		for _, binding in pairs(wheel_by_slot) do
-			if binding.stock_name ~= nil and type(g) == "table" and type(g.picture_bind) == "function" then
-				pcall(g.picture_bind, vise.mm3_64(WHEEL_PICTURE_NAME_FIX[binding.stock_name] or binding.stock_name), nil)
-			end
 			if binding.vise_id > 0 and type(g) == "table" and type(g.radio) == "table" and type(g.radio.station_remove) == "function" then
 				pcall(g.radio.station_remove, binding.vise_id)
 			end
@@ -7429,4 +7428,4 @@ vise.on_unload(function(reason: string)
 	end
 end)
 
-vise.log("ViceWaves v0.8.4 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.8.5 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

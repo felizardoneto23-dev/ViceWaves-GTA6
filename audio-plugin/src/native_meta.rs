@@ -16,7 +16,7 @@
 //! is verified before writing a single instruction. On any mismatch or non-1.0.2.1 build, the
 //! hooks remain cleanly disabled and all original bytes are restored on plugin shutdown.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -116,6 +116,13 @@ const RVA_HEAT_HAZE_CALL: usize = 0x017B_DFB2;
 const EXPECTED_HEAT_HAZE_CALL: [u8; 5] = [0xE8, 0xB9, 0xFF, 0x12, 0x01];
 const RVA_HEAT_HAZE_RENDER_FN: usize = 0x028E_DF70;
 const RVA_HEAT_HAZE_SKIP_RT_PTR: usize = 0x0A95_8670;
+const RVA_UI_PIC_RESOLVE: usize = 0x0403_7A10;
+const RVA_UI_PIC_GATE1: usize = 0x013B_8A20;
+const RVA_UI_PIC_GATE2: usize = 0x015B_E960;
+const PROLOGUE_OFF_UI_PIC_RESOLVE: usize = 0x12;
+const PROLOGUE_OFF_UI_PIC_GATE1: usize = 0x19;
+const PROLOGUE_OFF_UI_PIC_GATE2: usize = 0x11;
+const MAX_WHEEL_PIC_OVERRIDES: usize = 64;
 const EXPECTED_BINK_OPEN_WRAPPER_PROLOGUE: [u8; 16] = [
     0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28,
 ];
@@ -565,6 +572,8 @@ enum ClubLook {
     CyanMagentaSplit = 5,
     GoldCrimsonVip = 6,
     MikuSignature = 7,
+    VelvetRoseSplit = 8,
+    VelvetVioletRose = 9,
 }
 
 impl ClubLook {
@@ -578,6 +587,8 @@ impl ClubLook {
             5 => ClubLook::CyanMagentaSplit,
             6 => ClubLook::GoldCrimsonVip,
             7 => ClubLook::MikuSignature,
+            8 => ClubLook::VelvetRoseSplit,
+            9 => ClubLook::VelvetVioletRose,
             _ => ClubLook::EmeraldIceSplit,
         }
     }
@@ -642,6 +653,18 @@ fn club_look_colors(look: ClubLook) -> ClubLookColors {
             stage: (0.0, 0.82, 1.0),
             entrance: [(0.0, 1.0, 0.82), (0.0, 0.78, 1.0), (1.0, 0.08, 0.58)],
         },
+        ClubLook::VelvetRoseSplit => ClubLookColors {
+            left: (0.95, 0.04, 0.16),
+            right: (0.88, 0.08, 0.44),
+            stage: (1.0, 0.18, 0.24),
+            entrance: [(0.95, 0.04, 0.16), (0.88, 0.08, 0.44), (0.72, 0.03, 0.18)],
+        },
+        ClubLook::VelvetVioletRose => ClubLookColors {
+            left: (0.56, 0.05, 0.68),
+            right: (0.96, 0.05, 0.24),
+            stage: (0.86, 0.08, 0.42),
+            entrance: [(0.56, 0.05, 0.68), (0.86, 0.08, 0.42), (0.96, 0.05, 0.24)],
+        },
     }
 }
 
@@ -697,6 +720,14 @@ fn select_club_look(
                     ];
                     FUNK[idx % FUNK.len()]
                 }
+            } else if station_vibe == 5 {
+                const VELVET_AUTO: [ClubLook; 4] = [
+                    ClubLook::AllCrimson,
+                    ClubLook::VelvetRoseSplit,
+                    ClubLook::GoldCrimsonVip,
+                    ClubLook::VelvetVioletRose,
+                ];
+                VELVET_AUTO[idx % VELVET_AUTO.len()]
             } else if station_vibe == 2 {
                 const VIP_AUTO: [ClubLook; 5] = [
                     ClubLook::EmeraldIceSplit,
@@ -1315,7 +1346,7 @@ fn resolve_active_club_video_theme(
                 return track_cue as usize;
             }
             match look {
-                ClubLook::AllCrimson => 0,
+                ClubLook::AllCrimson | ClubLook::VelvetRoseSplit | ClubLook::VelvetVioletRose => 0,
                 ClubLook::AllTurquoise => {
                     if track_seq % 2 == 0 {
                         0
@@ -1805,13 +1836,15 @@ pub fn latest_any_world_emitter() -> Option<ObservedWorldEmitter> {
     t.get_any(now)
 }
 
-/// ViceWaves wheel slot hashes (up to 16). Defaults: the 4 published slots (WKTT, V-Rock,
+/// ViceWaves wheel slot hashes (up to 24). Defaults: the 4 published slots (WKTT, V-Rock,
 /// Vice City FM, VCRR); the script sends the full list once the wheel is set up.
-static WHEEL_HASHES: [AtomicU32; 16] = [
+static WHEEL_HASHES: [AtomicU32; 24] = [
     AtomicU32::new(0x8AA1_5692),
     AtomicU32::new(0xC93A_6878),
     AtomicU32::new(0xF7AA_5DA0),
     AtomicU32::new(0xA7E5_57A1),
+    AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
+    AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
     AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
     AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
     AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
@@ -1929,6 +1962,71 @@ static GENRE_SITE_ADDRS: [AtomicU64; 3] = [
 static MUSIC_SITE_ADDRS: [AtomicU64; 2] = [
     AtomicU64::new(0), AtomicU64::new(0),
 ];
+static WHEEL_PIC_COUNT: AtomicUsize = AtomicUsize::new(0);
+static WHEEL_PIC_ASSETS: [AtomicU64; MAX_WHEEL_PIC_OVERRIDES] =
+    [const { AtomicU64::new(0) }; MAX_WHEEL_PIC_OVERRIDES];
+static WHEEL_PIC_TARGETS: [AtomicU64; MAX_WHEEL_PIC_OVERRIDES] =
+    [const { AtomicU64::new(0) }; MAX_WHEEL_PIC_OVERRIDES];
+
+pub fn set_wheel_pic_overrides(pairs: &[(u64, u64)]) {
+    let mut valid = [(0u64, 0u64); MAX_WHEEL_PIC_OVERRIDES];
+    let mut n = 0usize;
+    for &(asset, pic) in pairs {
+        if asset != 0 && pic != 0 && n < MAX_WHEEL_PIC_OVERRIDES {
+            valid[n] = (asset, pic);
+            n += 1;
+        }
+    }
+    // Shrink count first if decreasing so readers never inspect cleared slots.
+    let prev = WHEEL_PIC_COUNT.load(Ordering::Acquire);
+    if n < prev {
+        WHEEL_PIC_COUNT.store(n, Ordering::Release);
+    }
+    for i in 0..n {
+        WHEEL_PIC_TARGETS[i].store(valid[i].1, Ordering::Release);
+        WHEEL_PIC_ASSETS[i].store(valid[i].0, Ordering::Release);
+    }
+    for i in n..prev.min(MAX_WHEEL_PIC_OVERRIDES) {
+        WHEEL_PIC_ASSETS[i].store(0, Ordering::Release);
+        WHEEL_PIC_TARGETS[i].store(0, Ordering::Release);
+    }
+    WHEEL_PIC_COUNT.store(n, Ordering::Release);
+}
+
+#[inline]
+pub fn lookup_wheel_pic_override(asset_key: u64) -> u64 {
+    let n = WHEEL_PIC_COUNT.load(Ordering::Acquire).min(MAX_WHEEL_PIC_OVERRIDES);
+    if n == 0 || asset_key == 0 {
+        return 0;
+    }
+    for i in 0..n {
+        if WHEEL_PIC_ASSETS[i].load(Ordering::Acquire) == asset_key {
+            return WHEEL_PIC_TARGETS[i].load(Ordering::Acquire);
+        }
+    }
+    0
+}
+
+pub fn parse_wheel_pic_binds(entries: &[String]) -> Vec<(u64, u64)> {
+    let mut out = Vec::with_capacity(entries.len().min(MAX_WHEEL_PIC_OVERRIDES));
+    for entry in entries {
+        if out.len() >= MAX_WHEEL_PIC_OVERRIDES {
+            break;
+        }
+        let Some((lhs, rhs)) = entry.split_once('=') else {
+            continue;
+        };
+        let a_str = lhs.trim().trim_start_matches("0x").trim_start_matches("0X");
+        let p_str = rhs.trim().trim_start_matches("0x").trim_start_matches("0X");
+        if let (Ok(asset), Ok(pic)) = (u64::from_str_radix(a_str, 16), u64::from_str_radix(p_str, 16))
+        {
+            if asset != 0 && pic != 0 {
+                out.push((asset, pic));
+            }
+        }
+    }
+    out
+}
 
 pub fn set_wheel_hashes(hashes: &[u32]) {
     for (i, slot) in WHEEL_HASHES.iter().enumerate() {
@@ -2000,6 +2098,13 @@ mod win64 {
     const MEM_RESERVE: u32 = 0x2000;
     const MEM_RELEASE: u32 = 0x8000;
     const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+
+    static UI_PIC_RESOLVE_SLOT: AtomicU64 = AtomicU64::new(0);
+    static UI_PIC_RESOLVE_ORIG: AtomicU64 = AtomicU64::new(0);
+    static UI_PIC_GATE1_SLOT: AtomicU64 = AtomicU64::new(0);
+    static UI_PIC_GATE1_ORIG: AtomicU64 = AtomicU64::new(0);
+    static UI_PIC_GATE2_SLOT: AtomicU64 = AtomicU64::new(0);
+    static UI_PIC_GATE2_ORIG: AtomicU64 = AtomicU64::new(0);
 
     type GetStationFn = unsafe extern "C" fn(*mut u32, *const ScrGuid);
     type QueryLabelFn = unsafe extern "C" fn(*const ScrGuid) -> u32;
@@ -3902,6 +4007,162 @@ mod win64 {
         orig(rcx, rdx, r8)
     }
 
+    unsafe extern "C" fn hook_ui_pic_resolve(
+        a1: usize,
+        a2: usize,
+        mut asset_key: u64,
+        a4: usize,
+    ) -> usize {
+        let mapped = lookup_wheel_pic_override(asset_key);
+        if mapped != 0 {
+            asset_key = mapped;
+        }
+        let orig: unsafe extern "C" fn(usize, usize, u64, usize) -> usize =
+            std::mem::transmute(UI_PIC_RESOLVE_ORIG.load(Ordering::Acquire) as usize);
+        orig(a1, a2, asset_key, a4)
+    }
+
+    unsafe extern "C" fn hook_ui_pic_gate1(obj: *const u64) -> u8 {
+        if WHEEL_PIC_COUNT.load(Ordering::Acquire) > 0 && (obj as usize) >= 0x1_0000 {
+            let key = *obj.add(1);
+            if lookup_wheel_pic_override(key) != 0 {
+                return 1;
+            }
+        }
+        let orig: unsafe extern "C" fn(*const u64) -> u8 =
+            std::mem::transmute(UI_PIC_GATE1_ORIG.load(Ordering::Acquire) as usize);
+        orig(obj)
+    }
+
+    unsafe extern "C" fn hook_ui_pic_gate2(out_wh: *mut f32, mut asset_key: u64) {
+        let mapped = lookup_wheel_pic_override(asset_key);
+        if mapped != 0 {
+            asset_key = mapped;
+        }
+        let orig: unsafe extern "C" fn(*mut f32, u64) =
+            std::mem::transmute(UI_PIC_GATE2_ORIG.load(Ordering::Acquire) as usize);
+        orig(out_wh, asset_key)
+    }
+
+    pub(super) unsafe fn resolve_vise_jmp_ptr_slot(
+        func_addr: usize,
+        prologue_off: usize,
+    ) -> Option<usize> {
+        let sites = if prologue_off != 0 {
+            [Some(func_addr.wrapping_add(prologue_off)), Some(func_addr)]
+        } else {
+            [Some(func_addr), None]
+        };
+        for site in sites.into_iter().flatten() {
+            if site < 0x1_0000 {
+                continue;
+            }
+            let b = std::slice::from_raw_parts(site as *const u8, 6);
+            if b[0] == 0xE9 {
+                let disp = i32::from_le_bytes([b[1], b[2], b[3], b[4]]) as isize;
+                let Some(relay_i) = (site as isize).checked_add(5).and_then(|v| v.checked_add(disp))
+                else {
+                    continue;
+                };
+                let relay = relay_i as usize;
+                if relay < 0x1_0000 {
+                    continue;
+                }
+                let rb = std::slice::from_raw_parts(relay as *const u8, 0x3A);
+                if rb[0] == 0xFF && rb[1] == 0x25 {
+                    let pdisp = i32::from_le_bytes([rb[2], rb[3], rb[4], rb[5]]) as isize;
+                    let Some(slot1_i) =
+                        (relay as isize).checked_add(6).and_then(|v| v.checked_add(pdisp))
+                    else {
+                        continue;
+                    };
+                    let slot1 = slot1_i as usize;
+                    if slot1 < 0x1_0000 {
+                        continue;
+                    }
+                    if pdisp != 0 {
+                        let hop2 = *(slot1 as *const usize);
+                        if hop2 >= 0x1_0000 {
+                            let hb = std::slice::from_raw_parts(hop2 as *const u8, 6);
+                            if hb[0] == 0xFF && hb[1] == 0x25 {
+                                let pdisp2 =
+                                    i32::from_le_bytes([hb[2], hb[3], hb[4], hb[5]]) as isize;
+                                if let Some(slot2_i) =
+                                    (hop2 as isize).checked_add(6).and_then(|v| v.checked_add(pdisp2))
+                                {
+                                    let slot2 = slot2_i as usize;
+                                    if slot2 >= 0x1_0000 {
+                                        return Some(slot2);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return Some(slot1);
+                }
+                for i in 0..=0x34 {
+                    if rb[i..i + 6] == [0xFF, 0x25, 0x00, 0x00, 0x00, 0x00] {
+                        return Some(relay + i + 6);
+                    }
+                }
+            } else if b[0] == 0xFF && b[1] == 0x25 {
+                let pdisp = i32::from_le_bytes([b[2], b[3], b[4], b[5]]) as isize;
+                if let Some(slot_i) =
+                    (site as isize).checked_add(6).and_then(|v| v.checked_add(pdisp))
+                {
+                    let slot = slot_i as usize;
+                    if slot >= 0x1_0000 {
+                        return Some(slot);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    unsafe fn chain_vise_ptr_hook(
+        func_addr: usize,
+        prologue_off: usize,
+        hook_addr: usize,
+        slot_store: &AtomicU64,
+        orig_store: &AtomicU64,
+    ) -> bool {
+        let Some(slot) = resolve_vise_jmp_ptr_slot(func_addr, prologue_off) else {
+            return false;
+        };
+        let orig = *(slot as *const u64);
+        if orig < 0x1_0000 || orig == hook_addr as u64 {
+            return false;
+        }
+        orig_store.store(orig, Ordering::Release);
+        let mut old_prot: u32 = 0;
+        if VirtualProtect(slot as *mut c_void, 8, PAGE_EXECUTE_READWRITE, &mut old_prot) != 0 {
+            *(slot as *mut u64) = hook_addr as u64;
+            let mut dummy: u32 = 0;
+            let _ = VirtualProtect(slot as *mut c_void, 8, old_prot, &mut dummy);
+            let _ = FlushInstructionCache(GetCurrentProcess(), slot as *const c_void, 8);
+            slot_store.store(slot as u64, Ordering::Release);
+            true
+        } else {
+            orig_store.store(0, Ordering::Release);
+            false
+        }
+    }
+
+    unsafe fn unchain_vise_ptr_hook(slot_store: &AtomicU64, orig_store: &AtomicU64) {
+        let slot = slot_store.swap(0, Ordering::AcqRel) as usize;
+        let orig = orig_store.swap(0, Ordering::AcqRel);
+        if slot != 0 && orig != 0 {
+            let mut old_prot: u32 = 0;
+            if VirtualProtect(slot as *mut c_void, 8, PAGE_EXECUTE_READWRITE, &mut old_prot) != 0 {
+                *(slot as *mut u64) = orig;
+                let mut dummy: u32 = 0;
+                let _ = VirtualProtect(slot as *mut c_void, 8, old_prot, &mut dummy);
+                let _ = FlushInstructionCache(GetCurrentProcess(), slot as *const c_void, 8);
+            }
+        }
+    }
+
     pub fn install(base_address: u64, image_size: u64, coff_timestamp: u32) -> Result<String, String> {
         if INSTALLED.load(Ordering::Acquire) {
             return Ok("ja ativo".into());
@@ -3940,6 +4201,7 @@ mod win64 {
         let mut club_lights_patched: usize = 0;
         let mut club_video_patched: usize = 0;
         let mut heat_haze_patched: usize = 0;
+        let mut pic_binds_patched: usize = 0;
         let mut voice_patched: usize = 0;
 
         unsafe {
@@ -4504,11 +4766,39 @@ mod win64 {
                 }
             }
 
+            if chain_vise_ptr_hook(
+                base + RVA_UI_PIC_RESOLVE,
+                PROLOGUE_OFF_UI_PIC_RESOLVE,
+                hook_ui_pic_resolve as *const () as usize,
+                &UI_PIC_RESOLVE_SLOT,
+                &UI_PIC_RESOLVE_ORIG,
+            ) {
+                pic_binds_patched += 1;
+            }
+            if chain_vise_ptr_hook(
+                base + RVA_UI_PIC_GATE1,
+                PROLOGUE_OFF_UI_PIC_GATE1,
+                hook_ui_pic_gate1 as *const () as usize,
+                &UI_PIC_GATE1_SLOT,
+                &UI_PIC_GATE1_ORIG,
+            ) {
+                pic_binds_patched += 1;
+            }
+            if chain_vise_ptr_hook(
+                base + RVA_UI_PIC_GATE2,
+                PROLOGUE_OFF_UI_PIC_GATE2,
+                hook_ui_pic_gate2 as *const () as usize,
+                &UI_PIC_GATE2_SLOT,
+                &UI_PIC_GATE2_ORIG,
+            ) {
+                pic_binds_patched += 1;
+            }
+
             let _ = FlushInstructionCache(GetCurrentProcess(), page, 4096);
             INSTALLED.store(true, Ordering::Release);
         }
         Ok(format!(
-            "vol_db={}, emitter_mute={}/{}, radio_voices={}/{}, dance_hooks={}/21, club_lights={}/7, club_video={}/3, heat_haze={}/1",
+            "vol_db={}, emitter_mute={}/{}, radio_voices={}/{}, dance_hooks={}/21, club_lights={}/7, club_video={}/3, heat_haze={}/1, pic_binds={}/3",
             vol_patched,
             if emitter_update_patched { emitter_voice_patched } else { 0 },
             EMITTER_VOICE_SITES.len(),
@@ -4517,7 +4807,8 @@ mod win64 {
             genre_patched,
             club_lights_patched,
             club_video_patched,
-            heat_haze_patched
+            heat_haze_patched,
+            pic_binds_patched
         ))
     }
 
@@ -4527,7 +4818,11 @@ mod win64 {
         }
         MUTE_STOCK_RADIO.store(false, Ordering::Release);
         MUTE_WORLD_EMITTERS.store(false, Ordering::Release);
+        set_wheel_pic_overrides(&[]);
         unsafe {
+            unchain_vise_ptr_hook(&UI_PIC_RESOLVE_SLOT, &UI_PIC_RESOLVE_ORIG);
+            unchain_vise_ptr_hook(&UI_PIC_GATE1_SLOT, &UI_PIC_GATE1_ORIG);
+            unchain_vise_ptr_hook(&UI_PIC_GATE2_SLOT, &UI_PIC_GATE2_ORIG);
             restore_17_bytes(SONG_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize);
             restore_17_bytes(ARTIST_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize);
             restore_17_bytes(GENRE_TARGET_ADDR.swap(0, Ordering::AcqRel) as usize);
@@ -4910,6 +5205,20 @@ mod tests {
         assert_ne!(l0, l1);
         assert_ne!(l1, l2);
 
+        // Velvet VIP sensual palette (vibe=5): strictly crimson/rose/gold/violet, never green/cyan/Miku
+        for seq in 0..8 {
+            let vl = select_club_look(1, 5, 0, seq, false, 0.0);
+            assert!(matches!(
+                vl,
+                ClubLook::AllCrimson
+                    | ClubLook::VelvetRoseSplit
+                    | ClubLook::GoldCrimsonVip
+                    | ClubLook::VelvetVioletRose
+            ));
+            let c = club_look_colors(vl);
+            assert!(c.left.0 >= 0.5 && c.right.0 >= 0.85);
+        }
+
         // Monochrome immersion: AllEmerald keeps left, right, and stage green
         let em_l = compute_club_light_override(1, 23, ClubLook::AllEmerald, ClubLook::AllEmerald, 1.0, -686.5, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.2, 0.0, 0.3, 1.0).unwrap();
         let em_r = compute_club_light_override(1, 23, ClubLook::AllEmerald, ClubLook::AllEmerald, 1.0, -675.0, 499.0, 6.0, 0.4, 0.1, 1.0, 100.0, 2, 0.2, 0.0, 0.3, 1.0).unwrap();
@@ -5119,5 +5428,105 @@ mod tests {
             &patched[WX_CLOUD_MAP_B_OFF + 4..],
             &orig[WX_CLOUD_MAP_B_OFF + 4..]
         );
+    }
+
+    #[test]
+    fn wheel_hashes_accepts_twenty_stations() {
+        let hashes: Vec<u32> = (1..=20).map(|i| 0x1000_0000 + i).collect();
+        set_wheel_hashes(&hashes);
+        for &h in &hashes[16..20] {
+            assert!(is_our_station_hash(h));
+        }
+        assert!(!is_our_station_hash(0x1000_0099));
+        // Restore defaults so other tests remain unaffected.
+        set_wheel_hashes(&[0x8AA1_5692, 0xC93A_6878, 0xF7AA_5DA0, 0xA7E5_57A1]);
+    }
+
+    #[test]
+    fn wheel_pic_overrides_handle_twenty_two_simultaneous_stations() {
+        let pairs: Vec<(u64, u64)> = (1..=22)
+            .map(|i| (0xA000_0000_0000_0000u64 + i, 0xB000_0000_0000_0000u64 + i))
+            .collect();
+        set_wheel_pic_overrides(&pairs);
+        for &(asset, pic) in &pairs {
+            assert_eq!(lookup_wheel_pic_override(asset), pic);
+        }
+        assert_eq!(lookup_wheel_pic_override(0xDEAD_BEEF), 0);
+
+        set_wheel_pic_overrides(&pairs[..4]);
+        for &(asset, pic) in &pairs[..4] {
+            assert_eq!(lookup_wheel_pic_override(asset), pic);
+        }
+        for &(asset, _) in &pairs[4..] {
+            assert_eq!(lookup_wheel_pic_override(asset), 0);
+        }
+
+        set_wheel_pic_overrides(&[]);
+        assert_eq!(lookup_wheel_pic_override(pairs[0].0), 0);
+    }
+
+    #[test]
+    fn parse_wheel_pic_binds_handles_hex_and_invalid_entries() {
+        let entries = vec![
+            "0x1111222233334444=0x5555666677778888".to_string(),
+            " 0XABCD = 0xEF01 ".to_string(),
+            "invalid".to_string(),
+            "0x0=0x123".to_string(),
+            "0x123=0x0".to_string(),
+            "0xZZ=0x1".to_string(),
+        ];
+        let parsed = parse_wheel_pic_binds(&entries);
+        assert_eq!(
+            parsed,
+            vec![
+                (0x1111_2222_3333_4444, 0x5555_6666_7777_8888),
+                (0xABCD, 0xEF01),
+            ]
+        );
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn resolve_vise_jmp_ptr_slot_handles_mid_prologue_and_two_hop_relays() {
+        // 1. Mid-prologue inline detour (+0x12 E9 -> 12-byte unwind stub -> FF 25 00 00 00 00 <u64>)
+        let mut arena = vec![0x90u8; 512];
+        let base_ptr = arena.as_mut_ptr() as usize;
+        let func_addr = base_ptr;
+        let stub_addr = base_ptr + 128;
+        let rel = (stub_addr as isize - (func_addr + 0x12 + 5) as isize) as i32;
+        arena[0x12] = 0xE9;
+        arena[0x13..0x17].copy_from_slice(&rel.to_le_bytes());
+        // 12-byte unwind (`mov rcx, rdi; add rsp, 0x58; pop ...`) + `FF 25 00 00 00 00` + 8-byte target
+        let unwind: [u8; 12] = [0x48, 0x89, 0xF9, 0x48, 0x83, 0xC4, 0x58, 0x5B, 0x5F, 0x5E, 0x41, 0x5E];
+        arena[128..140].copy_from_slice(&unwind);
+        arena[140..146].copy_from_slice(&[0xFF, 0x25, 0x00, 0x00, 0x00, 0x00]);
+        arena[146..154].copy_from_slice(&0x1234_5678_9ABC_DEF0u64.to_le_bytes());
+
+        let found_mid = unsafe { win64::resolve_vise_jmp_ptr_slot(func_addr, 0x12) };
+        assert_eq!(found_mid, Some(base_ptr + 146));
+
+        // 2. Two-hop thunk relay (offset-0 E9 -> FF 25 disp32 -> VISE 2-page relay FF 25 FA 0F 00 00 -> +0x1000)
+        let mut arena2 = vec![0u8; 0x2000];
+        let b2 = arena2.as_mut_ptr() as usize;
+        let fn2 = b2;
+        let teq_thunk = b2 + 0x40;
+        let teq_slot = b2 + 0x80;
+        let vise_relay = b2 + 0x200;
+        let vise_slot = vise_relay + 0x1000;
+
+        let rel2 = (teq_thunk as isize - (fn2 + 5) as isize) as i32;
+        arena2[0] = 0xE9;
+        arena2[1..5].copy_from_slice(&rel2.to_le_bytes());
+
+        let disp1 = (teq_slot as isize - (teq_thunk + 6) as isize) as i32;
+        arena2[0x40..0x42].copy_from_slice(&[0xFF, 0x25]);
+        arena2[0x42..0x46].copy_from_slice(&disp1.to_le_bytes());
+        arena2[0x80..0x88].copy_from_slice(&(vise_relay as u64).to_le_bytes());
+
+        arena2[0x200..0x206].copy_from_slice(&[0xFF, 0x25, 0xFA, 0x0F, 0x00, 0x00]);
+        arena2[0x1200..0x1208].copy_from_slice(&0xCAFE_BABE_1122_3344u64.to_le_bytes());
+
+        let found_2hop = unsafe { win64::resolve_vise_jmp_ptr_slot(fn2, 0x12) };
+        assert_eq!(found_2hop, Some(vise_slot));
     }
 }

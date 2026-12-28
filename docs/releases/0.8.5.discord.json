@@ -1,0 +1,32 @@
+{
+  "atualizacoes": {
+    "embeds": [
+      {
+        "title": "ViceWaves v0.8.5 — 22 Capas Simultâneas na Roda, Rótulo Exato & Suporte ao Tequila!",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.8.5",
+        "color": 2278750,
+        "description": "Correção completa da roda nativa de rádios para exibir **todas as 17..22 estações com capa ao mesmo tempo**, fim do vazamento de nome de música entre estações e suporte oficial ao **Tequila**!",
+        "fields": [
+          {
+            "name": "📻 Roda nativa completa (até 22 capas ao mesmo tempo)",
+            "value": "• Eliminado o limite antigo de 16 capas simultâneas: **Rock FM**, **Sinfonia do Abismo** e todas as demais rádios agora aparecem juntas com capa real nos modos **Todas** e **Ao Vivo**.\n• Mapeadas as 22 vagas originais contínuas (sem a `LJR` sobrando no meio das suas rádios).\n• Corrigido o nome da música/artista na roda para aparecer apenas na estação sintonizada."
+          },
+          {
+            "name": "🍹 Suporte ao Tequila + Iluminação Velvet Cabaret",
+            "value": "• O plugin, o `Instalar_ViceWaves.bat` e o `Atualizar_ViceWaves.bat` agora reconhecem automaticamente pastas do **Tequila** (`tequila.exe`), além de VODKA, Vodka Continued, LMB e PengVIn (Linux).\n• Nova paleta **Velvet Cabaret** (tons carmim, rosa-magenta e violeta) nos cabarés."
+          },
+          {
+            "name": "🔄 Como atualizar",
+            "value": "• **Windows:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`**.\n• **Linux (PengVIn):** rode `curl -sSfL https://raw.githubusercontent.com/felizardoneto23-dev/ViceWaves-GTA6/main/instalar-linux.sh | bash`.\n• O **Pack Completo v0.8.2** (Rock FM, 1.178 faixas, 5,39 GB) **não mudou** — **não precisa baixar as músicas de novo!**"
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.8.5 • GTA VI (Windows + Linux/PengVIn)"
+        }
+      }
+    ]
+  },
+  "anuncios": {
+    "content": "📻 **ViceWaves v0.8.5 saiu!**\n• **Todas as 17..22 capas na roda ao mesmo tempo** (Rock FM, Sinfonia do Abismo e todas as outras juntas nos modos **Todas** e **Ao Vivo**, sem buraco da LJR!).\n• **Rótulo de música/artista corrigido** na roda nativa + **suporte automático ao Tequila**!\n\n🪟 **Windows:** feche o jogo e dê duplo clique em **`Atualizar_ViceWaves.bat`**.\n🐧 **Linux (PengVIn):** guia em <#1586788393164079194>.\n🎵 **Pack Completo v0.8.2** não mudou — não precisa baixar de novo!\n📜 Detalhes: <#1582455447854514176>"
+  }
+}
