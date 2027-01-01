@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.8.6)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.8.7)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA, Vodka Continued, Tequila, LMB no Windows ou PengVIn no Linux / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> - **Windows:** não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.8.6-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> - **Windows:** não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.8.7-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 > - **Linux (PengVIn):** use o instalador de 1 comando na seção **[Instalação no Linux (PengVIn)](#-instalação-no-linux-pengvin)** logo abaixo.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
@@ -21,7 +21,7 @@
 - **VISE v0.5.0+** já instalado na pasta do VODKA / Vodka Continued / Tequila (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`, `vodka-continued.exe` ou `tequila.exe`). No **LMB**, instale o VISE pela parte de **Mods** do `larp-launcher.exe`
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.8.6-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.8.7-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA, Vodka Continued ou LMB sozinho (ou abre uma janela para você escolher a pasta onde está o `vodka.exe`, `vodka-continued.exe` ou `larp-launcher.exe`). Se achar mais de um, pergunta em qual instalar.
@@ -144,6 +144,16 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.8.7 — Rádios Ao Vivo Corrigidas & FMs de Cada Região
+
+- **Rádios Ao Vivo que ficavam só no chiado:** a **Metropolitana FM** e a **SBS PopAsia** usam um tipo de áudio que o mod não reconhecia. Agora tocam.
+- **Troca automática:** se o endereço de uma rádio Ao Vivo não vira som, o mod passa para o endereço reserva, quando existe, e anota o motivo no `vise.log`.
+- **+15 FMs conhecidas de cada região, com locutor (44 Ao Vivo no total):** Band FM, Kiss FM, Nova Brasil e Transcontinental (São Paulo), Rádio Globo (Rio), Itatiaia, Jovem Pan BH e Liberdade (Minas), Piatã e Bahia FM (Salvador), Clube FM (Recife), Jangadeiro (Fortaleza), Massa FM (Curitiba), Liberal (Belém) e Difusora (Manaus).
+- **"Com locutor"** aparece embaixo do nome das FMs que têm locutor e programação.
+- **Capas novas:** 15 rádios do mod ganharam capa com identidade própria. Quem já tem o mod continua com as capas atuais.
 
 ---
 
