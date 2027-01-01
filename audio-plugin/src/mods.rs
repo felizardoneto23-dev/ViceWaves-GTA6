@@ -131,7 +131,7 @@ const KNOWN: &[Known] = &[
         tag: "CAVALO",
         title: "Cavalo",
         short: "Chame, monte e galope.",
-        full: "Chame o cavalo com LB + cima e monte com Y. Com LB + baixo ele segue você a pé. No teclado: H, F e J.",
+        full: "Chame o cavalo com LB + direita e monte com Y. Com LB + apertar o analógico direito ele segue você a pé. No teclado: H, F e J.",
     },
     Known {
         scripts: "gta5cars",
