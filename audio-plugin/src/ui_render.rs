@@ -1222,7 +1222,7 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
         c.stroke_rounded_rect(rx, sum_y, HERO_RIGHT_W, 96.0, 11.0, 1.0, Rgba(255, 255, 255, 22));
         let active_str = format!("{} de {} módulos ativos", args.extras_active_count, args.extras_total);
         c.draw_text(&f.semibold, 17.0, rx + 18.0, sum_y + 30.0, &active_str, HERO_WHITE);
-        c.draw_text(&f.regular, 13.5, rx + 18.0, sum_y + 54.0, "Setas navegam • Enter / A alterna o módulo.", HERO_MUTED);
+        c.draw_text(&f.regular, 13.5, rx + 18.0, sum_y + 54.0, &format!("{} navegam • {} alterna o módulo.", hint_key("Setas"), hint_key("Enter")), HERO_MUTED);
         c.draw_text(&f.regular, 13.5, rx + 18.0, sum_y + 74.0, "No jogo: F6 Clima • Shift+F6 Hora do Dia.", HERO_MUTED);
 
         let cx = HERO_PAD;
@@ -1234,7 +1234,7 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
 
         let rt = format!("Extras & Mods ({})", args.extras_total);
         let tw = c.draw_text(&f.semibold, 15.0, cx, 286.0, &rt, HERO_WHITE);
-        c.draw_text(&f.regular, 14.0, cx + tw + 12.0, 286.0, "Escolha um módulo e aperte Enter (ou a tecla dele) para alternar.", HERO_MUTED);
+        c.draw_text(&f.regular, 14.0, cx + tw + 12.0, 286.0, &format!("Escolha um módulo e aperte {} para alternar.", hint_key("Enter")), HERO_MUTED);
         return c.data;
     }
     let four = !matches!(args.wheel_mode, "todas" | "original" | "mundo");
@@ -1276,12 +1276,12 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
         c.draw_text(&f.regular, 15.0, mx, HERO_TOP + 94.0, &a, HERO_MUTED);
     } else {
         let (big, small) = if args.mod_enabled {
-            ("Escolha uma rádio", "Setas para andar, Enter para tocar.")
+            ("Escolha uma rádio", format!("{} para andar, {} para tocar.", hint_key("Setas"), hint_key("Enter")))
         } else {
-            ("Tocam as rádios do jogo", "Aperte L para ligar o ViceWaves.")
+            ("Tocam as rádios do jogo", "Aperte L para ligar o ViceWaves.".to_string())
         };
         c.draw_text(&f.semibold, 26.0, mx, HERO_TOP + 45.0, big, HERO_WHITE);
-        c.draw_text(&f.regular, 15.0, mx, HERO_TOP + 72.0, small, HERO_MUTED);
+        c.draw_text(&f.regular, 15.0, mx, HERO_TOP + 72.0, &small, HERO_MUTED);
     }
 
     // As 4 do carro so existem no modo "4 radios": nos outros confundiam, porque 1 a 4 nao agem.
