@@ -12,6 +12,7 @@
 
 pub mod bridge;
 mod live_covers;
+mod mods;
 mod carros;
 mod forecast;
 mod regions;

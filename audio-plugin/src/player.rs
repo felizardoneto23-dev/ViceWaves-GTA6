@@ -18,7 +18,7 @@ use crate::ui_render::{
     render_extra_card, render_footer, render_header, render_live_cover_art, render_slot_modal,
     render_tile_card, render_toast, render_wheel_tile, ExtraCardRenderArgs, FooterRenderArgs,
     HeaderRenderArgs, HeroSlot, SlotModalItem, SlotModalRenderArgs, TileRenderArgs,
-    ToastRenderArgs, EXTRAS_ITEMS, TILE_DIM,
+    ExtraSpec, ToastRenderArgs, EXTRAS_ITEMS, EXTRAS_PER_PAGE, TILE_DIM,
 };
 use image::RgbaImage;
 use crate::decode::MusicFile;
@@ -3889,6 +3889,10 @@ pub enum PlayerCmd {
         #[serde(default)]
         mute_world_emitters: Option<bool>,
     },
+    /// Liga ou desliga um mod da aba Extras (posicao na lista `mod_cards`).
+    ToggleMod {
+        idx: usize,
+    },
     ShowToast {
         title: String,
         subtitle: String,
@@ -4097,6 +4101,9 @@ struct EngineState {
     wheel_slots: Vec<String>,
     f3_section: String,
     extras_idx: usize,
+    /// Outros mods instalados (lidos ao abrir a aba) e os plugins que o jogo carregou ao abrir.
+    mod_cards: Vec<crate::mods::ModCard>,
+    loaded_mod_plugins: Vec<String>,
     ui_wx_boost: bool,
     ui_storm_sky: bool,
     ui_no_heat_haze: bool,
@@ -4283,6 +4290,8 @@ impl EngineState {
         let track_energy = crate::mood::start_energy_scan(stations_dir.clone(), radio_paths);
         let heard_dir = stations_dir.clone();
 
+        let loaded_mod_plugins = crate::mods::loaded_plugins(&scripts_dir);
+        let mod_cards = crate::mods::scan(&scripts_dir, &loaded_mod_plugins);
         let mut engine = Self {
             track_energy,
             scripts_dir,
@@ -4355,6 +4364,8 @@ impl EngineState {
             wheel_slots: default_wheel_slots,
             f3_section: "radio".to_string(),
             extras_idx: 0,
+            mod_cards,
+            loaded_mod_plugins,
             ui_wx_boost: true,
             ui_storm_sky: true,
             ui_no_heat_haze: true,
@@ -7434,26 +7445,49 @@ impl EngineState {
                     "no_rumble" => ("mid", "Sem tremor"),
                     _ => ("off", "Desligado"),
                 },
-                _ => match self.ui_smart_trunk_mode.as_str() {
+                6 => match self.ui_smart_trunk_mode.as_str() {
                     "auto" => ("on", "Automático"),
                     "manual" => ("mid", "Manual"),
                     _ => ("off", "Desligado"),
                 },
+                _ => self
+                    .mod_cards
+                    .get(i - EXTRAS_ITEMS.len())
+                    .map(|m| (m.tone, m.status))
+                    .unwrap_or(("off", "Desligado")),
             }
         };
-        let extras_active_count = (0..EXTRAS_ITEMS.len())
-            .filter(|&i| extra_status(i).0 != "off")
-            .count();
-        let ex_idx = self.extras_idx.min(EXTRAS_ITEMS.len() - 1);
-        let ex_spec = &EXTRAS_ITEMS[ex_idx];
+        let extra_spec = |i: usize| -> ExtraSpec<'_> {
+            match i.checked_sub(EXTRAS_ITEMS.len()).and_then(|m| self.mod_cards.get(m)) {
+                Some(m) => ExtraSpec {
+                    key: "",
+                    art: m.art,
+                    tag: m.tag,
+                    title: &m.title,
+                    short_desc: &m.short,
+                    full_desc: &m.full,
+                    accent_hex: "#ff2a6d",
+                },
+                None => {
+                    let e = &EXTRAS_ITEMS[i.min(EXTRAS_ITEMS.len() - 1)];
+                    ExtraSpec { ..*e }
+                }
+            }
+        };
+        let extras_total = EXTRAS_ITEMS.len() + self.mod_cards.len();
+        let extras_active_count = (0..EXTRAS_ITEMS.len()).filter(|&i| extra_status(i).0 != "off").count()
+            + self.mod_cards.iter().filter(|m| m.enabled).count();
+        let ex_idx = self.extras_idx.min(extras_total - 1);
+        let ex_spec = extra_spec(ex_idx);
         let (ex_tone, ex_status) = extra_status(ex_idx);
         {
             let active_st = self.active_station_idx.and_then(|i| self.stations.get(i));
             let active_id = active_st.map(|s| s.id.as_str()).unwrap_or("");
             let header_key = format!(
-                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 self.f3_section,
                 ex_idx,
+                extras_total,
                 extras_active_count,
                 ex_tone,
                 ex_status,
@@ -7500,12 +7534,14 @@ impl EngineState {
                 let rgba = render_header(&HeaderRenderArgs {
                     f3_section: &self.f3_section,
                     extras_active_count,
+                    extras_total,
                     selected_extra_key: ex_spec.key,
                     selected_extra_title: ex_spec.title,
                     selected_extra_desc: ex_spec.full_desc,
                     selected_extra_status: ex_status,
                     selected_extra_tone: ex_tone,
                     selected_extra_accent: ex_spec.accent_hex,
+                    selected_extra_art: ex_spec.art,
                     mod_enabled: self.mod_enabled,
                     car_only: self.car_only,
                     mission_original_sound: self.mission_original_sound,
@@ -7533,22 +7569,28 @@ impl EngineState {
             }
         }
 
-        // 2. Station Tile cards (dynamic window of up to 12 slots) OR Extras cards (slots 0..7)
+        // 2. Station Tile cards (dynamic window of up to 12 slots) OR Extras cards (slots 0..6, so a pagina na tela)
         if self.f3_section == "extras" {
-            for i in 0..EXTRAS_ITEMS.len().min(MAX_TILE_SLOTS) {
+            let page = ex_idx / EXTRAS_PER_PAGE;
+            for slot in 0..EXTRAS_PER_PAGE {
+                let i = page * EXTRAS_PER_PAGE + slot;
+                if i >= extras_total {
+                    break;
+                }
                 let (tone, status) = extra_status(i);
-                let tile_key = format!("extra|{}|{}|{}|{}", self.cover_epoch, i, tone, status);
-                if tile_key != self.last_tile_keys[i] {
-                    let rgba = render_extra_card(&ExtraCardRenderArgs {
-                        spec: &EXTRAS_ITEMS[i],
-                        tone,
-                        status,
-                    });
-                    let _ = write_tile_surface(i, &rgba);
-                    self.last_tile_keys[i] = tile_key;
+                let spec = extra_spec(i);
+                let tile_key = format!("extra|{}|{}|{}|{}|{}", self.cover_epoch, i, spec.title, tone, status);
+                if tile_key != self.last_tile_keys[slot] {
+                    let rgba = render_extra_card(&ExtraCardRenderArgs { spec: &spec, tone, status });
+                    let _ = write_tile_surface(slot, &rgba);
+                    self.last_tile_keys[slot] = tile_key;
                 }
             }
+            crate::bridge::EXTRAS_TOTAL.store(extras_total, std::sync::atomic::Ordering::Release);
+            crate::bridge::EXTRAS_PAGE.store(page, std::sync::atomic::Ordering::Release);
         } else {
+        // Nenhuma pagina de Extras pintada: o Luau espera a proxima em vez de mostrar capa de radio.
+        crate::bridge::EXTRAS_PAGE.store(usize::MAX, std::sync::atomic::Ordering::Release);
         let shown = stations_shown_in_mode(&self.wheel_mode, self.stations.iter().map(|s| s.is_live));
         let st_cats: Vec<&str> = shown.iter().map(|&i| self.stations[i].category.as_str()).collect();
         let window: Vec<(usize, usize)> = compute_visible_tile_slots(
@@ -8260,6 +8302,20 @@ impl EngineState {
                     native_meta::set_mute_world_emitters(mw);
                 }
             }
+            PlayerCmd::ToggleMod { idx } => {
+                if let Some(card) = self.mod_cards.get(idx).cloned() {
+                    let result = crate::mods::set_enabled(&self.scripts_dir, &card, !card.enabled);
+                    self.mod_cards = crate::mods::scan(&self.scripts_dir, &self.loaded_mod_plugins);
+                    let (msg, accent) = match result {
+                        Ok(()) => (
+                            self.mod_cards.get(idx).map(|m| m.status).unwrap_or("").to_string(),
+                            if card.enabled { "#94a3b8" } else { "#22c55e" },
+                        ),
+                        Err(e) => (format!("Não deu para mudar: {e}"), "#f59e0b"),
+                    };
+                    self.render_custom_toast_p(&card.title, &msg, Some(accent), None);
+                }
+            }
             PlayerCmd::ShowToast {
                 title,
                 subtitle,
@@ -8296,10 +8352,13 @@ impl EngineState {
                     self.wheel_mode = wm;
                 }
                 if let Some(sec) = f3_section {
+                    if sec == "extras" && self.f3_section != "extras" {
+                        self.mod_cards = crate::mods::scan(&self.scripts_dir, &self.loaded_mod_plugins);
+                    }
                     self.f3_section = if sec == "extras" { "extras".to_string() } else { "radio".to_string() };
                 }
                 if let Some(ei) = extras_idx {
-                    self.extras_idx = ei.min(EXTRAS_ITEMS.len() - 1);
+                    self.extras_idx = ei.min(EXTRAS_ITEMS.len() + self.mod_cards.len() - 1);
                 }
                 if let Some(v) = wx_boost {
                     self.ui_wx_boost = v;

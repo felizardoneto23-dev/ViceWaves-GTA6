@@ -48,8 +48,27 @@ jobs:
           $t = $t -replace 'ViceWaves-v\d+\.\d+\.\d+-windows-x64\.zip', "ViceWaves-v$env:VERSAO-windows-x64.zip"
           $t = $t -replace '_\(v\d+\.\d+\.\d+\)-', "_(v$env:VERSAO)-"
           [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding $false))
+      - name: Conferir a sintaxe do script Luau
+        run: |
+          gh release download -R luau-lang/luau -p luau-windows.zip -D $env:RUNNER_TEMP
+          Expand-Archive "$env:RUNNER_TEMP\luau-windows.zip" "$env:RUNNER_TEMP\luau"
+          & "$env:RUNNER_TEMP\luau\luau-compile.exe" --null luau\vicewaves.luau
+          if ($LASTEXITCODE -ne 0) { throw "erro de sintaxe no vicewaves.luau" }
+          if ((Get-Item luau\vicewaves.luau).Length -gt 262144) { throw "vicewaves.luau passou do limite do VISE" }
       - name: Testar, compilar e empacotar
         run: .\tools\build-release.ps1 -Version $env:VERSAO
+      - name: Desenhar a previa do painel
+        if: ${{ !inputs.publicar }}
+        working-directory: audio-plugin
+        run: |
+          $env:VICEWAVES_PREVIEW_DIR = Join-Path $env:RUNNER_TEMP "previa"
+          cargo test --lib previa_do_painel -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw "a previa falhou" }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.publicar }}
+        with:
+          name: previa
+          path: ${{ runner.temp }}/previa/*.png
       - name: Testar o atualizador como um jogador
         run: .\tools\testar-atualizador.ps1 -Version $env:VERSAO
       - uses: actions/upload-artifact@v4

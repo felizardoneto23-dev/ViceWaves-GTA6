@@ -1115,13 +1115,15 @@ local function sync_one_ui_surface(from_hud: boolean?)
 	end
 
 	if f3_section == "extras" then
-		for i = 1, 7 do
+		if Guard.ep ~= extras_scroll then return end
+		for i = 1, GRID_COLS do
 			local eg = extra_tile_gens[i] or 0
 			local ex = tile_canvases[i - 1]
-			if eg > 0 and (ex == nil or ex.gen ~= eg or ex.station_id ~= ("__extra_" .. i)) then
+			local tag = "__extra_" .. (extras_scroll * GRID_COLS + i)
+			if eg > 0 and (ex == nil or ex.gen ~= eg or ex.station_id ~= tag) then
 				local u = upload_rgba_surface(ex, tiles_tbl[i], dim, dim, eg, "extra", from_hud)
 				if u ~= nil and u ~= ex then
-					u.station_id = "__extra_" .. i
+					u.station_id = tag
 					tile_canvases[i - 1] = u
 				end
 				return
@@ -1222,6 +1224,8 @@ local function apply_wire_state(raw: string)
 	state.ui_scale = math.clamp(tonumber(kv["US"] or "") or 1, 0.85, 2)
 	Guard.tile_px = tonumber(kv["TP"] or "") or 236
 	state.modal_gen = tonumber(kv["MG"] or "") or state.modal_gen
+	Guard.ec = tonumber(kv["EC"] or "") or 7
+	Guard.ep = tonumber(kv["EP"] or "") or 0
 	local eg_s = kv["EG"]
 	if type(eg_s) == "string" and eg_s ~= "" then
 		local i = 0
@@ -6724,7 +6728,26 @@ local function toggle_extra(idx: number)
 			pcall(vise.events.emit, "vicewaves:smart_trunk", { mode = smart_trunk_mode })
 		end
 		emit_cmd({ action = "show_toast", title = "Smart Trunk [U]", subtitle = if smart_trunk_mode == "auto" then "Automatico: organiza ao abrir e ao guardar" elseif smart_trunk_mode == "manual" then "Manual: aperte A/Shift atras do carro" else "Desligado", accent = if smart_trunk_mode == "auto" then "#10b981" elseif smart_trunk_mode == "manual" then "#3b82f6" else "#94a3b8" })
+	else
+		emit_cmd({ action = "toggle_mod", idx = idx - 8 })
 	end
+	emit_ui_state()
+end
+
+function Guard.extra_keys(): boolean
+	for i, k in { "K", "N", "H", "P", "T", "E", "U" } do
+		if key_pressed(k) then
+			toggle_extra(i)
+			return true
+		end
+	end
+	return false
+end
+
+function Guard.pick_extra(i: number)
+	local n = Guard.ec or 7
+	extras_idx = if i < 1 then n elseif i > n then 1 else i
+	extras_scroll = (extras_idx - 1) // GRID_COLS
 	emit_ui_state()
 end
 
@@ -6760,6 +6783,7 @@ end
 	if key_pressed("TAB") or pad_pressed("DPAD_UP") then
 		f3_section = if f3_section == "radio" then "extras" else "radio"
 		extras_scroll = 0
+		extras_idx = 1
 		if f3_section == "extras" and vise.events and vise.events.emit then
 			pcall(vise.events.emit, "vicewaves:smart_trunk", { action = "query" })
 		end
@@ -6769,26 +6793,14 @@ end
 
 	if f3_section == "extras" then
 		if key_pressed("LEFT") or pad_pressed("DPAD_LEFT") then
-			extras_idx = if extras_idx > 1 then extras_idx - 1 else 7
-			extras_scroll = math.floor((extras_idx - 1) / GRID_COLS)
-			emit_ui_state()
+			Guard.pick_extra(extras_idx - 1)
 		elseif key_pressed("RIGHT") or pad_pressed("DPAD_RIGHT") then
-			extras_idx = if extras_idx < 7 then extras_idx + 1 else 1
-			extras_scroll = math.floor((extras_idx - 1) / GRID_COLS)
-			emit_ui_state()
-		elseif pad_pressed("LB") or pad_pressed("RB") then
-			extras_scroll = if extras_scroll == 0 then 1 else 0
-			extras_idx = if extras_scroll == 0 then 1 else 7
-			emit_ui_state()
+			Guard.pick_extra(extras_idx + 1)
+		elseif pad_pressed("LB") then Guard.pick_extra((extras_scroll - 1) * GRID_COLS + 1)
+		elseif pad_pressed("RB") then Guard.pick_extra((extras_scroll + 1) * GRID_COLS + 1)
 		elseif key_pressed("ENTER") or pad_pressed("A") then
 			toggle_extra(extras_idx)
-		elseif key_pressed("K") then toggle_extra(1)
-		elseif key_pressed("N") then toggle_extra(2)
-		elseif key_pressed("H") then toggle_extra(3)
-		elseif key_pressed("P") then toggle_extra(4)
-		elseif key_pressed("T") then toggle_extra(5)
-		elseif key_pressed("E") then toggle_extra(6)
-		elseif key_pressed("U") then toggle_extra(7)
+		else Guard.extra_keys()
 		end
 		return
 	end
@@ -6948,7 +6960,6 @@ end
 				else "Mod toca na boate mesmo durante missao",
 			accent = if mission_original_sound then "#22c55e" else "#f59e0b",
 		})
-	elseif key_pressed("E") then toggle_extra(6)
 	elseif key_pressed("V") then
 		Guard.voices = not Guard.voices
 		vise.storage.set("som_por_carro", Guard.voices)
@@ -6959,12 +6970,7 @@ end
 			subtitle = if Guard.voices then "Cada carro com seu som" else "Igual ao jogo em todos os carros",
 			accent = if Guard.voices then "#22c55e" else "#94a3b8",
 		})
-	elseif key_pressed("K") then toggle_extra(1)
-	elseif key_pressed("P") then toggle_extra(4)
-	elseif key_pressed("N") then toggle_extra(2)
-	elseif key_pressed("H") then toggle_extra(3)
-	elseif key_pressed("T") then toggle_extra(5)
-	elseif key_pressed("U") then toggle_extra(7)
+	elseif Guard.extra_keys() then -- K N H P T E U
 	elseif key_pressed("Q") then
 		-- Roda do carro em ciclo (4 modos): 4 radios -> todas -> original -> mundo (Ao Vivo) -> 4 radios
 		local prev_mode = state.wheel_mode
@@ -7126,7 +7132,7 @@ local function draw_grid(vw: number, vh: number)
 		)
 	elseif f3_section == "extras" then
 		local start_idx = extras_scroll * GRID_COLS + 1
-		local end_idx = math.min(7, start_idx + GRID_COLS - 1)
+		local end_idx = math.min(Guard.ec or 7, start_idx + GRID_COLS - 1)
 		for idx = start_idx, end_idx do
 			local slot_pos = idx - start_idx
 			local col = slot_pos % GRID_COLS
@@ -7134,7 +7140,7 @@ local function draw_grid(vw: number, vh: number)
 			local lift = if is_sel then math.floor(3 * scale) else 0
 			local tx = grid_x + col * (tile_size + gap)
 			local ty = grid_y - lift
-			local tile_entry = tile_canvases[idx - 1]
+			local tile_entry = tile_canvases[slot_pos]
 			if tile_entry ~= nil and tile_entry.station_id == ("__extra_" .. idx) then
 				vise.ui.canvas_draw(tile_entry.id, tx, ty, tile_size, tile_size, 1, 1, 1, if is_sel then 1.0 else 0.90)
 			else
@@ -7149,8 +7155,8 @@ local function draw_grid(vw: number, vh: number)
 		local sb_h = math.max(3, math.floor(4 * scale))
 		local sb_y = grid_y + grid_h + math.floor(8 * scale)
 		vise.ui.draw_rect(grid_x, sb_y, inner_w, sb_h, 1.0, 1.0, 1.0, 0.10, sb_h / 2)
-		local thumb_w = math.floor(inner_w * 0.5)
-		local thumb_x = grid_x + math.floor((inner_w - thumb_w) * extras_scroll)
+		local thumb_w = inner_w // math.ceil((Guard.ec or 7) / GRID_COLS)
+		local thumb_x = grid_x + thumb_w * extras_scroll
 		vise.ui.draw_rect(thumb_x, sb_y, thumb_w, sb_h, 1.0, 1.0, 1.0, 0.45, sb_h / 2)
 	elseif #vis == 0 then
 		vise.ui.draw_rect(grid_x, grid_y, inner_w, grid_h, 0.07, 0.075, 0.09, 0.90, 10 * scale)

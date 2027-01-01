@@ -129,6 +129,10 @@ pub fn write_tile_surface(slot: usize, rgba: &[u8]) -> Option<u64> {
     Some(TILE_GENS[slot].fetch_add(1, Ordering::AcqRel) + 1)
 }
 
+/// Aba Extras: quantos cartoes ha e qual pagina esta pintada nas superficies 0..6 (o Luau so mostra a dela).
+pub static EXTRAS_TOTAL: AtomicUsize = AtomicUsize::new(7);
+pub static EXTRAS_PAGE: AtomicUsize = AtomicUsize::new(0);
+
 pub fn tile_surface_gen(slot: usize) -> u64 {
     if slot >= MAX_TILE_SLOTS {
         return 0;
@@ -251,9 +255,9 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
         String::new()
     };
 
-    let extra_gens: String = (0..7).map(|i| tile_surface_gen(i).to_string()).collect::<Vec<_>>().join(",");
+    let extra_gens: String = (0..6).map(|i| tile_surface_gen(i).to_string()).collect::<Vec<_>>().join(",");
     out.push_str(&format!(
-        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nEG={}\nP={}\nU={}\nZ={}\nV={}\nMF={}\nCG={}\nT={}\nA2={}\nOE={}\nWE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\nUS={}\nTP={}\n",
+        "A={}\nN={}\nM={}\nC={}\nKS={}\nHG={}\nFG={}\nNG={}\nMG={}\nEG={}\nEC={}\nEP={}\nP={}\nU={}\nZ={}\nV={}\nMF={}\nCG={}\nT={}\nA2={}\nOE={}\nWE={}\nI={}\nL={}\nE={:.2}\nD={:.2}\nO={:.3}\nK2={:.3}\nR={}\nX={}\nUS={}\nTP={}\n",
         sanitize(snap.active_station.as_deref().unwrap_or("")),
         sanitize(snap.active_name.as_deref().unwrap_or("")),
         mode_str,
@@ -264,6 +268,8 @@ pub fn encode_wire_state(snap: &PlaybackSnapshot) -> String {
         toast_gen,
         modal_gen,
         extra_gens,
+        EXTRAS_TOTAL.load(Ordering::Acquire),
+        EXTRAS_PAGE.load(Ordering::Acquire),
         if snap.playing { 1 } else { 0 },
         if snap.paused { 1 } else { 0 },
         if snap.auto_paused { 1 } else { 0 },
