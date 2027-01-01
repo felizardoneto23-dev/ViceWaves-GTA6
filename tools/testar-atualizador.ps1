@@ -141,6 +141,24 @@ $desl = -not (Test-Path (Join-Path $Bin "scripts\vicewaves.luau"))
 Ok "liga e desliga no LMB" ($desl -and (Test-Path (Join-Path $Bin "scripts\vicewaves.luau")))
 Ok "VODKA nao ganha o ajuste do LMB" ([IO.File]::ReadAllText((Join-Path $Jogo "vise.ini")) -notmatch "frame_gen_compat")
 
+Write-Host "`n== CNF 2.0: pasta cnf-<versao>\bin"
+$Cnf = Join-Path $T "GTA VI CNF2"; $CnfBin = Join-Path $Cnf "cnf-abc123\bin"
+New-Item -ItemType Directory -Path $CnfBin -Force | Out-Null
+Set-Content (Join-Path $CnfBin "cnf.exe") "x"; Set-Content (Join-Path $CnfBin "vise_core.dll") "x"
+Set-Content (Join-Path $CnfBin "vise.ini") "[vise]`r`nenable_overlay = false`r`nframe_gen_compat = auto" -Encoding ASCII
+$saida = (& $InstNovo -Target $Cnf 6>&1 | Out-String)
+$VerCnf = Join-Path $CnfBin "vicewaves-version.txt"
+Ok "CNF: acha o bin e instala la" ((Test-Path (Join-Path $CnfBin "plugins\vicewaves_audio.asi")) -and (Test-Path (Join-Path $CnfBin "scripts\vicewaves.luau")) -and ($saida -match "CNF 2.0 detectada") -and @(Get-ChildItem $Cnf).Count -eq 1)
+$ini = [IO.File]::ReadAllText((Join-Path $CnfBin "vise.ini"))
+Ok "CNF: liga o painel e nao ganha o ajuste do LMB" (($ini -match "enable_overlay = true") -and ($ini -match "frame_gen_compat = auto"))
+& (Join-Path $Novo "tools\toggle-vicewaves.ps1") -GameDir $Cnf -Mode disable | Out-Null
+$desl = -not (Test-Path (Join-Path $CnfBin "scripts\vicewaves.luau"))
+& (Join-Path $Novo "tools\toggle-vicewaves.ps1") -GameDir $Cnf -Mode enable | Out-Null
+Ok "CNF: liga e desliga" ($desl -and (Test-Path (Join-Path $CnfBin "scripts\vicewaves.luau")))
+Set-Content $VerCnf "0.0.1"
+& (Join-Path $CnfBin "scripts\vicewaves_updater.ps1") -Target $Cnf -SemPack | Out-Null
+Ok "CNF: atualiza apontando a pasta de fora" ((Get-Content $VerCnf -Raw).Trim() -eq $Version)
+
 Write-Host "`n== Pack de musicas"
 $P = Join-Path $T "pack"; $PS1 = Join-Path $P "vicewaves_stations\01_CDR_2000"
 New-Item -ItemType Directory -Path $PS1 -Force | Out-Null

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Instala ou atualiza o mod ViceWaves em uma pasta do VODKA ou do LMB (LarpMoreBetter) com VISE instalado.
+    Instala ou atualiza o mod ViceWaves em uma pasta do VODKA, do LMB (LarpMoreBetter) ou do CNF 2.0 com VISE instalado.
 .EXAMPLE
     .\tools\install-vicewaves.ps1
     .\tools\install-vicewaves.ps1 -Target "C:\Jogos_C\GTA_VI_Vodka"
@@ -14,19 +14,22 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-if (Get-Process vodka, vodka-continued, tequila, larp, larp-znver5 -ErrorAction SilentlyContinue) {
+if (Get-Process vodka, vodka-continued, tequila, larp, larp-znver5, cnf -ErrorAction SilentlyContinue) {
     Write-Host "[ERRO] O GTA VI esta aberto no momento!" -ForegroundColor Red
     Write-Host "Feche o jogo e tente novamente para evitar arquivos bloqueados." -ForegroundColor Yellow
     exit 1
 }
 
 # A pasta do mod e a que tem o jogo: vodka.exe (VODKA e parentes) ou larp.exe (LMB / LarpMoreBetter).
-# No LMB o jogo, o VISE e os mods ficam em "bin"; quem aponta a pasta do larp-launcher.exe tambem acerta.
+# No LMB e no CNF 2.0 (cnf.exe) o jogo, o VISE e os mods ficam em "bin"; quem aponta a pasta do larp-launcher.exe tambem acerta.
 function Find-PastaDoJogo {
     param([string]$Pasta)
     if ([string]::IsNullOrWhiteSpace($Pasta)) { return "" }
-    foreach ($p in @($Pasta, (Join-Path $Pasta "bin"))) {
-        foreach ($exe in "vodka.exe", "vodka-continued.exe", "tequila.exe", "larp.exe", "larp-znver5.exe") {
+    # O CNF 2.0 vem numa pasta com o numero da versao (cnf-xxxxxxxxxx\bin); a mais nova vale.
+    $cnf = @(Get-ChildItem -LiteralPath $Pasta -Directory -Filter "cnf-*" -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | ForEach-Object { Join-Path $_.FullName "bin" })
+    foreach ($p in @($Pasta, (Join-Path $Pasta "bin")) + $cnf) {
+        foreach ($exe in "vodka.exe", "vodka-continued.exe", "tequila.exe", "larp.exe", "larp-znver5.exe", "cnf.exe") {
             if (Test-Path -LiteralPath (Join-Path $p $exe)) { return $p.TrimEnd('\', '/') }
         }
     }
@@ -64,6 +67,12 @@ function Resolve-GameTarget {
         "C:\LMB",
         "D:\LMB",
         "C:\Games\LMB",
+        # CNF 2.0
+        "C:\Jogos_C\GTA_VI_CNF2",
+        "C:\GTA_VI_CNF2",
+        "D:\GTA_VI_CNF2",
+        "C:\CNF",
+        "D:\CNF",
         # Ports do mesmo motor (mesmo vodka.exe) instalados pelo Launcher do Rafa: Sherex AMD (Radeon), VODKA, VODKA RDNA
         (Join-Path $env:LOCALAPPDATA "sherex-amd"),
         (Join-Path $env:LOCALAPPDATA "vodka"),
@@ -88,7 +97,7 @@ function Resolve-GameTarget {
     if ([Environment]::UserInteractive) {
         Add-Type -AssemblyName System.Windows.Forms
         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dlg.Description = "Selecione a pasta do jogo: VODKA ou Sherex AMD (onde esta o vodka.exe) ou LMB (onde esta o larp-launcher.exe)"
+        $dlg.Description = "Selecione a pasta do jogo: VODKA ou Sherex AMD (onde esta o vodka.exe), LMB (onde esta o larp-launcher.exe) ou CNF 2.0 (onde esta o launch.cmd)"
         $dlg.ShowNewFolderButton = $false
         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
             $achada = Find-PastaDoJogo $dlg.SelectedPath
@@ -102,19 +111,22 @@ function Resolve-GameTarget {
 
 $ResolvedTarget = Resolve-GameTarget -ExplicitTarget $Target
 if ([string]::IsNullOrWhiteSpace($ResolvedTarget) -or -not (Test-Path $ResolvedTarget)) {
-    Write-Host "[ERRO] Pasta do jogo (VODKA ou LMB) nao encontrada ou selecao cancelada." -ForegroundColor Red
-    Write-Host "Dica: arraste a pasta do VODKA ou do LMB para cima do Instalar_ViceWaves.bat." -ForegroundColor Yellow
+    Write-Host "[ERRO] Pasta do jogo (VODKA, Tequila, LMB ou CNF 2.0) nao encontrada ou selecao cancelada." -ForegroundColor Red
+    Write-Host "Dica: arraste a pasta do jogo para cima do Instalar_ViceWaves.bat." -ForegroundColor Yellow
     exit 1
 }
 
 if (-not (Find-PastaDoJogo $ResolvedTarget)) {
-    Write-Host "[ERRO] A pasta selecionada nao tem o jogo (vodka.exe ou larp.exe): $ResolvedTarget" -ForegroundColor Red
-    Write-Host "Selecione a pasta principal do VODKA (onde fica vodka.exe) ou do LMB (onde fica larp-launcher.exe)." -ForegroundColor Yellow
+    Write-Host "[ERRO] A pasta selecionada nao tem o jogo (vodka.exe, tequila.exe, larp.exe ou cnf.exe): $ResolvedTarget" -ForegroundColor Red
+    Write-Host "Selecione a pasta principal do VODKA (onde fica vodka.exe), do LMB (onde fica larp-launcher.exe) ou do CNF 2.0 (onde fica launch.cmd)." -ForegroundColor Yellow
     exit 1
 }
 
-$EhLmb = -not ((Test-Path -LiteralPath (Join-Path $ResolvedTarget "vodka.exe")) -or (Test-Path -LiteralPath (Join-Path $ResolvedTarget "vodka-continued.exe")) -or (Test-Path -LiteralPath (Join-Path $ResolvedTarget "tequila.exe")))
-$Port = if ($EhLmb) { "LMB" } else { "VODKA" }
+$ExeDoJogo = @("vodka.exe", "vodka-continued.exe", "tequila.exe", "cnf.exe", "larp.exe", "larp-znver5.exe" |
+    Where-Object { Test-Path -LiteralPath (Join-Path $ResolvedTarget $_) })[0]
+$EhLmb = $ExeDoJogo -like "larp*"
+$EhCnf = $ExeDoJogo -eq "cnf.exe"
+$Port = if ($EhLmb) { "LMB" } elseif ($EhCnf) { "CNF 2.0" } elseif ($ExeDoJogo -eq "tequila.exe") { "Tequila" } else { "VODKA" }
 Write-Host "Pasta do $Port detectada: $ResolvedTarget" -ForegroundColor Cyan
 
 if (-not (Test-Path (Join-Path $ResolvedTarget "vise_core.dll"))) {
@@ -123,7 +135,7 @@ if (-not (Test-Path (Join-Path $ResolvedTarget "vise_core.dll"))) {
         Write-Host "O ViceWaves precisa do VISE. Abra o larp-launcher.exe, entre na parte de Mods e instale o VISE por la." -ForegroundColor Yellow
         Write-Host "DEPOIS RODE ESTE INSTALADOR DE NOVO: sem isso o radio toca, mas o painel F3 nao aparece." -ForegroundColor Yellow
     } else {
-        Write-Host "O ViceWaves precisa do VISE v0.5.0+ instalado na pasta do VODKA para carregar no jogo." -ForegroundColor Yellow
+        Write-Host "O ViceWaves precisa do VISE v0.5.0+ instalado na pasta do $Port (ao lado do $ExeDoJogo) para carregar no jogo." -ForegroundColor Yellow
     }
     Write-Host ""
 }
@@ -230,6 +242,11 @@ if (Test-Path $ViseIni) {
     if ($EhLmb) { Write-Host "     No LMB o painel F3 nao funciona junto com a geracao de quadros (FG)." -ForegroundColor Yellow }
 }
 
+if ($EhCnf) {
+    Write-Host "[AVISO] No CNF 2.0, capas, nomes na roda e celular dependem de uma versao do VISE que aceite esse port." -ForegroundColor Yellow
+    Write-Host "        Sem ela o radio toca pelo F3, mas a roda do carro pode ficar sem as capas do mod." -ForegroundColor Yellow
+}
+
 Write-Host ""
 Write-Host "ViceWaves v$VerText instalado com sucesso em: $ResolvedTarget" -ForegroundColor Cyan
 Write-Host "1) Coloque suas musicas MP3/WAV em: $StationsDst" -ForegroundColor White
@@ -237,4 +254,4 @@ Write-Host "2) Abra o jogo e aperte F3 (ou LB + D-Pad Cima) para escolher a radi
 Write-Host ""
 Write-Host "PARA ATUALIZAR NO FUTURO (sem perder musicas):" -ForegroundColor Green
 Write-Host "  Feche o jogo e de duplo clique em  Atualizar_ViceWaves.bat" -ForegroundColor Green
-Write-Host "  Ele esta em: $ResolvedTarget  (ao lado do $(if ($EhLmb) { 'larp.exe' } else { 'vodka.exe' }))" -ForegroundColor Green
+Write-Host "  Ele esta em: $ResolvedTarget  (ao lado do $ExeDoJogo)" -ForegroundColor Green
