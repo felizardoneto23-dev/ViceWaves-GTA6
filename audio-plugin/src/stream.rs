@@ -262,6 +262,108 @@ impl<R: Read> Read for IcyStripperReader<R> {
     }
 }
 
+/// Poe todo quadro AAC no unico cabecalho que o symphonia 0.5 aceita (`FF F1`).
+///
+/// Metropolitana, PopAsia e varias FMs mandam `FF F9` (MPEG-2): o leitor nunca achava o comeco do
+/// som e a radio ficava so no chiado. Tambem tira o CRC (`FF F0`/`FF F8`) e pula lixo entre quadros.
+struct AdtsFixReader<R: Read> {
+    inner: R,
+    raw: Vec<u8>,
+    out: Vec<u8>,
+    out_pos: usize,
+    synced: bool,
+    skipped: usize,
+}
+
+/// Bytes sem nenhum quadro AAC antes de desistir (nao e ADTS).
+const MAX_ADTS_SKIP: usize = 64 * 1024;
+
+/// `(tamanho do quadro, tamanho do cabecalho)` se `b` comeca com um cabecalho ADTS possivel.
+fn adts_frame(b: &[u8]) -> Option<(usize, usize)> {
+    if b.len() < 7 || b[0] != 0xFF || b[1] & 0xF6 != 0xF0 || (b[2] >> 2) & 15 > 12 {
+        return None;
+    }
+    let len = ((b[3] as usize & 3) << 11) | ((b[4] as usize) << 3) | (b[5] as usize >> 5);
+    let head = if b[1] & 1 == 1 { 7 } else { 9 };
+    (len > head).then_some((len, head))
+}
+
+impl<R: Read> AdtsFixReader<R> {
+    fn new(inner: R) -> Self {
+        Self { inner, raw: Vec::new(), out: Vec::new(), out_pos: 0, synced: false, skipped: 0 }
+    }
+
+    fn fill(&mut self, want: usize) -> io::Result<bool> {
+        let mut tmp = [0u8; 2048];
+        while self.raw.len() < want {
+            let n = self.inner.read(&mut tmp)?;
+            if n == 0 {
+                return Ok(false);
+            }
+            self.raw.extend_from_slice(&tmp[..n]);
+        }
+        Ok(true)
+    }
+
+    /// Deixa em `out` o proximo quadro ja convertido. `false` = acabou.
+    fn next_frame(&mut self) -> io::Result<bool> {
+        loop {
+            if !self.fill(7)? {
+                return Ok(false);
+            }
+            if let Some((len, head)) = adts_frame(&self.raw) {
+                // Fora de sincronia, so confia se o quadro seguinte tambem comecar no lugar certo.
+                let sure = self.synced || {
+                    if !self.fill(len + 7)? {
+                        return Ok(false);
+                    }
+                    adts_frame(&self.raw[len..]).is_some()
+                };
+                if sure {
+                    if !self.fill(len)? {
+                        return Ok(false);
+                    }
+                    let new_len = len - head + 7;
+                    self.out.clear();
+                    self.out_pos = 0;
+                    self.out.extend_from_slice(&self.raw[..7]);
+                    self.out[1] = 0xF1;
+                    self.out[3] = (self.out[3] & !3) | (new_len >> 11) as u8;
+                    self.out[4] = (new_len >> 3) as u8;
+                    self.out[5] = (self.out[5] & 0x1F) | ((new_len & 7) << 5) as u8;
+                    self.out.extend_from_slice(&self.raw[head..len]);
+                    self.raw.drain(..len);
+                    self.synced = true;
+                    self.skipped = 0;
+                    return Ok(true);
+                }
+            }
+            self.synced = false;
+            let skip = self.raw[1..].iter().position(|&b| b == 0xFF).map_or(self.raw.len(), |i| i + 1);
+            self.raw.drain(..skip);
+            self.skipped += skip;
+            if self.skipped > MAX_ADTS_SKIP {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "sem quadros AAC"));
+            }
+        }
+    }
+}
+
+impl<R: Read> Read for AdtsFixReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.out_pos >= self.out.len() && !self.next_frame()? {
+            return Ok(0);
+        }
+        let n = buf.len().min(self.out.len() - self.out_pos);
+        buf[..n].copy_from_slice(&self.out[self.out_pos..self.out_pos + n]);
+        self.out_pos += n;
+        Ok(n)
+    }
+}
+
 fn lock_meta(meta: &Arc<Mutex<LiveStreamMeta>>, f: impl FnOnce(&mut LiveStreamMeta)) {
     let mut guard = meta.lock().unwrap_or_else(|p| {
         meta.clear_poison();
@@ -532,7 +634,13 @@ fn run_single_stream(
         stop: Arc::clone(stop),
     };
     let stripper = IcyStripperReader::new(stoppable, metaint, Arc::clone(meta));
-    let mss = MediaSourceStream::new(Box::new(ReadOnlySource::new(stripper)), Default::default());
+    let is_adts = hint_ext == Some("aac") && !content_type.to_ascii_lowercase().contains("mp4");
+    let source: Box<dyn symphonia::core::io::MediaSource> = if is_adts {
+        Box::new(ReadOnlySource::new(AdtsFixReader::new(stripper)))
+    } else {
+        Box::new(ReadOnlySource::new(stripper))
+    };
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = hint_ext {
         hint.with_extension(ext);
@@ -1012,6 +1120,39 @@ mod tests {
         assert!(last_loud < 0.8 && last_loud >= 0.25, "loud={last_loud}");
     }
 
+    fn adts(b1: u8, body: &[u8]) -> Vec<u8> {
+        let head = if b1 & 1 == 1 { 7 } else { 9 };
+        let len = head + body.len();
+        let mut f = vec![0xFF, b1, 0x5C, 0x80 | (len >> 11) as u8, (len >> 3) as u8, ((len & 7) << 5) as u8 | 0x1F, 0xFC];
+        f.resize(head, 0xAA);
+        f.extend_from_slice(body);
+        f
+    }
+
+    /// Regressao: Metropolitana e PopAsia mandam `FF F9` e ficavam so no chiado.
+    #[test]
+    fn every_aac_header_becomes_the_one_the_decoder_knows() {
+        for b1 in [0xF1u8, 0xF9, 0xF0, 0xF8] {
+            let mut raw = vec![1, 0xFF, 2, 3];
+            let mut want = Vec::new();
+            for i in 0..5u8 {
+                let body = vec![i; 300 + i as usize];
+                raw.extend(adts(b1, &body));
+                want.extend(adts(0xF1, &body));
+                if i == 2 {
+                    raw.extend([9, 9, 0xFF, 9]);
+                }
+            }
+            raw.extend(adts(b1, &[7; 20]));
+            want.extend(adts(0xF1, &[7; 20]));
+            let mut got = Vec::new();
+            AdtsFixReader::new(Cursor::new(raw)).read_to_end(&mut got).unwrap();
+            assert_eq!(got, want, "cabecalho {b1:02X}");
+        }
+        let junk = AdtsFixReader::new(Cursor::new(vec![0u8; MAX_ADTS_SKIP * 2])).read_to_end(&mut Vec::new());
+        assert!(junk.is_err(), "sem quadro AAC vai para o endereco reserva");
+    }
+
     #[test]
     fn retry_starts_at_the_address_that_worked() {
         assert_eq!(try_order(3, 0), vec![0, 1, 2]);
@@ -1050,26 +1191,26 @@ mod tests {
                     let ring = Arc::new(Mutex::new(VecDeque::new()));
                     let (s2, r2) = (Arc::clone(&stop), Arc::clone(&ring));
                     let eater = thread::spawn(move || {
-                        let (mut all, mut hf, mut lp, mut n) = (0f64, 0f64, [0f32; 4], 0u64);
-                        for _ in 0..200 {
-                            thread::sleep(Duration::from_millis(100));
+                        let (mut all, mut n, mut late) = (0f64, 0u64, 0u64);
+                        let t0 = std::time::Instant::now();
+                        let mut mark = None;
+                        while t0.elapsed() < Duration::from_secs(40) {
+                            thread::sleep(Duration::from_millis(50));
                             let got: Vec<f32> = r2.lock().unwrap().drain(..).collect();
-                            for q in got.chunks_exact(2) {
-                                let x = q[0];
-                                // 4 polos em 11 kHz: o que sobra acima e o "brilho" do som.
-                                let mut v = x;
-                                for l in lp.iter_mut() {
-                                    *l += 0.763 * (v - *l);
-                                    v = *l;
+                            let pairs = (got.len() / 2) as u64;
+                            all += got.iter().map(|x| (x * x) as f64).sum::<f64>() * 0.5;
+                            n += pairs;
+                            // Depois de 15 s a rajada inicial ja passou: sobra a velocidade real.
+                            if t0.elapsed() > Duration::from_secs(15) {
+                                if mark.is_some() {
+                                    late += pairs;
                                 }
-                                let h = x - v;
-                                all += (x * x) as f64;
-                                hf += (h * h) as f64;
-                                n += 1;
+                                mark.get_or_insert_with(std::time::Instant::now);
                             }
                         }
+                        let speed = late as f64 / 48_000.0 / mark.map_or(1.0, |m| m.elapsed().as_secs_f64());
                         s2.store(true, Ordering::Release);
-                        (n as f64 / 48_000.0, (all / n.max(1) as f64).sqrt(), (hf / all.max(1e-12)).sqrt())
+                        (n as f64 / 48_000.0, (all / n.max(1) as f64).sqrt(), speed)
                     });
                     let end = run_stream_guarded(
                         &agent,
@@ -1080,9 +1221,9 @@ mod tests {
                         &Arc::new(Mutex::new(LiveStreamMeta::default())),
                     );
                     stop.store(true, Ordering::Release);
-                    let (secs, rms, bright) = eater.join().unwrap();
+                    let (secs, rms, speed) = eater.join().unwrap();
                     format!(
-                        "RADIO {name:34} {} som={secs:5.1}s taxa={:5} volume={rms:.3} brilho={bright:.3} {} {url}",
+                        "RADIO {name:34} {} som={secs:5.1}s taxa={:5} volume={rms:.3} velocidade={speed:.2} {} {url}",
                         if secs > 8.0 && rms > 0.005 { "OK  " } else { "RUIM" },
                         end.rate,
                         end.why

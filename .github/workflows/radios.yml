@@ -16,6 +16,8 @@ jobs:
       run:
         working-directory: audio-plugin
     env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
       RADIOS_EXTRA: |
         SP Band FM|https://playerservices.streamtheworld.com/api/livestream-redirect/BANDFM_SPAAC.aac
         SP Jovem Pan|https://stream.zeno.fm/c45wbq2us3buv
