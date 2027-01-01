@@ -12,6 +12,10 @@
             "value": "• Aperte **`F6`** na missão: o mod pergunta se você quer mesmo mudar o clima. Aperte `F6` de novo para confirmar.\n• Sem resposta, nada muda. Escolher **CLIMA AUTO** devolve o clima ao jogo."
           },
           {
+            "name": "📻 Carrossel de rádios do carro",
+            "value": "• A rádio que ficava no lugar da **LJR** agora aparece com a capa certa.\n• No modo **Todas**, as rádios de balada e cabaré com músicas também entram."
+          },
+          {
             "name": "🔧 Correções",
             "value": "• O `F6` podia demorar até 60 segundos; agora espera no máximo 4.\n• O aviso **CHUVA CHEGANDO** não fica mais preso na tela.\n• O nevoeiro denso se dissipa sozinho.\n• O painel `F3` não mostra mais o aviso falso de falta de memória em telas acima de 1080p."
           },
@@ -31,6 +35,6 @@
     ]
   },
   "anuncios": {
-    "content": "📻 **ViceWaves v0.8.6 saiu!**\n• 🌧️ Agora dá para **mudar o clima durante a missão**: aperte `F6`, confirme e escolha.\n• ⚡ O `F6` responde rápido, e o Clima Vivo recebeu várias correções.\n• 🧪 O instalador reconhece o **CNF 2.0** (experimental: ainda depende de uma atualização do VISE).\n\n🪟 Feche o jogo e abra **`Atualizar_ViceWaves.bat`**.\n🎵 O **Pack Completo v0.8.2** **não mudou**: não precisa baixar as músicas de novo!\n📜 Detalhes: <#1582455447854514176>"
+    "content": "📻 **ViceWaves v0.8.6 saiu!**\n• 🌧️ Agora dá para **mudar o clima durante a missão**: aperte `F6`, confirme e escolha.\n• ⚡ O `F6` responde rápido, e o Clima Vivo recebeu várias correções.\n• 📻 **Carrossel do carro** com a capa certa em todas as rádios do mod.\n• 🧪 O instalador reconhece o **CNF 2.0** (experimental: ainda depende de uma atualização do VISE).\n\n🪟 Feche o jogo e abra **`Atualizar_ViceWaves.bat`**.\n🎵 O **Pack Completo v0.8.2** **não mudou**: não precisa baixar as músicas de novo!\n📜 Detalhes: <#1582455447854514176>"
   }
 }

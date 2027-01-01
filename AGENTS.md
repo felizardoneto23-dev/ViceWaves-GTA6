@@ -183,6 +183,7 @@ Guia completo (passo a passo, headers Bink 2, mapa de zonas, armadilhas ja desca
 ## 0.8.6: clima em missao, F6 rapido e CNF 2.0
 - **Clima em missao (`Wx.mission_ok`, `Wx.ask_t`, `Wx.mission_tick`):** em missao o primeiro `F6` so pergunta (7 s), o segundo confirma e abre a escolha. So a escolha do jogador roda ali: roteiro do dia, musica e limites continuam parados. `AUTO` ou nao escolher devolve o clima ao jogo; missao nova pergunta de novo.
 - **`vicewaves.luau` esta com ~261 KB de 262.144 bytes.** Acima disso o VISE recusa o script inteiro. Confira o tamanho antes de cada envio; o proximo bloco grande precisa ir para outro arquivo.
+- **Capas do carrossel (`WHEEL_PICTURE_NAME_FIX`):** o nome da imagem nem sempre e o da radio: `radio_kaleidoscope`, `radio_leonida_jazz` (vaga 11) e `radio_worldwide_fm` (vaga 21). Com o nome errado o `picture_bind` aceita e o logo original continua na tela. No modo `todas` as radios `club = true` com musica entram no fim da lista.
 - **CNF 2.0:** o jogo fica em `cnf-<versao>\bin\cnf.exe`; `Find-PastaDoJogo` entra nela sozinho. O CNF troca a trava dos scripts em `+0x4B40` e o VISE ate a 1.2.6 recusa isso (PR letilav0/VISE#782): sem o suporte, roda, capas e celular ficam desligados.
 
 ## 0.8.5: Roda de 22 estacoes com capas simultaneas (`pic_binds=3/3`), Tequila Native e Velvet Cabaret

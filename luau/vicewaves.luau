@@ -137,6 +137,8 @@ local MAX_WHEEL_STATIONS = if vise.storage.get("wheel_mode") == "todas" or vise.
 	else 4
 local WHEEL_PICTURE_NAME_FIX: { [string]: string } = {
 	radio_kaleidoscope_fm = "radio_kaleidoscope",
+	radio_leonida_jazz_radio = "radio_leonida_jazz",
+	radio_wwfm = "radio_worldwide_fm",
 }
 local function bind_wheel_picture(g: any, stock_name: string, pic_key: any): boolean
 	local name = WHEEL_PICTURE_NAME_FIX[stock_name] or stock_name
@@ -1745,6 +1747,13 @@ local function try_setup_native_wheel(dt: number)
 		end
 		for idx, st in ipairs(state.stations) do
 			if #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] and wheel_eligible(st) then
+				table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
+				picked_ids[st.id] = true
+			end
+		end
+		-- "Todas" e todas: as radios de balada e cabare entram no fim.
+		for idx, st in ipairs(state.stations) do
+			if state.wheel_mode == "todas" and st.club and not st.is_live and st.track_count > 0 and #wheel_picks < MAX_WHEEL_STATIONS and not picked_ids[st.id] then
 				table.insert(wheel_picks, { st = st, tile_idx = idx - 1 })
 				picked_ids[st.id] = true
 			end
