@@ -51,11 +51,14 @@ const EVENT_CMD: &str = "vicewaves:cmd";
 const EVENT_BEAT: &str = "vicewaves:beat";
 const EVENT_KICK: &str = "vicewaves:kick";
 const EVENT_CARS: &str = "vicewaves:cars";
+const EVENT_WHEEL: &str = "vicewaves:carrossel";
 const EVENT_CLUB_LIGHTS: &str = "vicewaves:club_lights";
 
 static BEAT_TICK: AtomicU32 = AtomicU32::new(0);
 static LAST_KICK: AtomicU32 = AtomicU32::new(0);
 static BEAT_WAS_ACTIVE: AtomicBool = AtomicBool::new(false);
+static WHEEL_WAS_OPEN: AtomicBool = AtomicBool::new(false);
+static WHEEL_BEAT: AtomicU32 = AtomicU32::new(0);
 
 /// Max automatic engine restarts inside [`RESTART_WINDOW`] before giving up (until reload).
 const MAX_RESTARTS: usize = 3;
@@ -456,6 +459,23 @@ extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
         }
 
         if has_events {
+            // Carrossel de radios: avisa ao abrir, ao fechar e a cada meio segundo enquanto aberto.
+            let open = native_meta::radio_wheel_open();
+            let beats = WHEEL_BEAT.fetch_add(1, Ordering::Relaxed);
+            if WHEEL_WAS_OPEN.swap(open, Ordering::Relaxed) != open || (open && beats % 30 == 0) {
+                let wjson = format!("{{\"open\":{open},\"vol\":{:.3}}}", player::wheel_volume());
+                unsafe {
+                    let host13 = &*(host_ptr as *const ViseHostApiV13);
+                    if let Some(emit) = host13.emit_event {
+                        emit(
+                            host13.v11.ctx,
+                            ViseStrView::from_str_borrowed(EVENT_WHEEL),
+                            ViseStrView::from_str_borrowed(&wjson),
+                            VISE_EVENT_EMIT_DEFERRED | VISE_EVENT_EMIT_EXCLUDE_SELF,
+                        );
+                    }
+                }
+            }
             // Uma mensagem por pancada de grave (umas duas por segundo), e so com a escuta ligada.
             let (kicks, force) = player::latest_kick();
             if LAST_KICK.swap(kicks, Ordering::Relaxed) != kicks {

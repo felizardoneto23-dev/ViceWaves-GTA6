@@ -1872,6 +1872,45 @@ pub fn last_speaker_boost() -> Option<(u32, f32, f32)> {
     }
 }
 
+/// Byte que vale 1 enquanto o carrossel de radios esta aberto (jogo 1.0.2.1).
+/// Achado por SpurgtFuglen (Radio Volume Control, MIT); a ideia da barra veio do RadioVolume do LoronsoDev (MIT).
+const RVA_RADIO_WHEEL_OPEN: usize = 0x09E2_FF10;
+/// Endereco do byte acima, 0 = jogo ainda nao reconhecido ou valor estranho (fica desligado).
+static WHEEL_OPEN_ADDR: AtomicUsize = AtomicUsize::new(0);
+/// Quanto o volume do carrossel muda o radio original do jogo, em dB (0 = nada muda).
+static WHEEL_STOCK_DB_BITS: AtomicU32 = AtomicU32::new(0);
+
+/// O carrossel de radios do jogo esta aberto agora?
+pub fn radio_wheel_open() -> bool {
+    let addr = WHEEL_OPEN_ADDR.load(Ordering::Acquire);
+    if addr == 0 {
+        return false;
+    }
+    // SAFETY: o endereco so e guardado depois de conferir a versao do jogo e o tamanho da imagem.
+    match unsafe { std::ptr::read_volatile(addr as *const u8) } {
+        0 => false,
+        1 => true,
+        _ => {
+            WHEEL_OPEN_ADDR.store(0, Ordering::Release);
+            false
+        }
+    }
+}
+
+/// Mesma curva das nossas radios (`effective_volume_for`), em dB. 100% = 0 dB.
+pub fn wheel_volume_db(volume: f32) -> f32 {
+    let v = volume.clamp(0.0, 1.0);
+    if v <= 0.001 {
+        -100.0
+    } else {
+        23.0 * v.log10()
+    }
+}
+
+pub fn set_wheel_volume(volume: f32) {
+    WHEEL_STOCK_DB_BITS.store(wheel_volume_db(volume).to_bits(), Ordering::Release);
+}
+
 /// Calibration telemetry: the frontend radio level (dB) the GAME itself wanted on its last
 /// `GetFrontendRadioVolumeDb` call (radio slider + Rockstar's own mix ducking), captured even
 /// while we return -100 dB to silence stock radio. `f32` bits; NaN = never observed.
@@ -2374,7 +2413,7 @@ mod win64 {
         if MUTE_STOCK_RADIO.load(Ordering::Acquire) {
             return -100.0f32;
         }
-        want_db
+        (want_db + f32::from_bits(WHEEL_STOCK_DB_BITS.load(Ordering::Acquire))).max(-100.0)
     }
 
     /// Hooks ALL 16 radio & 3D world-emitter `SetVoiceVolumeDb` (`0x04E63040`) call/jmp sites.
@@ -4177,6 +4216,9 @@ mod win64 {
         }
 
         let base = base_address as usize;
+        if (image_size as usize) > RVA_RADIO_WHEEL_OPEN {
+            WHEEL_OPEN_ADDR.store(base + RVA_RADIO_WHEEL_OPEN, Ordering::Release);
+        }
         let get_st_addr = base + RVA_GET_ENTITY_RADIO_STATION;
         let genre_addr = base + RVA_GET_ENTITY_RADIO_GENRE;
         let song_addr = base + RVA_FIND_SONG_TEXT;

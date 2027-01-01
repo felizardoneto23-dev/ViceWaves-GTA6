@@ -163,7 +163,7 @@ pathlib.Path(dst).write_text(text, encoding="utf-8")
 PY
 install -m 0644 "$REPO/pengvin/README.md" "$MOD_DIR/README.md"
 
-for s in vicewaves.luau smart_trunk.luau vicewaves_club_dancers.luau; do
+for s in vicewaves.luau smart_trunk.luau vicewaves_club_dancers.luau vicewaves_volume.luau; do
   if [[ -f "$REPO/luau/$s" ]]; then
     install -m 0644 "$REPO/luau/$s" "$MOD_DIR/scripts/$s"
   fi

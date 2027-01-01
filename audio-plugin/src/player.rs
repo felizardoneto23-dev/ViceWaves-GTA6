@@ -1700,6 +1700,18 @@ impl RadioClock {
 /// while Dialogue Ducking drops playback gracefully whenever characters or NPCs speak.
 const GTA_RADIO_MASTER_GAIN: f32 = 0.70;
 
+static WHEEL_VOLUME_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+
+/// Volume do carrossel (0..1) para a barra na tela.
+pub fn wheel_volume() -> f32 {
+    f32::from_bits(WHEEL_VOLUME_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn publish_wheel_volume(v: f32) {
+    WHEEL_VOLUME_BITS.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    crate::native_meta::set_wheel_volume(v);
+}
+
 /// Sink volume for a user volume `0..1`: smoother perceptual curve (`powf(1.15)`), steady
 /// usable steps from 60% to 100%, scaled by the master headroom.
 #[doc(hidden)]
@@ -3691,6 +3703,10 @@ pub enum PlayerCmd {
     Volume {
         value: f32,
     },
+    /// Volume do carrossel de radios: vale para as nossas e para as originais.
+    WheelVolume {
+        value: f32,
+    },
     SetDuck {
         factor: f32,
         #[serde(default)]
@@ -4056,6 +4072,7 @@ struct EngineState {
     active_category: usize,
     grid_scroll_row: usize,
     volume: f32,
+    wheel_volume: f32,
     duck: f32,
     spatial: Arc<SpatialControl>,
     vinheta_spatial: Arc<SpatialControl>,
@@ -4258,6 +4275,8 @@ impl EngineState {
         let smart_radio_enabled = persisted.smart_radio_enabled && smart_cfg.enabled;
         let dj_enabled = persisted.dj_enabled;
         let volume = persisted.volume.unwrap_or(0.75).clamp(0.0, 1.0);
+        let wheel_volume = persisted.wheel_volume.filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
+        publish_wheel_volume(wheel_volume);
         let mut stations = scan_stations(&stations_dir);
         append_world_radios(&stations_dir, &mut stations);
         let station_covers = Self::decode_station_covers(&mut stations);
@@ -4323,6 +4342,7 @@ impl EngineState {
             active_category: 0,
             grid_scroll_row: 0,
             volume,
+            wheel_volume,
             duck: 1.0,
             spatial: Arc::new(SpatialControl::new()),
             vinheta_spatial: Arc::new(SpatialControl::new()),
@@ -5016,7 +5036,7 @@ impl EngineState {
     }
 
     fn effective_volume(&self) -> f32 {
-        effective_volume_for(self.volume)
+        effective_volume_for(self.volume) * self.wheel_volume.powf(1.15)
     }
 
     fn apply_volume(&self) {
@@ -6168,6 +6188,7 @@ impl EngineState {
             }
         }
         self.persisted.volume = Some(self.volume);
+        self.persisted.wheel_volume = Some(self.wheel_volume);
         self.persisted.listen_secs = self.listen_now();
     }
 
@@ -7976,6 +7997,14 @@ impl EngineState {
                 self.apply_volume();
                 self.mark_state_dirty();
             }
+            PlayerCmd::WheelVolume { value } => {
+                if value.is_finite() {
+                    self.wheel_volume = value.clamp(0.0, 1.0);
+                    publish_wheel_volume(self.wheel_volume);
+                    self.apply_volume();
+                    self.mark_state_dirty();
+                }
+            }
             PlayerCmd::SetDuck {
                 factor,
                 auto_pause,
@@ -8999,6 +9028,18 @@ fn mp3_frame_offsets(buf: &[u8], wanted: &[usize]) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_do_carrossel_igual_nas_nossas_e_nas_originais() {
+        assert_eq!(crate::native_meta::wheel_volume_db(1.0), 0.0);
+        assert_eq!(crate::native_meta::wheel_volume_db(0.0), -100.0);
+        for v in [0.05f32, 0.25, 0.5, 0.75, 0.95] {
+            let nossa = 20.0 * v.powf(1.15).log10();
+            assert!((crate::native_meta::wheel_volume_db(v) - nossa).abs() < 0.01, "{v}");
+        }
+        let cmd: PlayerCmd = serde_json::from_str(r#"{"action":"wheel_volume","value":0.4}"#).unwrap();
+        assert!(matches!(cmd, PlayerCmd::WheelVolume { value } if (value - 0.4).abs() < 1e-6));
+    }
 
     /// MP3 sintetico: `id3_payload` bytes de ID3v2 seguidos de `frames` quadros de 417 bytes.
     fn fake_mp3(id3_payload: usize, frames: usize) -> Vec<u8> {

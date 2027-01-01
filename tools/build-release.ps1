@@ -50,6 +50,9 @@ Copy-Item (Join-Path $RepoRoot "luau\vicewaves.luau") (Join-Path $StageDir "luau
 if (Test-Path (Join-Path $RepoRoot "luau\vicewaves_club_dancers.luau")) {
     Copy-Item (Join-Path $RepoRoot "luau\vicewaves_club_dancers.luau") (Join-Path $StageDir "luau\vicewaves_club_dancers.luau") -Force
 }
+if (Test-Path (Join-Path $RepoRoot "luau\vicewaves_volume.luau")) {
+    Copy-Item (Join-Path $RepoRoot "luau\vicewaves_volume.luau") (Join-Path $StageDir "luau\vicewaves_volume.luau") -Force
+}
 if (Test-Path (Join-Path $RepoRoot "luau\smart_trunk.luau")) {
     Copy-Item (Join-Path $RepoRoot "luau\smart_trunk.luau") (Join-Path $StageDir "luau\smart_trunk.luau") -Force
 }

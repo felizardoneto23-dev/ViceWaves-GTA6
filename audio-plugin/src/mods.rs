@@ -16,7 +16,7 @@ macro_rules! arts {
 
 static ARTS: &[(&str, &[u8])] = arts![
     "clima", "ceu", "calor", "mapa", "login", "grave", "mala", "emotes", "tiro", "surf", "espelho", "cabelo", "barba",
-    "teleporte", "mod",
+    "teleporte", "mod", "cavalo", "carros", "painel", "casal",
 ];
 
 /// Desenho do cartao (440x184). Aberto na hora de pintar: nada fica guardado na memoria.
@@ -33,6 +33,10 @@ struct Known {
     plugins: &'static str,
     /// Arquivos do jogo que o mod troca, dentro de `mods/`: (pasta, comeco do nome, final do nome).
     game_files: GameFiles,
+    /// Pasta inteira em `packages/` (mod no formato de pacote do VISE).
+    package: &'static str,
+    /// Nao vazio = nao da para desligar por aqui, e este e o motivo.
+    fixed: &'static str,
     art: &'static str,
     tag: &'static str,
     title: &'static str,
@@ -45,6 +49,8 @@ const KNOWN: &[Known] = &[
         scripts: "vi_emotes",
         plugins: "vi-emotes",
         game_files: &[],
+        package: "",
+        fixed: "",
         art: "emotes",
         tag: "DANÇA",
         title: "VI Emotes",
@@ -59,6 +65,8 @@ const KNOWN: &[Known] = &[
             ("audio/sfx/core.resident", "gun_", ".awc"),
             ("audio/sfx/core.weapons", "gun_", ".awc"),
         ],
+        package: "",
+        fixed: "",
         art: "tiro",
         tag: "ARMAS",
         title: "Realistic Guns",
@@ -69,6 +77,8 @@ const KNOWN: &[Known] = &[
         scripts: "surf",
         plugins: "surfnida",
         game_files: &[],
+        package: "",
+        fixed: "",
         art: "surf",
         tag: "SURF",
         title: "Surfnida",
@@ -79,6 +89,8 @@ const KNOWN: &[Known] = &[
         scripts: "mirror_tracker",
         plugins: "mirror.asi",
         game_files: &[],
+        package: "",
+        fixed: "",
         art: "espelho",
         tag: "VISUAL",
         title: "Mirror Styles",
@@ -89,6 +101,8 @@ const KNOWN: &[Known] = &[
         scripts: "",
         plugins: "tie_up_hair",
         game_files: &[],
+        package: "",
+        fixed: "",
         art: "cabelo",
         tag: "CABELO",
         title: "Hair Control",
@@ -99,11 +113,61 @@ const KNOWN: &[Known] = &[
         scripts: "naturalgrowth",
         plugins: "",
         game_files: &[],
+        package: "",
+        fixed: "",
         art: "barba",
         tag: "VISUAL",
         title: "Natural Growth",
         short: "Barba e cabelo crescem.",
         full: "A barba e o cabelo crescem com os dias do jogo. Para aparar, vá ao barbeiro ou ao espelho de casa.",
+    },
+    Known {
+        scripts: "cavalo_vi",
+        plugins: "",
+        game_files: &[],
+        package: "",
+        fixed: "",
+        art: "cavalo",
+        tag: "CAVALO",
+        title: "Cavalo",
+        short: "Chame, monte e galope.",
+        full: "Chame o cavalo com LB + cima e monte com Y. Com LB + baixo ele segue você a pé. No teclado: H, F e J.",
+    },
+    Known {
+        scripts: "gta5cars",
+        plugins: "",
+        game_files: &[],
+        package: "",
+        fixed: "venda antes os carros dele que estão na garagem; a retirada é feita com o jogo fechado",
+        art: "carros",
+        tag: "CARROS",
+        title: "V Cars",
+        short: "Mais 13 carros nas ruas.",
+        full: "Supercarros a mais no trânsito, sem tirar nenhum original. Este fica sempre ligado: desligar pela metade estragaria carro guardado.",
+    },
+    Known {
+        scripts: "vicewaves_painel",
+        plugins: "",
+        game_files: &[],
+        package: "",
+        fixed: "",
+        art: "painel",
+        tag: "PAINEL",
+        title: "Painel do carro",
+        short: "Giro, marcha e velocidade.",
+        full: "Conta-giros, marcha e velocidade com arte de corrida. São quatro estilos, no menu do VISE (Insert).",
+    },
+    Known {
+        scripts: "",
+        plugins: "",
+        game_files: &[],
+        package: "stable-relationship",
+        fixed: "",
+        art: "casal",
+        tag: "CASAL",
+        title: "Relacionamento estável",
+        short: "A relação cai bem mais devagar.",
+        full: "Jason e Lucia perdem 1 ponto por dia do jogo, e não 5 a cada 6 horas. O resto continua igual.",
     },
 ];
 
@@ -113,6 +177,8 @@ pub struct ModCard {
     /// Vazio = o mod nao tem plugin.
     pub plugins: String,
     game_files: GameFiles,
+    package: &'static str,
+    fixed: &'static str,
     pub art: &'static str,
     pub tag: &'static str,
     pub title: String,
@@ -156,6 +222,14 @@ fn replaced(root: &Path, list: GameFiles) -> Vec<String> {
 
 fn mods_dir(scripts_dir: &Path) -> PathBuf {
     scripts_dir.parent().unwrap_or(scripts_dir).join("mods")
+}
+
+fn packages_dir(scripts_dir: &Path) -> PathBuf {
+    scripts_dir.parent().unwrap_or(scripts_dir).join("packages")
+}
+
+fn has_package(dir: &Path, id: &str) -> bool {
+    !id.is_empty() && dir.join(id).join("vise.mod.json").is_file()
 }
 
 /// Plugins e arquivos trocados que estavam ligados quando o jogo abriu (os unicos que o jogo usa agora).
@@ -203,13 +277,15 @@ pub fn scan(scripts_dir: &Path, loaded: &[String]) -> Vec<ModCard> {
     let p_off = p_on.join(".disabled");
     let mut out = Vec::new();
     for k in KNOWN {
-        let on = !files(&s_on, k.scripts, ".luau").is_empty() || !files(&p_on, k.plugins, ".asi").is_empty();
-        let off = !files(&s_off, k.scripts, ".luau").is_empty() || !files(&p_off, k.plugins, ".asi").is_empty();
+        let on = !files(&s_on, k.scripts, ".luau").is_empty() || !files(&p_on, k.plugins, ".asi").is_empty() || has_package(&packages_dir(scripts_dir), k.package);
+        let off = !files(&s_off, k.scripts, ".luau").is_empty() || !files(&p_off, k.plugins, ".asi").is_empty() || has_package(&packages_dir(scripts_dir).join(".disabled"), k.package);
         if on || off {
             out.push(ModCard {
                 scripts: k.scripts.into(),
                 plugins: k.plugins.into(),
                 game_files: k.game_files,
+                package: k.package,
+                fixed: k.fixed,
                 art: k.art,
                 tag: k.tag,
                 title: k.title.into(),
@@ -242,6 +318,8 @@ pub fn scan(scripts_dir: &Path, loaded: &[String]) -> Vec<ModCard> {
                 scripts: lower,
                 plugins: String::new(),
                 game_files: &[],
+                package: "",
+                fixed: "",
                 art: if pin { "teleporte" } else { "mod" },
                 tag: if pin { "VIAGEM" } else { "MOD" },
                 title,
@@ -271,7 +349,7 @@ fn status(card: &ModCard, scripts_dir: &Path, loaded: &[String]) -> (&'static st
             .any(|f| !loaded.contains(f));
         return if waiting { ("mid", "Reinicie o jogo") } else { ("on", "Ligado") };
     }
-    let only_plugin = files(&scripts_dir.join(".disabled"), &card.scripts, ".luau").is_empty();
+    let only_plugin = card.package.is_empty() && files(&scripts_dir.join(".disabled"), &card.scripts, ".luau").is_empty();
     let still_in = files(&dir.join(".disabled"), &card.plugins, ".asi").iter().any(|f| loaded.contains(f));
     let sounds_in = replaced(&game.join(".disabled"), card.game_files).iter().any(|f| loaded.contains(f));
     if sounds_in {
@@ -285,6 +363,9 @@ fn status(card: &ModCard, scripts_dir: &Path, loaded: &[String]) -> (&'static st
 
 /// Liga ou desliga movendo os arquivos. Se um falhar, os que ja foram voltam; nunca substitui um arquivo.
 pub fn set_enabled(scripts_dir: &Path, card: &ModCard, on: bool) -> Result<(), String> {
+    if !card.fixed.is_empty() {
+        return Err(card.fixed.into());
+    }
     let (plugins, game) = (plugins_dir(scripts_dir), mods_dir(scripts_dir));
     let mut places = vec![
         (scripts_dir.to_path_buf(), scripts_dir.join(".disabled"), card.scripts.as_str(), ".luau"),
@@ -307,6 +388,19 @@ pub fn set_enabled(scripts_dir: &Path, card: &ModCard, on: bool) -> Result<(), S
                 return Err(format!("já existe outro {n}"));
             }
             moves.push((from.join(&n), dest));
+        }
+    }
+    if !card.package.is_empty() {
+        let dir = packages_dir(scripts_dir);
+        let off = dir.join(".disabled");
+        let (from, to) = if on { (off, dir) } else { (dir, off) };
+        if has_package(&from, card.package) {
+            std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+            let dest = to.join(card.package);
+            if dest.exists() {
+                return Err(format!("já existe outro {}", card.package));
+            }
+            moves.push((from.join(card.package), dest));
         }
     }
     if moves.is_empty() {
@@ -442,6 +536,33 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sfx.join("gun_shot.awc")).unwrap(), "tiro");
         assert_eq!(find(&[]).status, "Reinicie o jogo");
         assert_eq!(find(&loaded).status, "Ligado");
+        let _ = std::fs::remove_dir_all(s.parent().unwrap());
+    }
+
+    #[test]
+    fn pacote_inteiro_vai_e_volta_e_v_cars_nao_desliga() {
+        let s = game("pacote");
+        let pk = packages_dir(&s).join("stable-relationship");
+        std::fs::create_dir_all(pk.join("scripts")).unwrap();
+        std::fs::write(pk.join("vise.mod.json"), "{}").unwrap();
+        std::fs::write(pk.join("scripts/main.luau"), "x").unwrap();
+        for f in ["gta5cars.luau", "cavalo_vi.luau", "vicewaves_painel.luau"] {
+            std::fs::write(s.join(f), "x").unwrap();
+        }
+        let find = |t: &str| scan(&s, &[]).into_iter().find(|m| m.title == t).unwrap();
+        for t in ["Cavalo", "Painel do carro", "Relacionamento estável"] {
+            assert_eq!(find(t).status, "Ligado", "{t}");
+            set_enabled(&s, &find(t), false).unwrap();
+            assert_eq!(find(t).status, "Desligado", "{t}");
+        }
+        assert!(!pk.exists() && packages_dir(&s).join(".disabled/stable-relationship/scripts/main.luau").exists());
+        for t in ["Cavalo", "Painel do carro", "Relacionamento estável"] {
+            set_enabled(&s, &find(t), true).unwrap();
+            assert!(find(t).enabled, "{t}");
+        }
+        assert!(pk.join("scripts/main.luau").exists());
+        assert!(set_enabled(&s, &find("V Cars"), false).is_err());
+        assert!(s.join("gta5cars.luau").exists() && find("V Cars").enabled);
         let _ = std::fs::remove_dir_all(s.parent().unwrap());
     }
 

@@ -172,6 +172,10 @@ $ClubDancersSrc = Join-Path $RepoRoot "luau\vicewaves_club_dancers.luau"
 if (Test-Path $ClubDancersSrc) {
     Copy-Item -LiteralPath $ClubDancersSrc -Destination (Join-Path $ScriptsDir "vicewaves_club_dancers.luau") -Force
 }
+$VolumeSrc = Join-Path $RepoRoot "luau\vicewaves_volume.luau"
+if (Test-Path $VolumeSrc) {
+    Copy-Item -LiteralPath $VolumeSrc -Destination (Join-Path $ScriptsDir "vicewaves_volume.luau") -Force
+}
 $SmartTrunkSrc = Join-Path $RepoRoot "luau\smart_trunk.luau"
 if (Test-Path $SmartTrunkSrc) {
     Copy-Item -LiteralPath $SmartTrunkSrc -Destination (Join-Path $ScriptsDir "smart_trunk.luau") -Force

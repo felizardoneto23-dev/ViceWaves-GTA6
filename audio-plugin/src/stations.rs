@@ -134,6 +134,9 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
     pub volume: Option<f32>,
+    /// Volume do carrossel (vale para todas as radios). Vazio = 100%, o som de sempre.
+    #[serde(default)]
+    pub wheel_volume: Option<f32>,
     pub last_station: Option<String>,
     pub progress: HashMap<String, SavedStationProgress>,
     #[serde(default)]
@@ -161,6 +164,7 @@ impl Default for PersistedState {
     fn default() -> Self {
         Self {
             volume: None,
+            wheel_volume: None,
             last_station: None,
             progress: HashMap::new(),
             recent_tracks: HashMap::new(),
