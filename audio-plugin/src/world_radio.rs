@@ -1,6 +1,6 @@
 //! Curated live internet radio stations ("Ao Vivo") seeded into `world_radio.json`.
 //!
-//! All 29 default entries are direct MP3/AAC streams verified against the Radio Browser
+//! All 44 default entries are direct MP3/AAC streams verified against the Radio Browser
 //! directory and include `radio_browser_uuid` so [`crate::stream`] can automatically resolve
 //! a fresh stream URL if a station's primary link ever changes.
 
@@ -51,9 +51,9 @@ fn entry(
     }
 }
 
-/// 29 curated live stations ordered so the top 16 fill the native car wheel with maximum
+/// 44 curated live stations ordered so the first ones fill the native car wheel with maximum
 /// genre variety (Brasil, Miami, Latina, K-Pop, Clássica, Synthwave, Club, Hip-Hop, Lo-Fi,
-/// Reggae, Jazz & Metal) while all 29 appear in the F3 menu.
+/// Reggae, Jazz & Metal) while all 44 appear in the F3 menu.
 pub fn default_world_radios() -> Vec<WorldRadioEntry> {
     vec![
         // --- Top 16 (Roda do carro: 1 de cada estilo) ---
@@ -97,6 +97,88 @@ pub fn default_world_radios() -> Vec<WorldRadioEntry> {
             &[],
             "00bc4f1d-050c-49ae-bc42-a8aaa5d0ff5b",
         ),
+        // --- FMs conhecidas de cada regiao, com locutor ---
+        entry(
+            "live_br_band_fm",
+            "Band FM",
+            "São Paulo • Pagode & Sertanejo",
+            "96.1",
+            "#f97316",
+            "https://playerservices.streamtheworld.com/api/livestream-redirect/BANDFM_SPAAC.aac",
+            &[],
+            "bc1814ab-e5e2-4b6f-a10a-711d84ad1b8c",
+        ),
+        entry(
+            "live_br_jovem_pan_bh",
+            "Jovem Pan BH",
+            "Belo Horizonte • Pop & Hits",
+            "99.1",
+            "#e11d48",
+            "https://8062.brasilstream.com.br/stream",
+            &[],
+            "d4f0f5ca-b0a5-4de4-be3b-e686920d94b0",
+        ),
+        entry(
+            "live_br_globo_rj",
+            "Rádio Globo",
+            "Rio de Janeiro • Samba & Pop",
+            "98.1",
+            "#2563eb",
+            "https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO_GLOBO_RJAAC.aac",
+            &[],
+            "9d4cc69b-bb83-41c3-b76c-9da2eacee424",
+        ),
+        entry(
+            "live_br_itatiaia",
+            "Rádio Itatiaia",
+            "Minas Gerais • Notícia & Futebol",
+            "95.7",
+            "#dc2626",
+            "https://8903.brasilstream.com.br/stream",
+            &[],
+            "e5844d74-ce83-4e37-9b01-006b07c649e0",
+        ),
+        entry(
+            "live_br_piata",
+            "Piatã FM",
+            "Salvador • Axé & Pagodão",
+            "94.3",
+            "#eab308",
+            "https://streaming.livespanel.com:9430/stream",
+            &[],
+            "7b630dda-fb58-4c39-ba30-2f6eed3361ef",
+        ),
+        entry(
+            "live_br_clube_recife",
+            "Clube FM Recife",
+            "Recife • Brega, Piseiro & Forró",
+            "99.1",
+            "#16a34a",
+            "https://radio.saopaulo01.com.br/8016/stream",
+            &[],
+            "bdf9c69c-d858-4e73-b172-1a91bcaeb878",
+        ),
+        entry(
+            "live_br_jangadeiro",
+            "Jangadeiro FM",
+            "Fortaleza • Forró & Hits",
+            "88.9",
+            "#0ea5e9",
+            "https://stream.zeno.fm/xuh02vfzurhvv",
+            &[],
+            "c98912d9-35c1-413b-9f42-10f189221b6e",
+        ),
+        entry(
+            "live_br_massa",
+            "Massa FM",
+            "Curitiba • Sertanejo",
+            "97.7",
+            "#facc15",
+            "https://live.virtualcast.com.br/massacuritiba",
+            &[],
+            "ec4d7c72-d4ca-43fd-8838-77879dfb9f24",
+        ),
+        // --- Estilos do mundo ---
         entry(
             "live_bossa_brazil",
             "Allzic Bossa Nova",
@@ -224,8 +306,8 @@ pub fn default_world_radios() -> Vec<WorldRadioEntry> {
             "Brasil • Pop & Hits SP",
             "98.5",
             "#f43f5e",
-            "https://ice.fabricahost.com.br/metrosppop",
-            &[],
+            "https://ice.fabricahost.com.br/metropolitana985sp",
+            &["https://ice.fabricahost.com.br/metrosppop"],
             "644f8c79-4b7f-4c22-9f5f-4152525d4e30",
         ),
         entry(
@@ -348,6 +430,77 @@ pub fn default_world_radios() -> Vec<WorldRadioEntry> {
             &[],
             "963fa65f-0601-11e8-ae97-52543be04c81",
         ),
+        // --- Mais FMs conhecidas de cada regiao ---
+        entry(
+            "live_br_kiss",
+            "Kiss FM",
+            "São Paulo • Classic Rock",
+            "92.5",
+            "#b91c1c",
+            "https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO_KISSFM_ADP.aac",
+            &[],
+            "2442fea9-64ca-4a6d-a942-8abfd7cb42f5",
+        ),
+        entry(
+            "live_br_nova_brasil",
+            "Nova Brasil FM",
+            "São Paulo • MPB",
+            "89.7",
+            "#22c55e",
+            "https://playerservices.streamtheworld.com/api/livestream-redirect/NOVABRASIL_SPAAC.aac",
+            &[],
+            "b6302b14-baca-463a-b984-7024a950a099",
+        ),
+        entry(
+            "live_br_transcontinental",
+            "Transcontinental FM",
+            "São Paulo • Samba & Pagode",
+            "104.7",
+            "#f59e0b",
+            "https://ice.fabricahost.com.br/transcontinentalsp48",
+            &[],
+            "01a2cdd3-da0d-75e9-b7fb-13bb205fa4ec",
+        ),
+        entry(
+            "live_br_liberdade_bh",
+            "Liberdade FM",
+            "Belo Horizonte • Sertanejo",
+            "92.9",
+            "#a16207",
+            "https://8335.brasilstream.com.br/stream",
+            &[],
+            "d2678e94-cc54-457a-bef4-2fc355ec4199",
+        ),
+        entry(
+            "live_br_bahia_fm",
+            "Bahia FM",
+            "Salvador • Música Baiana",
+            "88.7",
+            "#f43f5e",
+            "https://ice.fabricahost.com.br/radiobahiafm",
+            &[],
+            "a61eff3f-323b-4c7c-95da-8c9f804d5e88",
+        ),
+        entry(
+            "live_br_liberal",
+            "Liberal FM",
+            "Belém • Som do Pará",
+            "97.5",
+            "#8b5cf6",
+            "http://177.105.192.70:9750/liberalfm.mp3",
+            &[],
+            "44313e8b-8999-4e00-ac9d-3d59c62c3a50",
+        ),
+        entry(
+            "live_br_difusora_am",
+            "Difusora Manaus",
+            "Manaus • Toada & Popular",
+            "96.9",
+            "#14b8a6",
+            "http://69.16.236.247:9300/;mp3",
+            &[],
+            "1dedfe49-c6fd-4105-a017-3857f5069d80",
+        ),
     ]
 }
 
@@ -372,10 +525,17 @@ pub fn load_or_seed_world_radios(stations_dir: &Path) -> Vec<WorldRadioEntry> {
         Some(mut list) => {
             let defaults = default_world_radios();
             let mut changed = false;
+            // Radio nova entra logo depois da vizinha dela na lista padrao (e nao no fim), para quem
+            // ja tem o arquivo tambem ve-la no carro. Edicoes do jogador ficam como estao.
+            let mut at = 0;
             for d in defaults {
-                if !list.iter().any(|e| e.id == d.id) {
-                    list.push(d);
-                    changed = true;
+                match list.iter().position(|e| e.id == d.id) {
+                    Some(i) => at = i + 1,
+                    None => {
+                        list.insert(at, d);
+                        at += 1;
+                        changed = true;
+                    }
                 }
             }
             if changed {
@@ -401,6 +561,33 @@ pub fn load_or_seed_world_radios(stations_dir: &Path) -> Vec<WorldRadioEntry> {
         .collect()
 }
 
+/// FMs com locutor, programa e comercial. O aviso aparece embaixo do nome da radio.
+pub fn has_host(id: &str) -> bool {
+    matches!(
+        id,
+        "live_br_fm_o_dia"
+            | "live_br_mix_fm"
+            | "live_br_89_rock"
+            | "live_br_metropolitana"
+            | "live_latin_los40"
+            | "live_br_band_fm"
+            | "live_br_jovem_pan_bh"
+            | "live_br_globo_rj"
+            | "live_br_itatiaia"
+            | "live_br_piata"
+            | "live_br_clube_recife"
+            | "live_br_jangadeiro"
+            | "live_br_massa"
+            | "live_br_kiss"
+            | "live_br_nova_brasil"
+            | "live_br_transcontinental"
+            | "live_br_liberdade_bh"
+            | "live_br_bahia_fm"
+            | "live_br_liberal"
+            | "live_br_difusora_am"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,7 +603,7 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
 
         let seeded = load_or_seed_world_radios(&dir);
-        assert_eq!(seeded.len(), 29);
+        assert_eq!(seeded.len(), 44);
         assert!(dir.join("world_radio.json").is_file());
 
         // Disable one entry and verify reload respects the edit.
@@ -429,9 +616,32 @@ mod tests {
         .unwrap();
 
         let reloaded = load_or_seed_world_radios(&dir);
-        assert_eq!(reloaded.len(), 28);
+        assert_eq!(reloaded.len(), 43);
         assert!(!reloaded.iter().any(|e| e.id == seeded[0].id));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Quem ja tinha o arquivo antigo ganha as FMs novas no comeco, sem perder o que editou.
+    #[test]
+    fn new_stations_join_an_old_file_in_their_place() {
+        let dir = std::env::temp_dir().join(format!("vw_world_radio_old_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let mut old = default_world_radios();
+        old.retain(|e| e.id != "live_br_band_fm" && e.id != "live_br_difusora_am");
+        old[1].name = "Minha Mix".into();
+        fs::write(dir.join("world_radio.json"), serde_json::to_string(&old).unwrap()).unwrap();
+        let got = load_or_seed_world_radios(&dir);
+        let ids = |l: &[WorldRadioEntry]| l.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&got), ids(&default_world_radios()));
+        assert_eq!(got[1].name, "Minha Mix");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_list_only_names_real_stations() {
+        let all = default_world_radios();
+        assert_eq!(all.iter().filter(|e| has_host(&e.id)).count(), 20);
+        assert!(!has_host("live_nightride"));
     }
 }

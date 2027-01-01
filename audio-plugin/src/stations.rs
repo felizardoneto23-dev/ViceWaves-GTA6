@@ -651,10 +651,15 @@ pub fn append_world_radios(stations_dir: &Path, stations: &mut Vec<Station>) {
         if stations.iter().any(|s| s.id == entry.id) {
             continue;
         }
+        let subtitle = if crate::world_radio::has_host(&entry.id) {
+            format!("{} • Com locutor", entry.subtitle)
+        } else {
+            entry.subtitle
+        };
         stations.push(Station {
             id: entry.id,
             name: entry.name,
-            subtitle: entry.subtitle,
+            subtitle,
             badge: entry.badge,
             category: "Ao Vivo".to_string(),
             club: false,
