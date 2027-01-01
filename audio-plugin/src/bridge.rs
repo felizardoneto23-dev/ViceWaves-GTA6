@@ -22,10 +22,10 @@ const HEADER_BYTES_WIRE: usize = 64;
 /// 12 tile canvases + 1 header + 1 footer + 1 toast = 15 active canvases (strictly <= VISE's 16 cap).
 pub const MAX_TILE_SLOTS: usize = 12;
 
-/// Up to 64 rendered wheel-station covers (`236x236` RGBA8 each, in `.bss`) so Luau can upload
+/// Up to 96 rendered wheel-station covers (`236x236` RGBA8 each, in `.bss`) so Luau can upload
 /// and swap the 16 fixed radio-wheel slots in-place via `vise.gameui.picture_rgba` without ever
 /// hitting VISE's 16-picture cap or `picture_release` refcount locks.
-pub const MAX_WHEEL_TILE_SLOTS: usize = 64;
+pub const MAX_WHEEL_TILE_SLOTS: usize = 96;
 
 struct SyncBuffer<const N: usize>(UnsafeCell<[u8; N]>);
 unsafe impl<const N: usize> Sync for SyncBuffer<N> {}
