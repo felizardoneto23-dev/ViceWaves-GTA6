@@ -1,26 +1,21 @@
 //! Rodizio das musicas: conhecidas o tempo todo, descobertas no meio, e o acervo inteiro tocando ao
 //! longo dos dias.
 //!
-//! Antes, cada abertura do jogo embaralhava tudo de novo (so as 8 ultimas eram lembradas) e as de
-//! `hits/` saiam todas no comeco, deixando uma fila longa so de desconhecidas. Agora:
-//!   * o diario (`.vicewaves_ouvidas.json`) guarda quantas vezes cada musica foi ouvida de verdade;
-//!     a proxima fila comeca pelas menos ouvidas, mesmo dias depois;
-//!   * as conhecidas ficam espalhadas pela fila inteira e podem voltar antes das outras, nunca com
-//!     menos de `KNOWN_MIN_GAP` musicas de distancia;
-//!   * as "raras" (free step dentro da radio de house, por exemplo) tocam metade das vezes;
-//!   * as calmas fora de lugar so entram de madrugada ou com chuva.
+//! O diario (`.vicewaves_ouvidas.json`) guarda o que ja foi ouvido de verdade, entre uma abertura do
+//! jogo e outra. A fila anda em voltas:
+//!   * primeiro TODAS as que nunca tocaram, sem repetir nenhuma antes disso;
+//!   * depois as que estao ha mais tempo sem tocar (em faixas, cada uma embaralhada), entao toda
+//!     volta passa de novo pela radio inteira e a recem-ouvida vai para o fim;
+//!   * dentro da volta, as conhecidas saem espalhadas por igual entre as descobertas.
+//! Hora, chuva e clima so trocam a ordem entre musicas da mesma volta (`apply_mood_to_queue`).
 use crate::player::{build_smart_radio_order, fold_query_text, primary_artist_key, xorshift64};
 use crate::stations::TrackInfo;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Uma conhecida so volta depois de pelo menos tantas outras musicas.
-const KNOWN_MIN_GAP: f32 = 24.0;
-/// No maximo 2 conhecidas para cada descoberta (a nao ser que a radio quase so tenha conhecidas).
-const KNOWN_MAX_SHARE: f32 = 0.67;
-/// Ouvida ha menos tempo que isto (segundos de radio tocando) = conta como uma audicao a mais.
-const RECENT_SECS: f64 = 9000.0;
+/// As ja ouvidas se dividem em tantas faixas, da mais antiga para a mais recente.
+const AGE_BANDS: usize = 8;
 const ARTIST_GAP: usize = 9;
 const HEARD_FILE: &str = ".vicewaves_ouvidas.json";
 
@@ -96,12 +91,22 @@ impl Heard {
         }
     }
 
-    /// Peso da musica na fila: quanto menor, mais cedo toca.
-    fn load_of(&self, path: &Path, now: f64) -> u32 {
-        match self.map.get(&track_key(path)) {
-            None => 0,
-            Some(&(n, last)) => n + u32::from(now - last < RECENT_SECS),
+    /// Ja foi ouvida alguma vez?
+    pub fn has(&self, path: &Path) -> bool {
+        self.map.contains_key(&track_key(path))
+    }
+
+    /// Volta de cada musica: 0 = nunca ouvida; 1..=AGE_BANDS = ouvida, da mais antiga a mais recente.
+    fn bands(&self, tracks: &[TrackInfo]) -> Vec<u32> {
+        let last: Vec<Option<f64>> =
+            tracks.iter().map(|t| self.map.get(&track_key(&t.path)).map(|v| v.1)).collect();
+        let mut old: Vec<usize> = (0..tracks.len()).filter(|&i| last[i].is_some()).collect();
+        old.sort_by(|&a, &b| last[a].partial_cmp(&last[b]).unwrap_or(std::cmp::Ordering::Equal));
+        let mut out = vec![0; tracks.len()];
+        for (rank, &i) in old.iter().enumerate() {
+            out[i] = 1 + (rank * AGE_BANDS / old.len()) as u32;
         }
+        out
     }
 }
 
@@ -151,12 +156,10 @@ fn take(
     queue.remove(k)
 }
 
-/// Monta a fila de uma radio. Pode repetir conhecidas; toda descoberta e toda conhecida aparece ao
-/// menos uma vez (as raras, uma vez a cada duas filas).
+/// Monta a fila de uma radio: cada musica aparece exatamente uma vez, as nunca ouvidas antes.
 pub fn plan(
     tracks: &[TrackInfo],
     heard: &Heard,
-    now: f64,
     rng: &mut u64,
     avoid_artists: &[String],
     avoid_tracks: &[usize],
@@ -168,59 +171,27 @@ pub fn plan(
     if ids.len() < 3 {
         return (0..tracks.len()).collect();
     }
-    let tag: Vec<Tag> = tracks.iter().map(tag_of).collect();
-    let mut load: Vec<u32> = tracks.iter().map(|t| heard.load_of(&t.path, now)).collect();
+    let band = heard.bands(tracks);
     let artists: Vec<String> =
         tracks.iter().enumerate().map(|(i, t)| primary_artist_key(&t.artist, i)).collect();
+    let (known, found): (Vec<usize>, Vec<usize>) = ids.iter().copied().partition(|&i| tag_of(&tracks[i]).known);
+    let mut known = spread(tracks, &known, &band, rng);
+    let mut found = spread(tracks, &found, &band, rng);
 
-    let pick = |f: &dyn Fn(&Tag) -> bool| -> Vec<usize> { ids.iter().copied().filter(|&i| f(&tag[i])).collect() };
-    let mut known = spread(tracks, &pick(&|t| t.known), &load, rng);
-    let normal = spread(tracks, &pick(&|t| !t.known && !t.rare), &load, rng);
-    let mut rare = spread(tracks, &pick(&|t| !t.known && t.rare), &load, rng);
-    if !normal.is_empty() {
-        rare.truncate(rare.len().div_ceil(2));
-    }
-    // Raras espalhadas por igual no meio das descobertas.
-    let mut found = Vec::with_capacity(normal.len() + rare.len());
-    let every = normal.len() as f32 / (rare.len() as f32 + 1.0);
-    let mut rares = rare.into_iter();
-    let mut due = every;
-    for (k, id) in normal.into_iter().enumerate() {
-        while k as f32 >= due {
-            due += every.max(1.0);
-            found.extend(rares.next());
-        }
-        found.push(id);
-    }
-    found.extend(rares);
-
-    let (k, d) = (known.len(), found.len());
-    let share = if d == 0 {
-        1.0
-    } else {
-        let natural = k as f32 / (k + d) as f32;
-        natural.max((k as f32 / KNOWN_MIN_GAP).min(KNOWN_MAX_SHARE))
-    };
     let mut recent: Vec<String> = avoid_artists.to_vec();
-    let mut order: Vec<usize> = Vec::with_capacity(tracks.len() * 2);
-    let mut fresh_known = k;
-    let mut credit = 1.0f32; // abre sempre com uma conhecida
-    while !found.is_empty() || fresh_known > 0 {
-        // A terceira musica e sempre descoberta: quem joga pouco por vez tambem ouve o acervo todo.
-        let discover = order.len() == 2 && !found.is_empty();
-        let want_known = !known.is_empty() && !discover && (found.is_empty() || credit >= 0.5);
-        credit += share - if want_known { 1.0 } else { 0.0 };
-        let id = if want_known {
-            let id = take(&mut known, &load, &artists, &recent, avoid_tracks);
-            fresh_known = fresh_known.saturating_sub(1);
-            if !found.is_empty() {
-                load[id] += 1;
-                known.push(id);
-            }
-            id
-        } else {
-            take(&mut found, &load, &artists, &recent, avoid_tracks)
-        };
+    let mut order: Vec<usize> = Vec::with_capacity(ids.len());
+    let mut credit = 1.0f32; // abre com uma conhecida, se ainda houver alguma nesta volta
+    while !(known.is_empty() && found.is_empty()) {
+        let first = |q: &[usize]| q.first().map_or(u32::MAX, |&i| band[i]);
+        let lap = first(&known).min(first(&found));
+        let left = |q: &[usize]| q.iter().take_while(|&&i| band[i] == lap).count();
+        let (k, d) = (left(&known), left(&found));
+        let want_known = d == 0 || (k > 0 && credit >= 0.5);
+        if k > 0 && d > 0 {
+            credit += k as f32 / (k + d) as f32 - if want_known { 1.0 } else { 0.0 };
+        }
+        let queue = if want_known { &mut known } else { &mut found };
+        let id = take(queue, &band, &artists, &recent, avoid_tracks);
         recent.push(artists[id].clone());
         order.push(id);
     }
@@ -270,69 +241,89 @@ mod tests {
     }
 
     #[test]
-    fn conhecidas_espalhadas_e_todas_tocam() {
+    fn cada_musica_uma_vez_e_conhecidas_espalhadas() {
         for (k, d) in [(12, 67), (45, 34), (3, 60), (80, 10), (0, 50), (40, 0), (2, 1)] {
             let t = library(k, d);
             for seed in 1..=20u64 {
                 let mut rng = seed * 7919;
-                let o = plan(&t, &Heard::default(), 0.0, &mut rng, &[], &[]);
+                let o = plan(&t, &Heard::default(), &mut rng, &[], &[]);
                 let mut seen = vec![0; t.len()];
                 o.iter().for_each(|&i| seen[i] += 1);
-                assert!(seen.iter().all(|&n| n > 0), "{k}/{d}: ficou musica de fora");
-                assert!(seen[k..].iter().all(|&n| n == 1), "{k}/{d}: descoberta repetida");
+                assert!(seen.iter().all(|&n| n == 1), "{k}/{d}: falta ou repete musica");
                 if k > 0 {
                     assert!(o[0] < k, "abre com conhecida");
                 }
-                // Nunca mais que um punhado de desconhecidas seguidas, nem no fim da fila.
-                if k >= 12 {
+                // As conhecidas nao se juntam: o vao entre elas fica perto do natural.
+                if k >= 12 && d > 0 {
                     let mut run = 0;
                     for &i in &o {
                         run = if i >= k { run + 1 } else { 0 };
-                        assert!(run <= 2, "{k}/{d}: {run} desconhecidas seguidas");
+                        assert!(run <= d / k + 2, "{k}/{d}: {run} descobertas seguidas");
                     }
                 }
-                // Conhecida repetida so com distancia.
-                let mut last: HashMap<usize, usize> = HashMap::new();
-                for (p, &i) in o.iter().enumerate() {
-                    if let Some(q) = last.insert(i, p) {
-                        assert!(p - q >= 8, "{k}/{d}: conhecida voltou depois de {}", p - q);
-                    }
-                    if p > 0 && t.len() > 20 {
-                        assert_ne!(t[i].artist, t[o[p - 1]].artist, "{k}/{d}: mesmo artista seguido");
+                if t.len() > 20 {
+                    for w in o.windows(2) {
+                        assert_ne!(t[w[0]].artist, t[w[1]].artist, "{k}/{d}: mesmo artista seguido");
                     }
                 }
             }
         }
     }
 
-    /// Sessoes curtas em dias diferentes: o acervo inteiro toca antes de alguem repetir demais.
+    /// Sessoes curtas, em dias diferentes: a radio inteira toca antes de qualquer repeticao, volta
+    /// depois de volta, e o que acabou de tocar demora a voltar.
     #[test]
-    fn sessoes_curtas_cobrem_o_acervo() {
-        let t = library(40, 60);
-        let mut heard = Heard::default();
-        let (mut now, mut rng, mut total) = (0.0, 99u64, 0);
-        while heard.map.len() < t.len() {
-            let o = plan(&t, &heard, now, &mut rng, &[], &[]);
-            for &i in o.iter().take(8) {
-                heard.mark(&t[i].path, now);
-                now += 200.0;
-                total += 1;
+    fn sessoes_curtas_passam_por_todas_sem_repetir() {
+        for (k, d, each) in [(40, 60, 8), (15, 86, 10), (14, 44, 3), (12, 24, 1)] {
+            let t = library(k, d);
+            let n = t.len();
+            let mut heard = Heard::default();
+            let (mut rng, mut played) = (99u64, Vec::new());
+            while played.len() < n * 4 {
+                for &i in plan(&t, &heard, &mut rng, &[], &[]).iter().take(each) {
+                    heard.mark(&t[i].path, played.len() as f64 * 200.0);
+                    played.push(i);
+                }
             }
-            assert!(total < 260, "{} de {} em {total} musicas", heard.map.len(), t.len());
+            let first: std::collections::HashSet<usize> = played[..n].iter().copied().collect();
+            assert!(first.len() + 2 >= n, "{k}/{d}: so {} de {n} na primeira volta", first.len());
+            let mut last: HashMap<usize, usize> = HashMap::new();
+            for (p, &i) in played.iter().enumerate() {
+                if let Some(q) = last.insert(i, p) {
+                    assert!(p - q >= n / 3, "{k}/{d}: voltou depois de {} musicas", p - q);
+                }
+            }
+            for i in 0..n {
+                assert!(played.len() - last[&i] <= n * 3, "{k}/{d}: musica esquecida");
+            }
         }
-        let worst = heard.map.values().map(|v| v.0).max().unwrap();
-        assert!(worst <= 5, "uma musica tocou {worst} vezes antes de todas tocarem");
-        println!("acervo de {} coberto em {total} musicas, a mais tocada saiu {worst}x", t.len());
+    }
+
+    /// Musica nova na pasta fura a fila uma vez so; nao monopoliza a radio.
+    #[test]
+    fn musica_nova_toca_logo_e_uma_vez() {
+        let mut t = library(10, 30);
+        let mut heard = Heard::default();
+        for n in 0..5 {
+            for (i, x) in t.iter().enumerate() {
+                heard.mark(&x.path, f64::from(n * 100) + i as f64);
+            }
+        }
+        t.push(tr("Recem", "chegada", false));
+        assert_eq!(plan(&t, &heard, &mut 7, &[], &[])[0], 40);
+        heard.mark(&t[40].path, 9999.0);
+        let o = plan(&t, &heard, &mut 7, &[], &[]);
+        assert!(o.iter().position(|&i| i == 40).unwrap() >= 15);
     }
 
     #[test]
     fn som_de_teste_some_quando_ha_musica() {
         let mut t = library(5, 5);
         t.push(TrackInfo { duration_secs: 5.0, ..tr("", "demo", false) });
-        let o = plan(&t, &Heard::default(), 0.0, &mut 5, &[], &[]);
+        let o = plan(&t, &Heard::default(), &mut 5, &[], &[]);
         assert!(!o.contains(&10));
         let so_demo = vec![t[10].clone()];
-        assert_eq!(plan(&so_demo, &Heard::default(), 0.0, &mut 5, &[], &[]), vec![0]);
+        assert_eq!(plan(&so_demo, &Heard::default(), &mut 5, &[], &[]), vec![0]);
     }
 
     #[test]
@@ -342,8 +333,8 @@ mod tests {
         let mut h = Heard::load(&dir);
         h.mark(Path::new("a/Canção - Ação.mp3"), 10.0);
         let h2 = Heard::load(&dir);
-        assert_eq!(h2.load_of(Path::new("b/cancao - acao.ogg"), 1e6), 1);
-        assert_eq!(h2.load_of(Path::new("b/cancao - acao.ogg"), 20.0), 2);
+        assert!(h2.has(Path::new("b/cancao - acao.ogg")));
+        assert!(!h2.has(Path::new("b/outra.ogg")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -369,7 +360,7 @@ mod tests {
                 let mut sess = 0;
                 while full == 0 && n < 20000 {
                     let art: Vec<String> = tail.iter().map(|&i| primary_artist_key(&t[i].artist, i)).collect();
-                    let o = if novo { plan(t, &heard, now, &mut rng, &art, &tail) } else { build_smart_radio_order(t, &mut rng, &art, &tail) };
+                    let o = if novo { plan(t, &heard, &mut rng, &art, &tail) } else { build_smart_radio_order(t, &mut rng, &art, &tail) };
                     // sessoes alternando 6 e 20 musicas nesta radio
                     for &i in o.iter().take(if { sess += 1; sess % 2 == 0 } { 6 } else { 20 }) {
                         heard.mark(&t[i].path, now);

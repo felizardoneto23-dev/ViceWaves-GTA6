@@ -4488,13 +4488,11 @@ impl EngineState {
         (avoid_artists, avoid_tracks)
     }
 
-    /// Fila nova da estacao: menos ouvidas primeiro, conhecidas espalhadas (ver `rotation::plan`).
+    /// Fila nova da estacao: nunca ouvidas primeiro, cada musica uma vez (ver `rotation::plan`).
     fn plan_station(&mut self, sidx: usize, avoid_artists: &[String], avoid_tracks: &[usize]) -> Vec<usize> {
-        let now = self.listen_now();
         crate::rotation::plan(
             &self.stations[sidx].tracks,
             &self.heard,
-            now,
             &mut self.rng_state,
             avoid_artists,
             avoid_tracks,
@@ -4508,11 +4506,7 @@ impl EngineState {
         let Some(st) = self.stations.get(sidx) else {
             return;
         };
-        if st.mode != StationMode::Radio
-            || !st.shuffle
-            || st.tracks.len() < 2
-            || !st.tracks.iter().any(|t| crate::rotation::tag_of(t).known)
-        {
+        if st.mode != StationMode::Radio || !st.shuffle || st.tracks.len() < 2 {
             return;
         }
         let long_away = self
@@ -4788,6 +4782,18 @@ impl EngineState {
         if self.hearing.1 >= need {
             self.hearing.1 = f64::NAN;
             let now = self.listen_base_secs + self.listen_session_secs;
+            self.heard.mark(&self.hearing.0, now);
+        }
+    }
+
+    /// Pulada pelo jogador depois de alguns segundos ja foi apresentada: sem isto ela voltaria a
+    /// abrir a radio toda vez, por ser das poucas "nunca ouvidas".
+    fn note_skipped(&mut self) {
+        const SKIP_SECS: f64 = 12.0;
+        let current = self.playing_track.as_ref().is_some_and(|(_, t)| t.path == self.hearing.0);
+        if current && !self.is_vinheta && self.hearing.1 >= SKIP_SECS {
+            self.hearing.1 = f64::NAN;
+            let now = self.listen_now();
             self.heard.mark(&self.hearing.0, now);
         }
     }
@@ -6739,11 +6745,14 @@ impl EngineState {
         if self.game_ctx.hour >= 0 && !crate::rotation::calm_hour(self.game_ctx.hour, raining) {
             if let Some(st) = self.stations.get(sidx) {
                 let calm = |i: usize| st.tracks.get(i).is_some_and(|t| crate::rotation::tag_of(t).calm);
+                let heard = |i: usize| st.tracks.get(i).is_some_and(|t| self.heard.has(&t.path));
                 let len = clock.order.len();
                 let cur = clock.cursor % len.max(1);
                 if len > 0 && calm(clock.order[cur]) {
                     let was = crate::rotation::tag_of(&st.tracks[clock.order[cur]]).known;
-                    let ok = |k: &usize| !calm(clock.order[*k]);
+                    // So da lugar a outra da mesma volta: se das nunca ouvidas so sobrou ela, toca ja.
+                    let fresh = !heard(clock.order[cur]);
+                    let ok = |k: &usize| !calm(clock.order[*k]) && !(fresh && heard(clock.order[*k]));
                     let same = |k: &usize| crate::rotation::tag_of(&st.tracks[clock.order[*k]]).known == was;
                     let next = (cur + 1..len).filter(ok).find(same).or_else(|| (cur + 1..len).find(ok));
                     if let Some(k) = next {
@@ -6772,7 +6781,12 @@ impl EngineState {
             return; // ainda medindo esta estacao
         }
         let look = crate::mood::MOOD_LOOKAHEAD.min(len - 1);
-        let positions: Vec<usize> = (0..look).map(|k| (clock.cursor + k) % len).collect();
+        // Sem dar a volta na fila (traria de novo uma que ja tocou) nem passar na frente das nunca ouvidas.
+        let cur = clock.cursor % len;
+        let heard = |pos: usize| st.tracks.get(clock.order[pos]).is_some_and(|t| self.heard.has(&t.path));
+        let fresh = !heard(cur);
+        let positions: Vec<usize> =
+            (cur..len.min(cur + look)).take_while(|&p| !(fresh && heard(p))).collect();
         let candidates: Vec<Option<f32>> = positions
             .iter()
             .map(|&pos| {
@@ -7892,6 +7906,7 @@ impl EngineState {
                 self.forced_next_track = None;
                 self.podcast_pending_episode = None;
                 self.clear_vinheta();
+                self.note_skipped();
                 self.quick_start = true;
                 self.step_track(true, false);
                 self.quick_start = false;
@@ -7908,6 +7923,7 @@ impl EngineState {
                 self.forced_next_track = None;
                 self.podcast_pending_episode = None;
                 self.clear_vinheta();
+                self.note_skipped();
                 self.quick_start = true;
                 self.step_track_by(delta, false);
                 self.quick_start = false;

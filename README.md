@@ -155,6 +155,7 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 - **"Com locutor"** aparece embaixo do nome das FMs que têm locutor e programação.
 - **Capas novas:** 15 rádios do mod ganharam capa com identidade própria. Quem já tem o mod continua com as capas atuais.
 - **Capas das rádios Ao Vivo:** as 44 ganharam capa própria no lugar da cinza, com o nome e o lugar de cada rádio. Chegam para todos pelo atualizador. São desenhos originais, não os logos oficiais.
+- **Todas as músicas tocam:** cada rádio agora passa por todas as músicas dela antes de repetir, mesmo em sessões curtas e dias diferentes. Música nova na pasta entra na frente. Antes, as mais conhecidas voltavam cedo demais e algumas quase não apareciam.
 
 ---
 
