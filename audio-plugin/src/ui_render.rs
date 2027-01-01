@@ -2208,7 +2208,7 @@ mod tests {
                     TILE_DIM,
                     image::imageops::FilterType::Lanczos3,
                 )),
-                None if st.is_live => Some(render_live_cover_art(&st.badge, &st.accent)),
+                None if st.is_live => crate::live_covers::load(&st.id),
                 None => None,
             }
         };

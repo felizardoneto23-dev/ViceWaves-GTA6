@@ -11,6 +11,7 @@
 //! * automatic audio-engine restarts are bounded by [`RestartLimiter`] (no restart loop).
 
 pub mod bridge;
+mod live_covers;
 mod carros;
 mod forecast;
 mod regions;

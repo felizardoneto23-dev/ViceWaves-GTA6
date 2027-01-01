@@ -5536,6 +5536,10 @@ local function poll_game_state(dt: number)
 		if wheel_setup_done then
 			local ok_idx, cur_idx = pcall(vise.native.call, "AUDIO::GET_PLAYER_RADIO_STATION_INDEX", "->i32")
 			local idx_num = if ok_idx and type(cur_idx) == "number" then cur_idx else 255
+			if Guard.vaga ~= idx_num then
+				Guard.vaga = idx_num
+				vise.log("ViceWaves vaga " .. idx_num)
+			end
 			local mapped: WheelSlotBinding? = nil
 			local radio_on = false
 			if veh_radio_powered then

@@ -4651,7 +4651,8 @@ impl EngineState {
                 })
                 .or_else(|| {
                     if st.is_live {
-                        Some(render_live_cover_art(&st.badge, &st.accent))
+                        crate::live_covers::load(&st.id)
+                            .or_else(|| Some(render_live_cover_art(&st.badge, &st.accent)))
                     } else {
                         None
                     }
@@ -4671,7 +4672,7 @@ impl EngineState {
         let out_dir = scripts_dir.join("vicewaves_tiles");
         let _ = std::fs::create_dir_all(&out_dir);
         for (idx, st) in stations.iter().enumerate() {
-            let custom_cover = if st.cover_path.is_some() {
+            let custom_cover = if st.cover_path.is_some() || crate::live_covers::has(&st.id) {
                 covers.get(idx).and_then(|c| c.as_ref())
             } else {
                 None
