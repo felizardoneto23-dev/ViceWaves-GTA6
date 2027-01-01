@@ -417,6 +417,47 @@ fn resample_stereo_linear(
     prev[1] = src[(frames - 1) * 2 + 1];
 }
 
+/// Sessao mais curta que isto nao conta como "radio pegando": tenta o proximo endereco.
+const MIN_GOOD_SECS: f32 = 15.0;
+/// Quadros seguidos sem virar som (~3 s) antes de desistir deste endereco.
+const MAX_BAD_PACKETS: u32 = 130;
+
+/// Como terminou uma conexao: quanto som saiu dela e por que parou.
+#[derive(Debug, Clone, Default)]
+struct StreamEnd {
+    heard_secs: f32,
+    rate: u32,
+    why: String,
+}
+
+impl StreamEnd {
+    fn fail(why: impl Into<String>) -> Self {
+        Self { why: why.into(), ..Self::default() }
+    }
+    fn good(&self) -> bool {
+        self.heard_secs >= MIN_GOOD_SECS
+    }
+}
+
+/// Falhas de radio ao vivo esperando para ir ao `vise.log` (a thread de rede nao fala com o host).
+static LIVE_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn note_live(msg: String) {
+    let mut q = LIVE_LOG.lock().unwrap_or_else(|p| p.into_inner());
+    if q.len() < 32 {
+        q.push(msg);
+    }
+}
+
+pub fn take_live_log() -> Vec<String> {
+    LIVE_LOG.try_lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+}
+
+/// Ordem das tentativas: comeca no endereco que tocou por ultimo.
+fn try_order(count: usize, start: usize) -> Vec<usize> {
+    (0..count).map(|i| (start + i) % count.max(1)).collect()
+}
+
 /// [`run_single_stream`] a prova de panic: um quadro corrompido que derrube o decodificador vira
 /// "conexao caiu" (reconecta) em vez de matar a thread e deixar so chiado para sempre.
 fn run_stream_guarded(
@@ -426,11 +467,11 @@ fn run_stream_guarded(
     ring: &Arc<Mutex<VecDeque<f32>>>,
     buffering: &Arc<AtomicBool>,
     meta: &Arc<Mutex<LiveStreamMeta>>,
-) -> bool {
+) -> StreamEnd {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_single_stream(agent, url, stop, ring, buffering, meta, 0)
     }))
-    .unwrap_or(false)
+    .unwrap_or_else(|_| StreamEnd::fail("decodificador quebrou"))
 }
 
 fn run_single_stream(
@@ -441,9 +482,9 @@ fn run_single_stream(
     buffering: &Arc<AtomicBool>,
     meta: &Arc<Mutex<LiveStreamMeta>>,
     depth: u8,
-) -> bool {
+) -> StreamEnd {
     if stop.load(Ordering::Acquire) || depth > 2 {
-        return false;
+        return StreamEnd::fail("parado");
     }
 
     let resp = match agent
@@ -453,7 +494,12 @@ fn run_single_stream(
         .call()
     {
         Ok(r) => r,
-        Err(_) => return false,
+        Err(e) => {
+            return StreamEnd::fail(match e {
+                ureq::Error::Status(code, _) => format!("servidor respondeu {code}"),
+                ureq::Error::Transport(t) => format!("sem conexao ({:?})", t.kind()),
+            })
+        }
     };
 
     let content_type = resp.header("Content-Type").unwrap_or("").to_string();
@@ -461,19 +507,18 @@ fn run_single_stream(
         let mut body = Vec::new();
         let mut limited = resp.into_reader().take(MAX_PLAYLIST_BYTES as u64);
         if limited.read_to_end(&mut body).is_err() {
-            return false;
+            return StreamEnd::fail("lista nao abriu");
         }
         let text = String::from_utf8_lossy(&body);
         let urls = extract_playlist_urls(&text);
+        let mut last = StreamEnd::fail("lista vazia");
         for sub in urls {
-            if run_single_stream(agent, &sub, stop, ring, buffering, meta, depth + 1) {
-                return true;
-            }
-            if stop.load(Ordering::Acquire) {
-                return false;
+            last = run_single_stream(agent, &sub, stop, ring, buffering, meta, depth + 1);
+            if last.good() || stop.load(Ordering::Acquire) {
+                break;
             }
         }
-        return false;
+        return last;
     }
 
     let metaint = resp
@@ -500,7 +545,7 @@ fn run_single_stream(
         &MetadataOptions::default(),
     ) {
         Ok(p) => p,
-        Err(_) => return false,
+        Err(e) => return StreamEnd::fail(format!("formato nao reconhecido ({content_type}): {e}")),
     };
     let mut format = probed.format;
     let Some(track) = format
@@ -508,14 +553,14 @@ fn run_single_stream(
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
     else {
-        return false;
+        return StreamEnd::fail("sem faixa de audio");
     };
     let track_id = track.id;
     let mut decoder =
         match symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())
         {
             Ok(d) => d,
-            Err(_) => return false,
+            Err(e) => return StreamEnd::fail(format!("sem decodificador: {e}")),
         };
 
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
@@ -525,6 +570,8 @@ fn run_single_stream(
     let mut resample_prev = [0.0f32; 2];
     let mut agc = LiveAgc::new();
     let mut connected_once = false;
+    let mut end = StreamEnd::default();
+    let mut bad_packets = 0u32;
 
     while !stop.load(Ordering::Acquire) {
         let packet = match format.next_packet() {
@@ -532,15 +579,29 @@ fn run_single_stream(
             // ResetRequired: comecou outro fluxo (OGG encadeado, comum em Icecast) com faixa e
             // decodificador novos. Seguir com os antigos descartava todos os pacotes (mudo para
             // sempre); sair do laco reconecta em ~1 s e a radio volta.
-            Err(_) => break,
+            Err(e) => {
+                end.why = format!("conexao caiu: {e}");
+                break;
+            }
         };
         if packet.track_id() != track_id {
             continue;
         }
         let decoded = match decoder.decode(&packet) {
             Ok(d) => d,
-            Err(SymphError::DecodeError(_)) => continue,
-            Err(_) => break,
+            // Um quadro ruim passa batido; so quadro ruim e chiado para sempre: troca de endereco.
+            Err(SymphError::DecodeError(e)) => {
+                bad_packets += 1;
+                if bad_packets > MAX_BAD_PACKETS {
+                    end.why = format!("som ilegivel: {e}");
+                    break;
+                }
+                continue;
+            }
+            Err(e) => {
+                end.why = format!("decodificador parou: {e}");
+                break;
+            }
         };
         let spec = *decoded.spec();
         let ch = spec.channels.count();
@@ -549,6 +610,9 @@ fn run_single_stream(
         if ch == 0 || sr == 0 || frames == 0 {
             continue;
         }
+        bad_packets = 0;
+        end.rate = sr;
+        end.heard_secs += frames as f32 / sr as f32;
         let needed = (frames as u64) * (ch as u64);
         let recreate = sample_buf
             .as_ref()
@@ -578,7 +642,7 @@ fn run_single_stream(
             }
             loop {
                 if stop.load(Ordering::Acquire) {
-                    return connected_once;
+                    return end;
                 }
                 let len = {
                     let guard = ring.lock().unwrap_or_else(|p| {
@@ -591,7 +655,7 @@ fn run_single_stream(
                     break;
                 }
                 if sleep_check_stop(stop, Duration::from_millis(15)) {
-                    return connected_once;
+                    return end;
                 }
             }
             let mut guard = ring.lock().unwrap_or_else(|p| {
@@ -610,7 +674,7 @@ fn run_single_stream(
         }
     }
 
-    connected_once
+    end
 }
 
 /// Rodio `Source` that pulls decoded live radio PCM from a background HTTP/ICY thread.
@@ -632,7 +696,7 @@ impl LiveStreamSource {
         primary_url: String,
         fallback_urls: Vec<String>,
         radio_browser_uuid: Option<String>,
-        _station_name: String,
+        station_name: String,
     ) -> (Self, Arc<Mutex<LiveStreamMeta>>) {
         let ring = Arc::new(Mutex::new(VecDeque::with_capacity(START_BUFFER_SAMPLES * 2)));
         let stop = Arc::new(AtomicBool::new(false));
@@ -660,6 +724,7 @@ impl LiveStreamSource {
                     .build();
 
                 let mut backoff_secs = 1u64;
+                let mut start = 0usize;
                 while !w_stop.load(Ordering::Acquire) {
                     let mut candidates = Vec::with_capacity(1 + fallback_urls.len());
                     candidates.push(primary_url.clone());
@@ -670,36 +735,39 @@ impl LiveStreamSource {
                     }
 
                     let mut connected = false;
-                    for url in &candidates {
+                    for idx in try_order(candidates.len(), start) {
                         if w_stop.load(Ordering::Acquire) {
                             return;
                         }
-                        if run_stream_guarded(
-                            &agent,
-                            url,
-                            &w_stop,
-                            &w_ring,
-                            &w_buffering,
-                            &w_meta,
-                        ) {
+                        let url = &candidates[idx];
+                        let end =
+                            run_stream_guarded(&agent, url, &w_stop, &w_ring, &w_buffering, &w_meta);
+                        if w_stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        note_live(format!(
+                            "{station_name}: endereco {} de {} parou depois de {:.0}s ({})",
+                            idx + 1,
+                            candidates.len(),
+                            end.heard_secs,
+                            end.why
+                        ));
+                        if end.good() {
+                            start = idx;
                             connected = true;
                             break;
                         }
                     }
 
-                    if !connected && !w_stop.load(Ordering::Acquire) {
+                    if !connected {
                         if let Some(uuid) = radio_browser_uuid.as_deref() {
-                            if let Some(fresh_url) = resolve_radio_browser_uuid(&agent, uuid) {
-                                if run_stream_guarded(
-                                    &agent,
-                                    &fresh_url,
-                                    &w_stop,
-                                    &w_ring,
-                                    &w_buffering,
-                                    &w_meta,
-                                ) {
-                                    connected = true;
-                                }
+                            if let Some(fresh) = resolve_radio_browser_uuid(&agent, uuid)
+                                .filter(|u| !candidates.contains(u))
+                            {
+                                connected = run_stream_guarded(
+                                    &agent, &fresh, &w_stop, &w_ring, &w_buffering, &w_meta,
+                                )
+                                .good();
                             }
                         }
                     }
@@ -942,5 +1010,88 @@ mod tests {
             last_loud = loud[0];
         }
         assert!(last_loud < 0.8 && last_loud >= 0.25, "loud={last_loud}");
+    }
+
+    #[test]
+    fn retry_starts_at_the_address_that_worked() {
+        assert_eq!(try_order(3, 0), vec![0, 1, 2]);
+        assert_eq!(try_order(3, 2), vec![2, 0, 1]);
+        assert!(try_order(0, 0).is_empty());
+        assert!(!StreamEnd { heard_secs: 3.0, ..Default::default() }.good(), "tocou 3 s e caiu");
+    }
+
+    /// Toca de verdade cada radio ao vivo com o decodificador do mod. Precisa de internet:
+    /// `cargo test --lib radios_ao_vivo -- --ignored --nocapture`. `RADIOS_EXTRA` = linhas `nome|url`.
+    #[test]
+    #[ignore]
+    fn radios_ao_vivo_tocam_de_verdade() {
+        let mut list: Vec<(String, String)> = Vec::new();
+        for e in crate::world_radio::default_world_radios() {
+            list.push((e.id.clone(), e.url.clone()));
+            for f in e.fallback_urls {
+                list.push((format!("{} (reserva)", e.id), f));
+            }
+        }
+        for l in std::env::var("RADIOS_EXTRA").unwrap_or_default().lines() {
+            if let Some((n, u)) = l.trim().split_once('|') {
+                list.push((n.to_string(), u.to_string()));
+            }
+        }
+        let jobs: Vec<_> = list
+            .into_iter()
+            .map(|(name, url)| {
+                thread::spawn(move || {
+                    let agent = ureq::AgentBuilder::new()
+                        .timeout_connect(Duration::from_secs(5))
+                        .timeout_read(Duration::from_secs(8))
+                        .redirects(6)
+                        .build();
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let ring = Arc::new(Mutex::new(VecDeque::new()));
+                    let (s2, r2) = (Arc::clone(&stop), Arc::clone(&ring));
+                    let eater = thread::spawn(move || {
+                        let (mut all, mut hf, mut lp, mut n) = (0f64, 0f64, [0f32; 4], 0u64);
+                        for _ in 0..200 {
+                            thread::sleep(Duration::from_millis(100));
+                            let got: Vec<f32> = r2.lock().unwrap().drain(..).collect();
+                            for q in got.chunks_exact(2) {
+                                let x = q[0];
+                                // 4 polos em 11 kHz: o que sobra acima e o "brilho" do som.
+                                let mut v = x;
+                                for l in lp.iter_mut() {
+                                    *l += 0.763 * (v - *l);
+                                    v = *l;
+                                }
+                                let h = x - v;
+                                all += (x * x) as f64;
+                                hf += (h * h) as f64;
+                                n += 1;
+                            }
+                        }
+                        s2.store(true, Ordering::Release);
+                        (n as f64 / 48_000.0, (all / n.max(1) as f64).sqrt(), (hf / all.max(1e-12)).sqrt())
+                    });
+                    let end = run_stream_guarded(
+                        &agent,
+                        &url,
+                        &stop,
+                        &ring,
+                        &Arc::new(AtomicBool::new(true)),
+                        &Arc::new(Mutex::new(LiveStreamMeta::default())),
+                    );
+                    stop.store(true, Ordering::Release);
+                    let (secs, rms, bright) = eater.join().unwrap();
+                    format!(
+                        "RADIO {name:34} {} som={secs:5.1}s taxa={:5} volume={rms:.3} brilho={bright:.3} {} {url}",
+                        if secs > 8.0 && rms > 0.005 { "OK  " } else { "RUIM" },
+                        end.rate,
+                        end.why
+                    )
+                })
+            })
+            .collect();
+        for j in jobs {
+            println!("{}", j.join().unwrap());
+        }
     }
 }

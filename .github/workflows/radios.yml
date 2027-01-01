@@ -1,0 +1,49 @@
+name: Ouvir as radios ao vivo
+
+# Toca cada radio ao vivo por uns segundos com o decodificador do mod. Nao publica nada.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["correcao/radios*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ouvir:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: audio-plugin
+    env:
+      RADIOS_EXTRA: |
+        SP Band FM|https://playerservices.streamtheworld.com/api/livestream-redirect/BANDFM_SPAAC.aac
+        SP Jovem Pan|https://stream.zeno.fm/c45wbq2us3buv
+        SP Massa|https://stm01.virtualcast.com.br:8000/massasaopaulo
+        SP Kiss|https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO_KISSFM_ADP.aac
+        SP NovaBrasil|https://playerservices.streamtheworld.com/api/livestream-redirect/NOVABRASIL_SPAAC.aac
+        SP Transcontinental|https://ice.fabricahost.com.br/transcontinentalsp48
+        RJ Globo|https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO_GLOBO_RJAAC.aac
+        RJ Tupi|https://8923.brasilstream.com.br/stream
+        MG Itatiaia|https://8903.brasilstream.com.br/stream
+        MG Clube 96.5|https://8112.brasilstream.com.br/stream
+        MG Liberdade|https://8335.brasilstream.com.br/stream
+        MG JovemPan|https://8062.brasilstream.com.br/stream
+        BA Bahia FM|https://ice.fabricahost.com.br/radiobahiafm
+        BA Piata|https://streaming.livespanel.com:9430/stream
+        PE Clube 99.1|https://radio.saopaulo01.com.br/8016/stream
+        PE Recife FM|https://ssl.zoeweb.net/proxy/recifefm?mp=%2Fstream
+        CE Jangadeiro|https://stream.zeno.fm/xuh02vfzurhvv
+        PR Massa Curitiba|https://live.virtualcast.com.br/massacuritiba
+        SC JP Floripa|https://live.paineldj.com.br/proxy/jfloripa?mp=/stream
+        DF Clube|https://radio.saopaulo01.com.br:10913/stream
+        PA Liberal|https://s09.maxcast.com.br:8122/live
+        PA Liberal 97.5|http://177.105.192.70:9750/liberalfm.mp3
+        AM Difusora|http://69.16.236.247:9300/;mp3
+        RN 94FM|https://cidadedosolaac.jmvstream.com/stream
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testes das radios
+        run: cargo test --lib stream
+      - name: Ouvir todas
+        run: cargo test --lib radios_ao_vivo -- --ignored --nocapture

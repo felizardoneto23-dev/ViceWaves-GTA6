@@ -410,6 +410,9 @@ extern "C" fn on_tick(_user: *mut c_void, dt_seconds: f64) {
         }
 
         // Flush errors captured on any thread into `vise.log` (game tick thread only).
+        for line in stream::take_live_log() {
+            unsafe { (*host_ptr).log_msg(VISE_LOG_INFO, &format!("ViceWaves ao vivo: {line}")) };
+        }
         for line in drain_errors(MAX_LOG_LINES_PER_TICK) {
             unsafe { (*host_ptr).log_msg(VISE_LOG_WARN, &line) };
         }
