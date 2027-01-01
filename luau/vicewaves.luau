@@ -3977,6 +3977,7 @@ end
 -- 1 unica chamada por mudanca de clima, sem spam de `SET_CURR_WEATHER_STATE(..., true)`
 -- que causava piscadas no ceu e nas nuvens volumetricas.
 function Wx.apply_native_transition(weather_name: string, duration: number): boolean
+	pcall(vise.events.emit, "vicewaves:clima", {})
 	return pcall(
 		vise.native.call,
 		"MISC::SET_WEATHER_TYPE",
