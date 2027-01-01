@@ -1,6 +1,8 @@
 //! Outros mods do jogador na aba "Extras & Mods" do F3: quais existem, o que fazem e ligar/desligar.
 //! Ligar e desligar usa o jeito do proprio VISE: o arquivo vai para `.disabled` e volta. Nada e apagado.
 //! Script (`.luau`) entra e sai com o jogo aberto; plugin (`.asi`) so quando o jogo abre de novo.
+//! Mod que troca arquivos do jogo (`game_files`) leva esses arquivos junto para `mods/.disabled`, que o VISE ignora;
+//! sem isso o jogo ficaria mudo, porque quem toca o som novo e o script. Vale quando o jogo abre de novo.
 //! A lista so e lida ao abrir a aba, e os desenhos so sao abertos para pintar os cartoes da tela.
 
 use image::RgbaImage;
@@ -13,7 +15,8 @@ macro_rules! arts {
 }
 
 static ARTS: &[(&str, &[u8])] = arts![
-    "clima", "ceu", "calor", "mapa", "login", "grave", "mala", "emotes", "tiro", "surf", "espelho", "teleporte", "mod",
+    "clima", "ceu", "calor", "mapa", "login", "grave", "mala", "emotes", "tiro", "surf", "espelho", "cabelo", "barba",
+    "teleporte", "mod",
 ];
 
 /// Desenho do cartao (440x184). Aberto na hora de pintar: nada fica guardado na memoria.
@@ -22,10 +25,14 @@ pub fn art(id: &str) -> Option<RgbaImage> {
     Some(image::load_from_memory(png).ok()?.to_rgba8())
 }
 
+type GameFiles = &'static [(&'static str, &'static str, &'static str)];
+
 struct Known {
     /// Comeco do nome dos arquivos do mod, em minusculas.
     scripts: &'static str,
     plugins: &'static str,
+    /// Arquivos do jogo que o mod troca, dentro de `mods/`: (pasta, comeco do nome, final do nome).
+    game_files: GameFiles,
     art: &'static str,
     tag: &'static str,
     title: &'static str,
@@ -37,6 +44,7 @@ const KNOWN: &[Known] = &[
     Known {
         scripts: "vi_emotes",
         plugins: "vi-emotes",
+        game_files: &[],
         art: "emotes",
         tag: "DANÇA",
         title: "VI Emotes",
@@ -46,6 +54,11 @@ const KNOWN: &[Known] = &[
     Known {
         scripts: "real_guns",
         plugins: "real_guns",
+        game_files: &[
+            ("audio/sfx/core.resident", "explosions", ".awc"),
+            ("audio/sfx/core.resident", "gun_", ".awc"),
+            ("audio/sfx/core.weapons", "gun_", ".awc"),
+        ],
         art: "tiro",
         tag: "ARMAS",
         title: "Realistic Guns",
@@ -53,8 +66,9 @@ const KNOWN: &[Known] = &[
         full: "O som do tiro muda com a distância e as paredes, com fumaça no cano e nomes reais nas armas.",
     },
     Known {
-        scripts: "surfnida",
+        scripts: "surf",
         plugins: "surfnida",
+        game_files: &[],
         art: "surf",
         tag: "SURF",
         title: "Surfnida",
@@ -64,11 +78,32 @@ const KNOWN: &[Known] = &[
     Known {
         scripts: "mirror_tracker",
         plugins: "mirror.asi",
+        game_files: &[],
         art: "espelho",
         tag: "VISUAL",
         title: "Mirror Styles",
         short: "Troque o visual no espelho.",
         full: "Cabelo, barba e maquiagem que você já comprou ficam de graça no espelho de casa.",
+    },
+    Known {
+        scripts: "",
+        plugins: "tie_up_hair",
+        game_files: &[],
+        art: "cabelo",
+        tag: "CABELO",
+        title: "Hair Control",
+        short: "Prenda ou solte o cabelo.",
+        full: "Prende ou solta o cabelo a qualquer hora, a pé, com uma tecla. O jogo respeita a sua escolha.",
+    },
+    Known {
+        scripts: "naturalgrowth",
+        plugins: "",
+        game_files: &[],
+        art: "barba",
+        tag: "VISUAL",
+        title: "Natural Growth",
+        short: "Barba e cabelo crescem.",
+        full: "A barba e o cabelo crescem com os dias do jogo. Para aparar, vá ao barbeiro ou ao espelho de casa.",
     },
 ];
 
@@ -77,6 +112,7 @@ pub struct ModCard {
     pub scripts: String,
     /// Vazio = o mod nao tem plugin.
     pub plugins: String,
+    game_files: GameFiles,
     pub art: &'static str,
     pub tag: &'static str,
     pub title: String,
@@ -111,10 +147,25 @@ pub fn plugins_dir(scripts_dir: &Path) -> PathBuf {
     scripts_dir.parent().unwrap_or(scripts_dir).join("plugins")
 }
 
-/// Plugins de mods que estavam ligados quando o jogo abriu (os unicos que estao mesmo na memoria).
+/// Arquivos do jogo trocados pelo mod que existem em `root` (`mods` ou `mods/.disabled`), com a pasta de cada um.
+fn replaced(root: &Path, list: GameFiles) -> Vec<String> {
+    list.iter()
+        .flat_map(|(dir, key, ext)| files(&root.join(dir), key, ext).into_iter().map(move |n| format!("{dir}/{n}")))
+        .collect()
+}
+
+fn mods_dir(scripts_dir: &Path) -> PathBuf {
+    scripts_dir.parent().unwrap_or(scripts_dir).join("mods")
+}
+
+/// Plugins e arquivos trocados que estavam ligados quando o jogo abriu (os unicos que o jogo usa agora).
 pub fn loaded_plugins(scripts_dir: &Path) -> Vec<String> {
     let dir = plugins_dir(scripts_dir);
-    KNOWN.iter().flat_map(|k| files(&dir, k.plugins, ".asi")).collect()
+    let game = mods_dir(scripts_dir);
+    KNOWN
+        .iter()
+        .flat_map(|k| files(&dir, k.plugins, ".asi").into_iter().chain(replaced(&game, k.game_files)))
+        .collect()
 }
 
 /// O proprio ViceWaves e o Smart Trunk (que ja tem cartao) ficam de fora.
@@ -158,6 +209,7 @@ pub fn scan(scripts_dir: &Path, loaded: &[String]) -> Vec<ModCard> {
             out.push(ModCard {
                 scripts: k.scripts.into(),
                 plugins: k.plugins.into(),
+                game_files: k.game_files,
                 art: k.art,
                 tag: k.tag,
                 title: k.title.into(),
@@ -178,7 +230,7 @@ pub fn scan(scripts_dir: &Path, loaded: &[String]) -> Vec<ModCard> {
             if !lower.ends_with(".luau")
                 || !e.path().is_file()
                 || is_ours(&lower)
-                || KNOWN.iter().any(|k| lower.starts_with(k.scripts))
+                || KNOWN.iter().any(|k| !k.scripts.is_empty() && lower.starts_with(k.scripts))
                 || rest.iter().any(|m| m.scripts == lower)
             {
                 continue;
@@ -189,6 +241,7 @@ pub fn scan(scripts_dir: &Path, loaded: &[String]) -> Vec<ModCard> {
             rest.push(ModCard {
                 scripts: lower,
                 plugins: String::new(),
+                game_files: &[],
                 art: if pin { "teleporte" } else { "mod" },
                 tag: if pin { "VIAGEM" } else { "MOD" },
                 title,
@@ -210,14 +263,20 @@ pub fn scan(scripts_dir: &Path, loaded: &[String]) -> Vec<ModCard> {
 
 /// Cor e texto do estado no cartao.
 fn status(card: &ModCard, scripts_dir: &Path, loaded: &[String]) -> (&'static str, &'static str) {
-    let dir = plugins_dir(scripts_dir);
+    let (dir, game) = (plugins_dir(scripts_dir), mods_dir(scripts_dir));
     if card.enabled {
-        let waiting = files(&dir, &card.plugins, ".asi").iter().any(|f| !loaded.contains(f));
+        let waiting = files(&dir, &card.plugins, ".asi")
+            .iter()
+            .chain(&replaced(&game, card.game_files))
+            .any(|f| !loaded.contains(f));
         return if waiting { ("mid", "Reinicie o jogo") } else { ("on", "Ligado") };
     }
     let only_plugin = files(&scripts_dir.join(".disabled"), &card.scripts, ".luau").is_empty();
     let still_in = files(&dir.join(".disabled"), &card.plugins, ".asi").iter().any(|f| loaded.contains(f));
-    if only_plugin && still_in {
+    let sounds_in = replaced(&game.join(".disabled"), card.game_files).iter().any(|f| loaded.contains(f));
+    if sounds_in {
+        ("mid", "Reinicie o jogo")
+    } else if only_plugin && still_in {
         ("mid", "Sai ao reiniciar")
     } else {
         ("off", "Desligado")
@@ -226,13 +285,16 @@ fn status(card: &ModCard, scripts_dir: &Path, loaded: &[String]) -> (&'static st
 
 /// Liga ou desliga movendo os arquivos. Se um falhar, os que ja foram voltam; nunca substitui um arquivo.
 pub fn set_enabled(scripts_dir: &Path, card: &ModCard, on: bool) -> Result<(), String> {
-    let pairs = [
-        (scripts_dir.to_path_buf(), card.scripts.as_str(), ".luau"),
-        (plugins_dir(scripts_dir), card.plugins.as_str(), ".asi"),
+    let (plugins, game) = (plugins_dir(scripts_dir), mods_dir(scripts_dir));
+    let mut places = vec![
+        (scripts_dir.to_path_buf(), scripts_dir.join(".disabled"), card.scripts.as_str(), ".luau"),
+        (plugins.clone(), plugins.join(".disabled"), card.plugins.as_str(), ".asi"),
     ];
+    places.extend(
+        card.game_files.iter().map(|(dir, key, ext)| (game.join(dir), game.join(".disabled").join(dir), *key, *ext)),
+    );
     let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (dir, key, ext) in pairs {
-        let off = dir.join(".disabled");
+    for (dir, off, key, ext) in places {
         let (from, to) = if on { (off, dir) } else { (dir, off) };
         let names = files(&from, key, ext);
         if names.is_empty() {
@@ -335,6 +397,51 @@ mod tests {
         let m = scan(&s, &loaded).remove(0);
         assert_eq!(m.status, "Ligado");
         assert_eq!(scan(&s, &[]).remove(0).status, "Reinicie o jogo");
+        let _ = std::fs::remove_dir_all(s.parent().unwrap());
+    }
+
+    #[test]
+    fn surf_e_um_cartao_so_e_cabelo_sem_script() {
+        let s = game("surf");
+        for f in ["surf.luau", "surf_beach.luau", "surf_crew.luau"] {
+            std::fs::write(s.join(f), "x").unwrap();
+        }
+        for f in ["surfnida-update.asi", "tie_up_hair.asi"] {
+            std::fs::write(plugins_dir(&s).join(f), "x").unwrap();
+        }
+        let loaded = loaded_plugins(&s);
+        let titles = |l: &[ModCard]| l.iter().map(|m| m.title.clone()).collect::<Vec<_>>();
+        let l = scan(&s, &loaded);
+        assert_eq!(titles(&l), ["VI Emotes", "Surfnida", "Hair Control", "Meu teleporte"]);
+        set_enabled(&s, &l[1], false).unwrap();
+        assert!(s.join(".disabled/surf_crew.luau").exists() && !s.join("surf.luau").exists());
+        set_enabled(&s, &l[2], false).unwrap();
+        let l = scan(&s, &loaded);
+        assert_eq!((l[1].status, l[2].status), ("Desligado", "Sai ao reiniciar"));
+        assert!(l[3].enabled && s.join("vicewaves.luau").exists());
+        let _ = std::fs::remove_dir_all(s.parent().unwrap());
+    }
+
+    #[test]
+    fn armas_levam_os_sons_junto() {
+        let s = game("armas");
+        let sfx = mods_dir(&s).join("audio/sfx/core.weapons");
+        std::fs::create_dir_all(&sfx).unwrap();
+        std::fs::write(s.join("real_guns.luau"), "x").unwrap();
+        std::fs::write(sfx.join("gun_shot.awc"), "tiro").unwrap();
+        std::fs::write(sfx.join("outro_mod.awc"), "x").unwrap();
+        let loaded = loaded_plugins(&s);
+        let find = |loaded: &[String]| scan(&s, loaded).into_iter().find(|m| m.title == "Realistic Guns").unwrap();
+        assert_eq!(find(&loaded).status, "Ligado");
+        set_enabled(&s, &find(&loaded), false).unwrap();
+        let off = mods_dir(&s).join(".disabled/audio/sfx/core.weapons/gun_shot.awc");
+        assert!(off.exists() && !sfx.join("gun_shot.awc").exists() && sfx.join("outro_mod.awc").exists());
+        assert_eq!(find(&loaded).status, "Reinicie o jogo");
+        assert_eq!(find(&[]).status, "Desligado");
+        set_enabled(&s, &find(&[]), true).unwrap();
+        assert_eq!(std::fs::read_to_string(sfx.join("gun_shot.awc")).unwrap(), "tiro");
+        assert_eq!(find(&[]).status, "Reinicie o jogo");
+        assert_eq!(find(&loaded).status, "Ligado");
         let _ = std::fs::remove_dir_all(s.parent().unwrap());
     }
 

@@ -1030,6 +1030,9 @@ pub fn render_extra_card(args: &ExtraCardRenderArgs<'_>) -> Vec<u8> {
 
     // Tecla de atalho (esquerda) e tag (direita), sobre o desenho
     if !args.spec.key.is_empty() {
+        // Fundo escuro: a tecla precisa aparecer tambem sobre desenho claro
+        let kw = (measure_text_width(&f.mono, 12.5, args.spec.key, 0.2) + 11.0).ceil();
+        c.fill_rounded_rect(14.0, 14.0, kw, 24.0, 4.0, Rgba(18, 19, 24, 225));
         c.draw_keycap(14.0, 14.0, 24.0, args.spec.key, 12.5);
     }
     let tag_w = measure_text_width(&f.semibold, 10.5, args.spec.tag, 0.8) + 14.0;
@@ -2327,9 +2330,9 @@ mod tests {
         // Previa da secao Extras & Mods em 1440p: pagina do ViceWaves e a dos outros mods
         let mut specs: Vec<ExtraSpec<'_>> = EXTRAS_ITEMS.iter().map(|e| ExtraSpec { ..*e }).collect();
         specs.extend(crate::mods::samples());
-        for page in 0..2 {
+        for page in 0..specs.len().div_ceil(EXTRAS_PER_PAGE) {
             let specs = &specs[page * EXTRAS_PER_PAGE..];
-            let sel = page;
+            let sel = page.min(specs.len() - 1);
             let k = (1440f32 / 1080.0).clamp(0.85, 1.5);
             let px = |v: f32| (v * k).floor() as u32;
             set_ui_ss_milli((k * 1000.0).round() as u32);
