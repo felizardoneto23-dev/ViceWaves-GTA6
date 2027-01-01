@@ -11,6 +11,8 @@ local SAIR = { 0xCEFD9220, 0xFEFAB9B4 } -- INPUT_ENTER, INPUT_VEH_EXIT
 local aberto, vol, visto, alfa = false, 1, 99, 0
 local pede, segura, solta = 0, 0, 0
 local controle, ps = true, false
+local aparelho, olha = -1, 0 -- 0 teclado, 1 Xbox, 2 PlayStation
+local esquerda = 0 -- segundos que ainda valem desde a ultima seta esquerda
 
 local function campo(m, nome)
 	if type(m) == "table" then return m[nome] end
@@ -22,6 +24,8 @@ end
 vise.events.on("vicewaves:carrossel", function(m)
 	local o, v = campo(m, "open"), campo(m, "vol")
 	if type(o) ~= "boolean" then return end
+	-- Batida forte tambem liga o aviso do jogo. No controle, so vale se a pessoa abriu com a seta esquerda.
+	if o and not aberto and aparelho > 0 and esquerda <= 0 then return end
 	if o and not aberto and type(v) == "number" then vol = math.clamp(v, 0, 1) end
 	if o and not aberto then
 		-- No PlayStation os botoes aparecem como triangulo e bolinha.
@@ -46,7 +50,6 @@ end
 -- O painel F3 mostra so os botoes do aparelho em uso: teclado ou controle, nunca os dois.
 local TECLAS = { "UP", "DOWN", "LEFT", "RIGHT", "RETURN", "ENTER", "TAB", "F3", "W", "A", "S", "D", "SPACE", "ESCAPE" }
 local BOTOES = { "A", "B", "X", "Y", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "LT", "RT" }
-local aparelho, olha = -1, 0
 
 local function algum(f, lista)
 	for _, n in ipairs(lista) do
@@ -70,6 +73,8 @@ local function ve_aparelho()
 end
 
 vise.on_tick(function(dt)
+	esquerda = math.max(0, esquerda - dt)
+	if apertado(vise.input.pad_is_down, "DPAD_LEFT") then esquerda = 0.6 end
 	olha = olha - dt
 	if olha <= 0 then
 		olha = 0.1
