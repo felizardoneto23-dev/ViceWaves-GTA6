@@ -1,7 +1,7 @@
 name = "ViceWaves"
-version = "0.8.5"
+version = "0.8.6"
 author = "Felizardo (ViceWaves)"
-description = "Radio customizada, podcasts, Smart Trunk e clima vivo (porta nativa Linux v0.8.5 para PengVIn + VISE)."
+description = "Radio customizada, podcasts, Smart Trunk e clima vivo (porta nativa Linux v0.8.6 para PengVIn + VISE)."
 library = "libvicewaves_pengvin.so"
 requires = ["vise"]
 enabled = false

@@ -40,19 +40,22 @@ $ErrorActionPreference = "Stop"
 # A barra de progresso do PowerShell 5.1 deixa downloads e extracoes muito mais lentos.
 $ProgressPreference = "SilentlyContinue"
 
-if (-not $Verificar -and (Get-Process vodka, vodka-continued, tequila, larp, larp-znver5 -ErrorAction SilentlyContinue)) {
+if (-not $Verificar -and (Get-Process vodka, vodka-continued, tequila, larp, larp-znver5, cnf -ErrorAction SilentlyContinue)) {
     Write-Host "[ERRO] O GTA VI esta aberto no momento!" -ForegroundColor Red
     Write-Host "Feche o jogo primeiro e depois abra Atualizar_ViceWaves.bat novamente." -ForegroundColor Yellow
     exit 1
 }
 
 # A pasta do mod e a que tem o jogo: vodka.exe (VODKA e parentes) ou larp.exe (LMB / LarpMoreBetter).
-# No LMB o jogo, o VISE e os mods ficam em "bin"; quem aponta a pasta do larp-launcher.exe tambem acerta.
+# No LMB e no CNF 2.0 (cnf.exe) o jogo, o VISE e os mods ficam em "bin"; quem aponta a pasta do larp-launcher.exe tambem acerta.
 function Find-PastaDoJogo {
     param([string]$Pasta)
     if ([string]::IsNullOrWhiteSpace($Pasta)) { return "" }
-    foreach ($p in @($Pasta, (Join-Path $Pasta "bin"))) {
-        foreach ($exe in "vodka.exe", "vodka-continued.exe", "tequila.exe", "larp.exe", "larp-znver5.exe") {
+    # O CNF 2.0 vem numa pasta com o numero da versao (cnf-xxxxxxxxxx\bin); a mais nova vale.
+    $cnf = @(Get-ChildItem -LiteralPath $Pasta -Directory -Filter "cnf-*" -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | ForEach-Object { Join-Path $_.FullName "bin" })
+    foreach ($p in @($Pasta, (Join-Path $Pasta "bin")) + $cnf) {
+        foreach ($exe in "vodka.exe", "vodka-continued.exe", "tequila.exe", "larp.exe", "larp-znver5.exe", "cnf.exe") {
             if (Test-Path -LiteralPath (Join-Path $p $exe)) { return $p.TrimEnd('\', '/') }
         }
     }
@@ -88,6 +91,12 @@ function Resolve-UpdateTarget {
         "C:\LMB",
         "D:\LMB",
         "C:\Games\LMB",
+        # CNF 2.0
+        "C:\Jogos_C\GTA_VI_CNF2",
+        "C:\GTA_VI_CNF2",
+        "D:\GTA_VI_CNF2",
+        "C:\CNF",
+        "D:\CNF",
         # Ports do mesmo motor (mesmo vodka.exe) instalados pelo Launcher do Rafa: Sherex AMD (Radeon), VODKA, VODKA RDNA
         (Join-Path $env:LOCALAPPDATA "sherex-amd"),
         (Join-Path $env:LOCALAPPDATA "vodka"),
@@ -102,14 +111,14 @@ function Resolve-UpdateTarget {
 
 $ResolvedTarget = Resolve-UpdateTarget -ExplicitTarget $Target
 if ([string]::IsNullOrWhiteSpace($ResolvedTarget) -or -not (Test-Path $ResolvedTarget)) {
-    Write-Host "[ERRO] Nao foi possivel encontrar a pasta do jogo (VODKA ou LMB)." -ForegroundColor Red
-    Write-Host "Coloque Atualizar_ViceWaves.bat ao lado do vodka.exe (VODKA) ou do larp.exe (LMB, pasta bin) ou passe -Target." -ForegroundColor Yellow
+    Write-Host "[ERRO] Nao foi possivel encontrar a pasta do jogo (VODKA, Tequila, LMB ou CNF 2.0)." -ForegroundColor Red
+    Write-Host "Coloque Atualizar_ViceWaves.bat ao lado do vodka.exe (VODKA) ou do larp.exe / cnf.exe (LMB e CNF 2.0, pasta bin) ou passe -Target." -ForegroundColor Yellow
     exit 1
 }
 
 if (-not (Find-PastaDoJogo $ResolvedTarget)) {
-    Write-Host "[ERRO] Esta pasta nao tem o jogo (vodka.exe ou larp.exe): $ResolvedTarget" -ForegroundColor Red
-    Write-Host "O Atualizar_ViceWaves.bat precisa ficar ao lado do vodka.exe (VODKA) ou do larp.exe (LMB, pasta bin). Nada foi alterado." -ForegroundColor Yellow
+    Write-Host "[ERRO] Esta pasta nao tem o jogo (vodka.exe, tequila.exe, larp.exe ou cnf.exe): $ResolvedTarget" -ForegroundColor Red
+    Write-Host "O Atualizar_ViceWaves.bat precisa ficar ao lado do vodka.exe (VODKA) ou do larp.exe / cnf.exe (LMB e CNF 2.0, pasta bin). Nada foi alterado." -ForegroundColor Yellow
     exit 1
 }
 

@@ -1,0 +1,36 @@
+{
+  "atualizacoes": {
+    "embeds": [
+      {
+        "title": "ViceWaves v0.8.6 — Clima em Missão, F6 Rápido & CNF 2.0 (experimental)",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.8.6",
+        "color": 2278750,
+        "description": "Agora dá para mudar o clima durante a missão, o `F6` responde rápido e o instalador reconhece o **CNF 2.0**.",
+        "fields": [
+          {
+            "name": "🌧️ Clima em missão",
+            "value": "• Aperte **`F6`** na missão: o mod pergunta se você quer mesmo mudar o clima. Aperte `F6` de novo para confirmar.\n• Sem resposta, nada muda. Escolher **CLIMA AUTO** devolve o clima ao jogo."
+          },
+          {
+            "name": "🔧 Correções",
+            "value": "• O `F6` podia demorar até 60 segundos; agora espera no máximo 4.\n• O aviso **CHUVA CHEGANDO** não fica mais preso na tela.\n• O nevoeiro denso se dissipa sozinho.\n• O painel `F3` não mostra mais o aviso falso de falta de memória em telas acima de 1080p."
+          },
+          {
+            "name": "🧪 CNF 2.0 (experimental)",
+            "value": "• O instalador e o atualizador reconhecem a pasta do **CNF 2.0**.\n• O VISE 1.2.6 ainda não aceita esse port por completo: a roda pode ficar sem capas e o jogo pode fechar ao salvar com alguns mods. **Faça uma cópia do save antes.**"
+          },
+          {
+            "name": "🔄 Como atualizar",
+            "value": "• **Windows:** feche o jogo e abra **`Atualizar_ViceWaves.bat`**.\n• O **Pack Completo v0.8.2** **não mudou**: não precisa baixar as músicas de novo!"
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.8.6 • GTA VI (Windows + Linux/PengVIn)"
+        }
+      }
+    ]
+  },
+  "anuncios": {
+    "content": "📻 **ViceWaves v0.8.6 saiu!**\n• 🌧️ Agora dá para **mudar o clima durante a missão**: aperte `F6`, confirme e escolha.\n• ⚡ O `F6` responde rápido, e o Clima Vivo recebeu várias correções.\n• 🧪 O instalador reconhece o **CNF 2.0** (experimental: ainda depende de uma atualização do VISE).\n\n🪟 Feche o jogo e abra **`Atualizar_ViceWaves.bat`**.\n🎵 O **Pack Completo v0.8.2** **não mudou**: não precisa baixar as músicas de novo!\n📜 Detalhes: <#1582455447854514176>"
+  }
+}

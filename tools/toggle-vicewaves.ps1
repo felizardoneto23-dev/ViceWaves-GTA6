@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Ativa ou desativa completamente o mod ViceWaves na pasta do GTA VI (VODKA ou LMB).
+    Ativa ou desativa completamente o mod ViceWaves na pasta do GTA VI (VODKA, Tequila, LMB ou CNF 2.0).
 .PARAMETER GameDir
     Pasta do vodka.exe (VODKA) ou do larp-launcher.exe (LMB). Padrao: C:\Jogos_C\GTA_VI_Vodka.
 .PARAMETER Mode
@@ -14,12 +14,15 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# No LMB os mods ficam na pasta "bin".
-if (-not (Test-Path -LiteralPath (Join-Path $GameDir "vodka.exe")) -and (Test-Path -LiteralPath (Join-Path $GameDir "bin\larp.exe"))) {
-    $GameDir = Join-Path $GameDir "bin"
+# No LMB e no CNF 2.0 os mods ficam na pasta "bin" (no CNF, dentro de cnf-xxxxxxxxxx).
+$Exes = "vodka.exe", "vodka-continued.exe", "tequila.exe", "larp.exe", "larp-znver5.exe", "cnf.exe"
+$Pastas = @($GameDir, (Join-Path $GameDir "bin")) + @(Get-ChildItem -LiteralPath $GameDir -Directory -Filter "cnf-*" -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | ForEach-Object { Join-Path $_.FullName "bin" })
+foreach ($p in $Pastas) {
+    if (@($Exes | Where-Object { Test-Path -LiteralPath (Join-Path $p $_) }).Count -gt 0) { $GameDir = $p; break }
 }
 
-$vodkaProc = Get-Process -Name "vodka", "larp", "larp-znver5" -ErrorAction SilentlyContinue
+$vodkaProc = Get-Process -Name "vodka", "vodka-continued", "tequila", "larp", "larp-znver5", "cnf" -ErrorAction SilentlyContinue
 $asiActive = Join-Path $GameDir "plugins\vicewaves_audio.asi"
 $asiDisabledDir = Join-Path $GameDir "plugins\.disabled"
 $asiDisabled = Join-Path $asiDisabledDir "vicewaves_audio.asi"

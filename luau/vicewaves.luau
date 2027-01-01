@@ -260,6 +260,8 @@ local Wx: any = {
 	login_lock_secs = 0.0,
 	mission_saved_preset = "",
 	mission_restore_cd = 0.0,
+	mission_ok = false, -- o jogador confirmou que quer mudar o clima desta missao
+	ask_t = 0.0, -- tempo que a pergunta ainda fica na tela
 	time_idx = 0,
 	STEP_AUTO = 60.0,
 	STEP_QUICK = 34.0, -- a musica chamou: a chuva precisa chegar antes de ela acabar
@@ -669,18 +671,6 @@ local function clamp(v: number, lo: number, hi: number): number
 	return v
 end
 
-local function parse_hex_color(hex: string?): (number, number, number)
-	if type(hex) == "string" and #hex == 7 and string.sub(hex, 1, 1) == "#" then
-		local r = tonumber(string.sub(hex, 2, 3), 16)
-		local g = tonumber(string.sub(hex, 4, 5), 16)
-		local b = tonumber(string.sub(hex, 6, 7), 16)
-		if r and g and b then
-			return r / 255.0, g / 255.0, b / 255.0
-		end
-	end
-	return 1.0, 0.30, 0.58
-end
-
 local function split_pipe(line: string): { string }
 	local out: { string } = {}
 	local start = 1
@@ -900,19 +890,6 @@ local function ensure_selection_bounds()
 	end
 end
 
-local function switch_category(delta: number)
-	if #categories <= 1 then
-		return
-	end
-	active_category_idx = ((active_category_idx - 1 + delta) % #categories) + 1
-	selected_idx = 1
-	scroll_row = 0
-	last_sent_scroll_row = 0
-	ensure_selection_bounds()
-	emit_cmd({ action = "set_category", index = active_category_idx - 1 })
-end
-
-
 local function ui_px(v: number): number
 	return math.floor((v * math.floor(state.ui_scale * 1000 + 0.5) + 500) / 1000)
 end
@@ -926,7 +903,8 @@ local function request_ui_size()
 	if Guard.ui_low then
 		want = 1.0
 	end
-	local scale = clamp(want :: number, 0.85, 1.5)
+	-- O VISE recusa canvas acima de 1024 px por lado, e o topo ja nasce com 1024.
+	local scale = clamp(want :: number, 0.85, 1.0)
 	if math.abs(scale - state.ui_scale) < 0.0015 and tile == Guard.tile_px then
 		return
 	end
@@ -2672,21 +2650,6 @@ local function nearby_ped_speech(dt: number, ped: string?): (number?, boolean)
 	return best, best_event
 end
 
-local function street_speech_duck(d: number, inside_car: boolean): number
-	local near, far = 2.5, STREET_AUTO_FAR_FOOT
-	local strongest = 0.45
-	if inside_car then
-		far = STREET_AUTO_FAR_CAR
-		strongest = 0.62
-	end
-	if d >= far then
-		return 1.0
-	end
-	local t = math.clamp((d - near) / (far - near), 0.0, 1.0)
-	t = t * t * (3.0 - 2.0 * t)
-	return strongest + (1.0 - strongest) * t
-end
-
 local function compute_dialogue_duck(dt: number, ped: string?, veh: string?): number
 	local target = 1.0
 	local hold_req = 0.0
@@ -3811,32 +3774,16 @@ function Wx.ensure_hashes()
 	if Wx.HASH_TO_KIND ~= nil or type(vise.joaat) ~= "function" then
 		return
 	end
-	Wx.HASH_TO_KIND = {
-		[vise.joaat("am_sunny")] = "clear", [vise.joaat("extrasunny")] = "clear", [vise.joaat("clear")] = "clear", [vise.joaat("sunny")] = "clear",
-		[vise.joaat("am_clouds")] = "clouds", [vise.joaat("clouds")] = "clouds",
-		[vise.joaat("am_haze_su")] = "summer_haze",
-		[vise.joaat("am_overcast")] = "overcast", [vise.joaat("overcast")] = "overcast",
-		[vise.joaat("am_fog")] = "foggy", [vise.joaat("foggy")] = "foggy", [vise.joaat("smog")] = "foggy",
-		[vise.joaat("am_veryfoggy")] = "thick_fog",
-		[vise.joaat("am_drizzle")] = "drizzle", [vise.joaat("drizzle")] = "drizzle",
-		[vise.joaat("am_shower_thick_sp")] = "sunshower", [vise.joaat("clearing")] = "clouds",
-		[vise.joaat("am_rain")] = "rain", [vise.joaat("rain")] = "rain",
-		[vise.joaat("am_heavyrain")] = "heavy_rain",
-		[vise.joaat("am_thunder_storm")] = "storm", [vise.joaat("thunder")] = "thunder",
-		[vise.joaat("am_tropical_storm")] = "hail_storm", [vise.joaat("am_hurricane")] = "hurricane", [vise.joaat("hurricane")] = "hurricane",
-	}
-	Wx.HASH_TO_NATIVE = {
-		[vise.joaat("am_sunny")] = "am_sunny", [vise.joaat("am_clouds")] = "am_clouds", [vise.joaat("am_haze_su")] = "am_haze_su",
-		[vise.joaat("am_overcast")] = "am_overcast", [vise.joaat("am_fog")] = "am_fog", [vise.joaat("am_veryfoggy")] = "am_veryfoggy",
-		[vise.joaat("am_drizzle")] = "am_drizzle", [vise.joaat("am_shower_thick_sp")] = "am_shower_thick_sp", [vise.joaat("am_rain")] = "am_rain",
-		[vise.joaat("am_heavyrain")] = "am_heavyrain", [vise.joaat("am_thunder_storm")] = "am_thunder_storm",
-		[vise.joaat("am_tropical_storm")] = "am_tropical_storm", [vise.joaat("am_hurricane")] = "am_hurricane",
-		[vise.joaat("extrasunny")] = "extrasunny", [vise.joaat("clear")] = "clear", [vise.joaat("sunny")] = "sunny",
-		[vise.joaat("clouds")] = "clouds", [vise.joaat("clearing")] = "clearing", [vise.joaat("overcast")] = "overcast",
-		[vise.joaat("foggy")] = "foggy", [vise.joaat("smog")] = "smog", [vise.joaat("drizzle")] = "drizzle",
-		[vise.joaat("rain")] = "rain", [vise.joaat("thunder")] = "thunder", [vise.joaat("hurricane")] = "hurricane",
-		[vise.joaat("hail")] = "hail", [vise.joaat("wind")] = "wind",
-	}
+	Wx.HASH_TO_KIND = {}
+	for name, kind in pairs({
+		am_sunny = "clear", extrasunny = "clear", clear = "clear", sunny = "clear", am_clouds = "clouds", clouds = "clouds", am_haze_su = "summer_haze", am_overcast = "overcast", overcast = "overcast", am_fog = "foggy", foggy = "foggy", smog = "foggy", am_veryfoggy = "thick_fog", am_drizzle = "drizzle", drizzle = "drizzle", am_shower_thick_sp = "sunshower", clearing = "clouds", am_rain = "rain", rain = "rain", am_heavyrain = "heavy_rain", am_thunder_storm = "storm", thunder = "thunder", am_tropical_storm = "hail_storm", am_hurricane = "hurricane", hurricane = "hurricane",
+	}) do
+		Wx.HASH_TO_KIND[vise.joaat(name)] = kind
+	end
+	Wx.HASH_TO_NATIVE = {}
+	for name in pairs(Wx.NATIVE_TO_PRESET) do
+		Wx.HASH_TO_NATIVE[vise.joaat(name)] = name
+	end
 end
 
 function Wx.poll_hud(dt: number)
@@ -3845,7 +3792,8 @@ function Wx.poll_hud(dt: number)
 		Wx.hud_hold = math.max(Wx.hud_hold, 7.0)
 	end
 	Wx.hud_hold = math.max(0.0, Wx.hud_hold - dt)
-	if Wx.hud_hold > 0.0 and Wx.hud_cam_ok and not dialogue_active and not game_paused and not loading_screen_active then
+	Wx.ask_t = math.max(0.0, Wx.ask_t - dt)
+	if Wx.hud_hold > 0.0 and Wx.hud_cam_ok and (not dialogue_active or Wx.pending_id ~= "" or Wx.ask_t > 0.0) and not game_paused and not loading_screen_active then
 		Wx.hud_alpha = math.min(1.0, Wx.hud_alpha + dt * 4.0)
 	else
 		Wx.hud_alpha = math.max(0.0, Wx.hud_alpha - dt * 1.4)
@@ -3912,7 +3860,7 @@ end
 
 function Wx.draw_badge(vw: number, vh: number)
 	local a = Wx.hud_alpha
-	if a <= 0.01 or not Wx.hud_enabled or not mod_enabled or grid_open or game_paused or loading_screen_active or not Wx.hud_cam_ok or dialogue_active then
+	if a <= 0.01 or not Wx.hud_enabled or not mod_enabled or grid_open or game_paused or loading_screen_active or not Wx.hud_cam_ok or (dialogue_active and Wx.pending_id == "" and Wx.ask_t <= 0.0) then
 		return
 	end
 	local is_night = Wx.hud_hour >= 19 or Wx.hud_hour <= 5
@@ -3927,6 +3875,9 @@ function Wx.draw_badge(vw: number, vh: number)
 		label = if Wx.goal == "hurricane" then "FURACAO CHEGANDO" else "CHUVA CHEGANDO"
 	end
 	local txt = if choosing then ("> " .. label) else label
+	if Wx.ask_t > 0.0 and state.mission_active == true then
+		txt = "O CLIMA DA MISSAO VAI MUDAR. TEM CERTEZA? [F6] = SIM"
+	end
 	local sc = clamp(vh / 1080.0, 0.75, 2.2)
 	local bx = math.floor(24 * sc)
 	local bw = math.floor((30 + #txt * 7.4) * sc)
@@ -4053,15 +4004,26 @@ end
 -- Seletor F6 100% spam-proof: clicar varias vezes so escolhe o alvo no badge.
 -- ZERO chamadas nativas de clima/oceano ate parar de clicar por 2 s!
 function Wx.cycle_manual()
-	if not vise.native.available() or not mod_enabled or game_paused or loading_screen_active or state.mission_active == true then
+	if not vise.native.available() or not mod_enabled or game_paused or loading_screen_active then
 		return
+	end
+	local mission = state.mission_active == true
+	if mission and not Wx.mission_ok then
+		-- O clima e da missao: o primeiro F6 pergunta, o segundo confirma. Sem resposta, nada muda.
+		Wx.hud_hold = math.max(Wx.hud_hold, 7.0)
+		if Wx.ask_t <= 0.0 then
+			Wx.ask_t = 7.0
+			return
+		end
+		Wx.mission_ok = true
+		Wx.ask_t = 0.0
 	end
 	Wx.login_applied = true
 	if Wx.pending_id == "" then
 		-- O primeiro toque so MOSTRA a escolha atual: esbarrar no F6 nao muda o clima.
 		Wx.pending_id = if Wx.manual_preset ~= "" then Wx.manual_preset else "auto"
 		Wx.manual_idx = Wx.find_order_idx(Wx.pending_id)
-		Wx.pending_timer = Wx.SELECT_COMMIT_SECS
+		Wx.pending_timer = if mission then 5.0 else Wx.SELECT_COMMIT_SECS
 		Wx.hud_hold = math.max(Wx.hud_hold, 6.0)
 		return
 	end
@@ -4153,11 +4115,15 @@ function Wx.commit_manual()
 	end
 	if chosen == "auto" then
 		Wx.manual_preset = ""
+		Wx.goal = Wx.cur_preset -- senao o aviso "CHUVA CHEGANDO" da escolha antiga continuava na tela
 		Wx.hold = 60.0
 		Wx.hud_hold = math.max(Wx.hud_hold, 8.0)
 		vise.log("ViceWaves clima [F6]: AUTO (ciclo vivo)")
 	else
 		Wx.manual_preset = chosen
+		if state.mission_active == true then
+			Wx.mission_saved_preset = "" -- vale a escolha nova, nao a de antes da missao
+		end
 		Wx.hud_hold = math.max(Wx.hud_hold, 10.0)
 		vise.log("ViceWaves clima [F6]: " .. chosen)
 	end
@@ -4533,11 +4499,14 @@ function Wx.balance(dt: number)
 		Wx.dry_now += dt
 		Wx.diary.dry += dt
 	end
-	Wx.fog_run = if Wx.cur_preset == "clouds_fog" then Wx.fog_run + dt else 0.0
+	Wx.fog_run = if Wx.cur_preset == "clouds_fog" or Wx.cur_preset == "thick_fog" then Wx.fog_run + dt else 0.0
 	Wx.save_cd -= dt
 	if Wx.save_cd <= 0.0 then
 		Wx.save_cd = 300.0
 		Wx.save_diary()
+	end
+	if Wx.manual_preset ~= "" then
+		return -- clima escolhido no F6: nada de pedir chuva ou sol por conta propria
 	end
 	if Wx.spell ~= nil then
 		-- O tempo so corre depois de o ceu chegar la.
@@ -4596,11 +4565,62 @@ function Wx.finish(reason: string)
 	vise.log("ViceWaves clima: devolvido ao jogo (" .. reason .. ")")
 end
 
+-- Missao com o clima trocado pelo jogador: so a escolha dele; o roteiro do dia continua parado.
+function Wx.mission_tick(dt: number)
+	Wx.login_applied, Wx.login_lock_secs = true, 0.0
+	Wx.last_clock_mins = -1
+	if game_paused or loading_screen_active then
+		return
+	end
+	if Wx.pending_id ~= "" then
+		Wx.pending_timer -= dt
+		if Wx.pending_timer <= 0.0 then
+			Wx.commit_manual()
+		end
+	end
+	if Wx.manual_preset == "" then
+		if Wx.pending_id == "" then
+			Wx.mission_ok = false
+			Wx.finish("missao")
+		end
+		return
+	end
+	Wx.goal = Wx.manual_preset
+	if Wx.active then
+		Wx.follow(dt)
+	end
+	if Wx.step ~= nil or Wx.pending_id ~= "" or (Wx.active and Wx.cur_preset == Wx.goal) then
+		return
+	end
+	if not Wx.active then
+		local live, alone = Wx.live()
+		Wx.take_wait += dt
+		if not alone and Wx.take_wait < 4.0 then
+			return
+		end
+		Wx.take_wait = 0.0
+		Wx.cur_preset = live or "sun_clouds"
+	end
+	Wx.go(Wx.goal, Wx.STEP_MANUAL)
+end
+
 function Wx.tick(dt: number)
 	if not vise.native.available() then
 		return
 	end
 	Wx.poll_hud(dt)
+	-- Antes da saida da missao: o radio usa esta chuva, e ela ficava congelada no valor antigo.
+	Wx.rain_cd -= dt
+	if Wx.rain_cd <= 0.0 then
+		Wx.rain_cd = 1.0
+		local ok_r, r = pcall(vise.native.call, "MISC::GET_RAIN_LEVEL", "->f32")
+		Wx.rain = if ok_r and type(r) == "number" and r == r then r else 0.0
+	end
+	if mod_enabled and state.mission_active == true and Wx.mission_ok then
+		Wx.mission_tick(dt)
+		return
+	end
+	Wx.mission_ok = false
 	if not mod_enabled or state.mission_active == true then
 		Wx.login_applied, Wx.login_lock_secs = true, 0.0
 		if state.mission_active == true and Wx.manual_preset ~= "" and Wx.mission_saved_preset == "" then
@@ -4655,13 +4675,6 @@ function Wx.tick(dt: number)
 		Wx.pick_day()
 	end
 	Wx.last_dh = dh
-
-	Wx.rain_cd -= dt
-	if Wx.rain_cd <= 0.0 then
-		Wx.rain_cd = 1.0
-		local ok_r, r = pcall(vise.native.call, "MISC::GET_RAIN_LEVEL", "->f32")
-		Wx.rain = if ok_r and type(r) == "number" and r == r then r else 0.0
-	end
 
 	if Wx.pending_id ~= "" then
 		Wx.pending_timer -= dt
@@ -4734,7 +4747,7 @@ function Wx.tick(dt: number)
 		-- Assumindo o ceu do jogo: se ele esta no meio de uma mistura, espera ela acabar.
 		local live, alone = Wx.live()
 		Wx.take_wait += dt
-		if not alone and Wx.take_wait < (if Wx.manual_preset ~= "" then 60.0 else 900.0) then
+		if not alone and Wx.take_wait < (if Wx.manual_preset ~= "" then 4.0 else 900.0) then
 			return
 		end
 		if not alone then
@@ -5361,6 +5374,10 @@ function Guard.extras(dt: number)
 	end
 end
 
+function Guard.send_weather_fx()
+	emit_cmd({ action = "set_weather_fx", storm_sky = Guard.storm_sky == true, no_heat_haze = Guard.no_heat_haze == true })
+end
+
 local function poll_game_state(dt: number)
 	Guard.feel.src = nil
 	if last_select_req_timer > 0 then
@@ -5372,7 +5389,7 @@ local function poll_game_state(dt: number)
 	end
 	if state.connected and not Guard.weather_fx_sent then
 		Guard.weather_fx_sent = true
-		emit_cmd({ action = "set_weather_fx", storm_sky = Guard.storm_sky == true, no_heat_haze = Guard.no_heat_haze == true })
+		Guard.send_weather_fx()
 	end
 	if state.connected and last_sent_mod_enabled ~= mod_enabled then
 		last_sent_mod_enabled = mod_enabled
@@ -6660,13 +6677,13 @@ local function toggle_extra(idx: number)
 		Guard.storm_sky = not (Guard.storm_sky == true)
 		vise.storage.set("storm_sky", Guard.storm_sky)
 		Guard.weather_fx_sent = true
-		emit_cmd({ action = "set_weather_fx", storm_sky = Guard.storm_sky })
+		Guard.send_weather_fx()
 		emit_cmd({ action = "show_toast", title = "Ceu Fechado na Chuva [N]", subtitle = if Guard.storm_sky then "Ligado: nuvens fechadas + chuva forte" else "Desligado: nuvens originais", accent = if Guard.storm_sky then "#38bdf8" else "#94a3b8" })
 	elseif idx == 3 then
 		Guard.no_heat_haze = not (Guard.no_heat_haze == true)
 		vise.storage.set("no_heat_haze", Guard.no_heat_haze)
 		Guard.weather_fx_sent = true
-		emit_cmd({ action = "set_weather_fx", no_heat_haze = Guard.no_heat_haze })
+		Guard.send_weather_fx()
 		emit_cmd({ action = "show_toast", title = "Sem Distorcao de Calor [H]", subtitle = if Guard.no_heat_haze then "Ligado: asfalto limpo sem ar tremendo" else "Desligado: calor original", accent = if Guard.no_heat_haze then "#22c55e" else "#94a3b8" })
 	elseif idx == 4 then
 		Guard.menu_music = not (Guard.menu_music == true)
@@ -7428,4 +7445,4 @@ vise.on_unload(function(reason: string)
 	end
 end)
 
-vise.log("ViceWaves v0.8.5 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")
+vise.log("ViceWaves v0.8.6 carregado! Aperte F3 (ou LB + D-Pad Cima) para abrir a grade de estacoes e podcasts.")

@@ -3,7 +3,7 @@
     Compila e empacota uma release limpa do ViceWaves pronta para publicar no GitHub / ViceMods6.
 #>
 param(
-    [string]$Version = "0.8.5",
+    [string]$Version = "0.8.6",
     [switch]$Publish
 )
 

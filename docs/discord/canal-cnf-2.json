@@ -1,0 +1,37 @@
+{
+  "nome": "🧪-cnf-2",
+  "topico": "ViceWaves no port CNF 2.0 (cnf.exe) + VISE: instalação, limitações e testes",
+  "referencia_canal": "1583494274102726727",
+  "fixar": true,
+  "mensagem": {
+    "embeds": [
+      {
+        "title": "🧪 ViceWaves no CNF 2.0 (experimental)",
+        "url": "https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/tag/v0.8.6",
+        "color": 2278750,
+        "description": "A partir da **v0.8.6**, o instalador do **ViceWaves** reconhece o **CNF 2.0** (`cnf.exe`).",
+        "fields": [
+          {
+            "name": "1️⃣ Antes de começar",
+            "value": "• Instale o **VISE** na pasta `bin`, ao lado do `cnf.exe`.\n• Faça uma cópia do seu save."
+          },
+          {
+            "name": "2️⃣ Instalar",
+            "value": "Com o jogo fechado, extraia o zip do ViceWaves e abra **`Instalar_ViceWaves.bat`**. Se ele não achar o jogo, escolha a pasta onde fica o `launch.cmd`."
+          },
+          {
+            "name": "⚠️ Limitações de hoje",
+            "value": "• O **VISE 1.2.6** ainda não aceita o CNF 2.0 por completo. Sem esse suporte, a roda do carro fica sem as capas do mod e o celular do VISE não funciona.\n• O jogo pode fechar ao salvar com alguns mods de script.\n• O suporte já foi proposto ao VISE (pedido 782), mas ainda não saiu."
+          },
+          {
+            "name": "💬 Testou?",
+            "value": "Conte aqui o que funcionou e mande o `vise.log` se algo der errado."
+          }
+        ],
+        "footer": {
+          "text": "ViceWaves v0.8.6 • CNF 2.0 + VISE"
+        }
+      }
+    ]
+  }
+}

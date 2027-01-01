@@ -1,11 +1,11 @@
 # ViceWaves — Rádios Customizadas, Podcasts & Baladas 3D para GTA VI
 
-[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.8.5)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
+[![Baixar Última Versão](https://img.shields.io/badge/Download-Última_Versão_(v0.8.6)-22c55e?style=for-the-badge)](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)
 
 **ViceWaves** coloca **suas próprias músicas, podcasts e som 3D de balada** dentro do **GTA VI (build 1.0.2.1 / VODKA, Vodka Continued, Tequila, LMB no Windows ou PengVIn no Linux / VISE v0.5.0+)** — integrado à roda nativa de rádios do carro (`L1`/`R1`), caixinhas de som da casa e boates.
 
 > **ATENÇÃO — Onde baixar para jogar:**
-> - **Windows:** não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.8.5-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
+> - **Windows:** não clique no botão verde **Code**! Baixe o arquivo **`ViceWaves-v0.8.6-windows-x64.zip`** pronto para jogar na página de **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)**.
 > - **Linux (PengVIn):** use o instalador de 1 comando na seção **[Instalação no Linux (PengVIn)](#-instalação-no-linux-pengvin)** logo abaixo.
 
 > ## 🔄 JÁ TEM O MOD? PARA ATUALIZAR:
@@ -17,11 +17,11 @@
 ## Instalação em 3 Passos (1 Clique, Sem Complicação)
 
 ### Pré-requisitos
-- Windows 10/11 (64 bits) com **VODKA**, **Vodka Continued**, **Tequila** ou **LMB / LarpMoreBetter** (`GTA VI 1.0.2.1`)
+- Windows 10/11 (64 bits) com **VODKA**, **Vodka Continued**, **Tequila**, **LMB / LarpMoreBetter** ou **CNF 2.0** (experimental) (`GTA VI 1.0.2.1`)
 - **VISE v0.5.0+** já instalado na pasta do VODKA / Vodka Continued / Tequila (arquivo `vise_core.dll` na mesma pasta de `vodka.exe`, `vodka-continued.exe` ou `tequila.exe`). No **LMB**, instale o VISE pela parte de **Mods** do `larp-launcher.exe`
 
 ### Passo a passo
-1. Baixe **`ViceWaves-v0.8.5-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
+1. Baixe **`ViceWaves-v0.8.6-windows-x64.zip`** em **[Releases](https://github.com/felizardoneto23-dev/ViceWaves-GTA6/releases/latest)** e **extraia o `.zip`** em qualquer pasta (ex.: Área de Trabalho ou Downloads).
 2. **Feche o GTA VI** se estiver aberto.
 3. Dê um **duplo clique em `Instalar_ViceWaves.bat`**.
    - Ele encontra a pasta do VODKA, Vodka Continued ou LMB sozinho (ou abre uma janela para você escolher a pasta onde está o `vodka.exe`, `vodka-continued.exe` ou `larp-launcher.exe`). Se achar mais de um, pergunta em qual instalar.
@@ -144,6 +144,18 @@ Além de jogar áudios soltos em `vinhetas\`, você pode organizar subpastas por
 > Assim que o DJ soltar essa fala (abaixando a batida no momento certo), o ViceWaves coloca **Starboy** para entrar no fade-in logo embaixo do final da voz!
 
 - **Modo Podcast inteligente:** quando você retoma um episódio do meio (`> 3s`), o podcast volta direto de onde parou sem interromper a conversa; a vinheta de `abertura\` toca só quando um episódio novo começa do início.
+
+---
+
+## Novidades da v0.8.6 — Clima em Missão, F6 Rápido & CNF 2.0 (experimental)
+
+- **Mudar o clima durante a missão:** apertar **`F6`** em missão agora pergunta **"O clima da missão vai mudar. Tem certeza?"**. Aperte `F6` de novo para confirmar e escolher; sem resposta, nada muda. Antes o `F6` era ignorado sem explicação.
+- **`F6` responde rápido:** se o céu do jogo estava no meio de uma mudança, sua escolha podia esperar até 60 segundos. Agora espera no máximo 4.
+- **Clima Vivo corrigido:** o aviso "CHUVA CHEGANDO" não fica mais preso ao voltar para o automático, o mod não agenda mais chuva ou sol por cima da sua escolha, o nevoeiro denso também se dissipa sozinho e o volume do rádio acompanha a chuva também durante missões.
+- **Painel `F3` em telas acima de 1080p:** corrigido o aviso falso de falta de memória no topo do painel.
+- **CNF 2.0 (experimental):** `Instalar_ViceWaves.bat`, `Atualizar_ViceWaves.bat` e o instalador do pack agora reconhecem a pasta do **CNF 2.0** (`cnf.exe`). O pack também passa a reconhecer o **Tequila**.
+
+> **CNF 2.0:** o VISE 1.2.6 ainda não aceita esse port por completo. Até o VISE lançar o suporte, a roda do carro pode ficar sem as capas do mod e o jogo pode fechar ao salvar com alguns mods de script. Faça uma cópia do seu save antes.
 
 ---
 
