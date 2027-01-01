@@ -14,6 +14,7 @@ pub mod bridge;
 mod live_covers;
 mod mods;
 mod carros;
+mod moteis;
 mod forecast;
 mod regions;
 pub mod mood;
@@ -698,6 +699,9 @@ fn plugin_init_inner(host: *const ViseHostApiV11, info: *mut VisePluginInfoV1) -
             ),
         }
     }
+
+    #[cfg(windows)]
+    moteis::start(queue_error);
 
     host_ref.log_msg(
         VISE_LOG_INFO,
