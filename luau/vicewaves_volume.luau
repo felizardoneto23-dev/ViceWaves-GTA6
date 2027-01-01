@@ -10,7 +10,7 @@ local SAIR = { 0xCEFD9220, 0xFEFAB9B4 } -- INPUT_ENTER, INPUT_VEH_EXIT
 
 local aberto, vol, visto, alfa = false, 1, 99, 0
 local pede, segura, solta = 0, 0, 0
-local controle = true
+local controle, ps = true, false
 
 local function campo(m, nome)
 	if type(m) == "table" then return m[nome] end
@@ -23,6 +23,11 @@ vise.events.on("vicewaves:carrossel", function(m)
 	local o, v = campo(m, "open"), campo(m, "vol")
 	if type(o) ~= "boolean" then return end
 	if o and not aberto and type(v) == "number" then vol = math.clamp(v, 0, 1) end
+	if o and not aberto then
+		-- No PlayStation os botoes aparecem como triangulo e bolinha.
+		local ok, tipo = pcall(vise.input.pad_type)
+		ps = ok and (tipo == "dualshock" or tipo == "dualsense")
+	end
 	aberto, visto = o, 0
 end)
 
@@ -38,7 +43,38 @@ local function muda(sentido)
 	pcall(vise.events.emit, "vicewaves:cmd", { action = "wheel_volume", value = vol })
 end
 
+-- O painel F3 mostra so os botoes do aparelho em uso: teclado ou controle, nunca os dois.
+local TECLAS = { "UP", "DOWN", "LEFT", "RIGHT", "RETURN", "ENTER", "TAB", "F3", "W", "A", "S", "D", "SPACE", "ESCAPE" }
+local BOTOES = { "A", "B", "X", "Y", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "LT", "RT" }
+local aparelho, olha = -1, 0
+
+local function algum(f, lista)
+	for _, n in ipairs(lista) do
+		if apertado(f, n) then return true end
+	end
+	return false
+end
+
+local function ve_aparelho()
+	local i, novo = vise.input, aparelho
+	if algum(i.is_down, TECLAS) then
+		novo = 0
+	elseif algum(i.pad_is_down, BOTOES) then
+		local ok, tipo = pcall(i.pad_type)
+		novo = (ok and (tipo == "dualshock" or tipo == "dualsense")) and 2 or 1
+	end
+	if novo ~= aparelho then
+		aparelho = novo
+		pcall(vise.events.emit, "vicewaves:cmd", { action = "pad_kind", value = novo })
+	end
+end
+
 vise.on_tick(function(dt)
+	olha = olha - dt
+	if olha <= 0 then
+		olha = 0.1
+		ve_aparelho()
+	end
 	visto = visto + dt
 	-- Sem noticia do plugin por mais de 1,5 s, vale como fechado.
 	if visto > 1.5 then aberto = false end
@@ -80,8 +116,25 @@ end
 
 local function botao(t, x, y, k, a)
 	local r = 13 * k
+	if controle and ps then
+		vise.ui.draw_rect(x - r, y - r, r * 2, r * 2, 0.10, 0.10, 0.13, a, r)
+		if t == "B" then
+			vise.ui.draw_rect(x - 7 * k, y - 7 * k, 14 * k, 14 * k, 0.95, 0.35, 0.38, a, 7 * k)
+			vise.ui.draw_rect(x - 4.8 * k, y - 4.8 * k, 9.6 * k, 9.6 * k, 0.10, 0.10, 0.13, a, 4.8 * k)
+		else
+			for n = 0, 12 do
+				local m = (n + 1) * 0.58 * k
+				vise.ui.draw_rect(x - m, y + (n - 8) * k, m * 2, 1.1 * k, 0.25, 0.85, 0.68, a, 0)
+			end
+			for n = 4, 10 do
+				local m = (n - 3) * 0.58 * k
+				vise.ui.draw_rect(x - m, y + (n - 8) * k, m * 2, 1.1 * k, 0.10, 0.10, 0.13, a, 0)
+			end
+		end
+		return
+	end
 	vise.ui.draw_rect(x - r, y - r, r * 2, r * 2, 0.97, 0.97, 0.97, a, controle and r or 4 * k)
-	vise.ui.draw_text_px(x, y - 10.5 * k, t, 17 * k, 0.08, 0.08, 0.10, a, 2, 1)
+	vise.ui.draw_text_px(x, y - 9 * k, t, 17 * k, 0.08, 0.08, 0.10, a, 2, 1)
 end
 
 vise.ui.on_hud(function(dt)

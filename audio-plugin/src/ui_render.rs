@@ -9,7 +9,7 @@
 use crate::stations::StationMode;
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use image::RgbaImage;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 pub const TILE_DIM: u32 = 236;
@@ -1203,7 +1203,7 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
         // Direita: seletor de secao [Tab] Radio | Extras & Mods
         let sec_y = HERO_TOP + 6.0;
         let sec_h = 46.0;
-        let tab_kw = c.draw_keycap(rx, sec_y + 11.0, 24.0, "Tab", 12.0);
+        let tab_kw = c.draw_keycap(rx, sec_y + 11.0, 24.0, hint_key("Tab"), 12.0);
         let seg_x = rx + tab_kw + 10.0;
         let seg_w = HERO_RIGHT_W - tab_kw - 10.0;
         c.fill_rounded_rect(seg_x, sec_y, seg_w, sec_h, 11.0, HERO_FIELD);
@@ -1398,14 +1398,14 @@ pub fn render_header(args: &HeaderRenderArgs<'_>) -> Vec<u8> {
     // Pill discreta no canto direito para abrir a secao Extras & Mods
     let pill_label = format!("Extras & Mods ({}/{})", args.extras_active_count, args.extras_total);
     let pl_w = measure_text_width(&f.semibold, 12.5, &pill_label, 0.0);
-    let tk_w = (measure_text_width(&f.mono, 11.5, "Tab", 0.2) + 11.0).ceil();
+    let tk_w = (measure_text_width(&f.mono, 11.5, hint_key("Tab"), 0.2) + 11.0).ceil();
     let ep_w = tk_w + 8.0 + pl_w + 22.0;
     let ep_x = (HEADER_W as f32) - HERO_PAD - ep_w;
     let ep_y = 266.0;
     let ep_h = 28.0;
     c.fill_rounded_rect(ep_x, ep_y, ep_w, ep_h, 8.0, HERO_FIELD);
     c.stroke_rounded_rect(ep_x, ep_y, ep_w, ep_h, 8.0, 1.0, Rgba(255, 255, 255, 34));
-    c.draw_keycap(ep_x + 6.0, ep_y + 4.0, 20.0, "Tab", 11.5);
+    c.draw_keycap(ep_x + 6.0, ep_y + 4.0, 20.0, hint_key("Tab"), 11.5);
     c.draw_text(
         &f.semibold,
         12.5,
@@ -1496,7 +1496,10 @@ pub fn render_footer(args: &FooterRenderArgs<'_>) -> Vec<u8> {
     let key_px = 12.5f32;
     let lbl_px = 14.0f32;
     let lbl_y = centered_baseline_y(key_y, key_h, lbl_px);
-    let groups = if args.extras_mode {
+    let kind = PAD_KIND.load(Ordering::Relaxed);
+    let groups = if kind > 0 {
+        pad_hint_groups(kind, args.extras_mode, args.has_track)
+    } else if args.extras_mode {
         vec![
             vec![("Setas", "Escolher", 0), ("Enter/A", "Alternar", 0)],
             vec![("Tab", "Voltar p/ Rádio", 0), ("LB/RB", "Página", 2)],
@@ -1961,12 +1964,12 @@ pub fn render_slot_modal(args: &SlotModalRenderArgs<'_>) -> Vec<u8> {
                 0.5,
             );
         } else if focused {
-            let kw = (measure_text_width(&f.mono, 10.5, "Enter", 0.2) + 11.0).ceil();
+            let kw = (measure_text_width(&f.mono, 10.5, hint_key("Enter"), 0.2) + 11.0).ceil();
             let lbl = "Substituir";
             let ltw = measure_text_width(&f.semibold, 11.5, lbl, 0.2);
             let k_x = rx_right - kw;
             let k_y = ry + (row_h - 20.0) * 0.5;
-            c.draw_keycap(k_x, k_y, 20.0, "Enter", 10.5);
+            c.draw_keycap(k_x, k_y, 20.0, hint_key("Enter"), 10.5);
             c.draw_text_tracked(
                 &f.semibold,
                 11.5,
@@ -1996,9 +1999,9 @@ pub fn render_slot_modal(args: &SlotModalRenderArgs<'_>) -> Vec<u8> {
     let mut fx = pad;
     let hints = [
         ("Cima/Baixo", "Escolher"),
-        ("Enter", "Substituir"),
+        (hint_key("Enter"), "Substituir"),
         ("1-4", "Direto"),
-        ("Esc", "Cancelar"),
+        (hint_key("Esc"), "Cancelar"),
     ];
     for (k, d) in hints {
         let kw = c.draw_keycap(fx, foot_y, key_h, k, 10.0);
@@ -2018,9 +2021,81 @@ pub fn render_slot_modal(args: &SlotModalRenderArgs<'_>) -> Vec<u8> {
     c.data
 }
 
+/// O aparelho em uso: 0 teclado, 1 controle Xbox, 2 controle PlayStation.
+static PAD_KIND: AtomicU8 = AtomicU8::new(0);
+
+/// Devolve `true` se mudou (o painel precisa ser redesenhado).
+pub fn set_pad_kind(kind: u8) -> bool {
+    let kind = kind.min(2);
+    PAD_KIND.swap(kind, Ordering::Relaxed) != kind
+}
+
+/// O botao do controle que faz o mesmo que a tecla, ou a propria tecla no teclado.
+fn key_for(kind: u8, key: &'static str) -> &'static str {
+    match (kind, key) {
+        (1 | 2, "Setas") => "Esq/Dir",
+        (1 | 2, "Tab") => "Cima",
+        (1, "Enter") => "A",
+        (1, "F2") => "Y",
+        (1, "-/+") => "LT/RT",
+        (1, "Del") => "X",
+        (1, "PgUp/Dn") => "LB/RB",
+        (1, "F3" | "Esc") => "B",
+        (2, "Enter") => "X",
+        (2, "F2") => "Triângulo",
+        (2, "-/+") => "L2/R2",
+        (2, "Del") => "Quadrado",
+        (2, "PgUp/Dn") => "L1/R1",
+        (2, "F3" | "Esc") => "Bolinha",
+        _ => key,
+    }
+}
+
+fn hint_key(key: &'static str) -> &'static str {
+    key_for(PAD_KIND.load(Ordering::Relaxed), key)
+}
+
+/// No controle so aparecem as dicas que tem botao.
+fn pad_hint_groups(kind: u8, extras: bool, has_track: bool) -> Vec<Vec<FooterHint>> {
+    let k = |key| key_for(kind, key);
+    if extras {
+        return vec![
+            vec![(k("Setas"), "Escolher", 0), (k("Enter"), "Alternar", 0)],
+            vec![(k("Tab"), "Voltar p/ Rádio", 0), (k("PgUp/Dn"), "Página", 2)],
+            vec![(k("F3"), "Fechar", 0)],
+        ];
+    }
+    let mut player = vec![(k("-/+"), "Volume", 2)];
+    if has_track {
+        player.insert(0, (k("F2"), "Pausar", 1));
+        player.push((k("Del"), "Parar", 2));
+    }
+    vec![
+        vec![(k("Setas"), "Andar", 0), (k("Enter"), "Tocar", 0), (k("PgUp/Dn"), "Pular 6", 3)],
+        player,
+        vec![(k("Tab"), "Extras", 3), (k("F3"), "Fechar", 0)],
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_controle_o_rodape_so_mostra_botoes() {
+        for kind in [1u8, 2] {
+            for extras in [false, true] {
+                for (key, _, _) in pad_hint_groups(kind, extras, true).into_iter().flatten() {
+                    assert!(!["Setas", "Enter", "Tab", "F2", "F3", "Del", "PgUp/Dn", "-/+", "Esc"].contains(&key), "{key}");
+                    for ch in key.chars() {
+                        assert_ne!(fonts().mono.glyph_id(ch).0, 0, "a fonte das teclas nao tem {ch}");
+                    }
+                }
+            }
+        }
+        assert_eq!(key_for(0, "Enter"), "Enter");
+        assert_eq!(key_for(2, "F3"), "Bolinha");
+    }
 
     #[test]
     fn footer_hints_drop_least_important_instead_of_overlapping() {
@@ -2244,6 +2319,7 @@ mod tests {
                 .collect();
             let (hw, hh) = header_dims();
             let (fw, fh) = footer_dims();
+            set_pad_kind(if mode == "original" { 2 } else { 0 });
             let panel_h = hh + px(14.0) + tile + pad + fh;
             let mut c = Canvas::with_pixels(panel_w + 80, panel_h + 80, 1.0);
             c.fill_rect(0.0, 0.0, 9999.0, 9999.0, Rgba(58, 52, 66, 255));
@@ -2342,6 +2418,7 @@ mod tests {
             set_tile_px(tile);
             let (hw, hh) = header_dims();
             let (fw, fh) = footer_dims();
+            set_pad_kind(if page == 2 { 2 } else { 0 }); // a ultima pagina sai com os botoes do PS4
             let panel_h = hh + px(14.0) + tile + pad + fh;
             let mut c = Canvas::with_pixels(panel_w + 80, panel_h + 80, 1.0);
             c.fill_rect(0.0, 0.0, 9999.0, 9999.0, Rgba(58, 52, 66, 255));

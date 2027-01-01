@@ -3707,6 +3707,10 @@ pub enum PlayerCmd {
     WheelVolume {
         value: f32,
     },
+    /// Aparelho em uso: 0 teclado, 1 controle Xbox, 2 controle PlayStation.
+    PadKind {
+        value: u8,
+    },
     SetDuck {
         factor: f32,
         #[serde(default)]
@@ -7997,6 +8001,13 @@ impl EngineState {
                 self.apply_volume();
                 self.mark_state_dirty();
             }
+            PlayerCmd::PadKind { value } => {
+                if crate::ui_render::set_pad_kind(value) {
+                    self.last_header_key.clear();
+                    self.last_footer_key.clear();
+                    self.last_modal_key.clear();
+                }
+            }
             PlayerCmd::WheelVolume { value } => {
                 if value.is_finite() {
                     self.wheel_volume = value.clamp(0.0, 1.0);
@@ -9039,6 +9050,8 @@ mod tests {
         }
         let cmd: PlayerCmd = serde_json::from_str(r#"{"action":"wheel_volume","value":0.4}"#).unwrap();
         assert!(matches!(cmd, PlayerCmd::WheelVolume { value } if (value - 0.4).abs() < 1e-6));
+        let cmd: PlayerCmd = serde_json::from_str(r#"{"action":"pad_kind","value":2}"#).unwrap();
+        assert!(matches!(cmd, PlayerCmd::PadKind { value: 2 }));
     }
 
     /// MP3 sintetico: `id3_payload` bytes de ID3v2 seguidos de `frames` quadros de 417 bytes.
